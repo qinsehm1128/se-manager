@@ -117,7 +117,7 @@ afterEach(() => {
 })
 
 describe('SpatialContext', () => {
-  it('is true inside the global spatial host and false outside it', () => {
+  it('is false in split mode even inside a spatial host, and true only when canvas mode is enabled', () => {
     function Probe() {
       return <div data-spatial-context={String(useContext(SpatialContext))} />
     }
@@ -132,26 +132,34 @@ describe('SpatialContext', () => {
       onArrange: vi.fn()
     }
     const root = useWorkspaceStore.getState().root
-    const spatial = render(
+    useTerminalCanvasStore.getState().connect('p1', [])
+    useTerminalCanvasStore.getState().setMode('split')
+    const inSplit = render(
       <MemoryRouter>
         <TerminalCanvas scope="p1" root={root} onAdd={probe.add} spatial={config}>
           <Probe />
         </TerminalCanvas>
       </MemoryRouter>
     )
-    expect(spatial.container.querySelector('[data-spatial-context]')).toHaveAttribute(
+    expect(inSplit.container.querySelector('[data-spatial-context]')).toHaveAttribute(
+      'data-spatial-context',
+      'false'
+    )
+    act(() => useTerminalCanvasStore.getState().setMode('canvas'))
+    expect(inSplit.container.querySelector('[data-spatial-context]')).toHaveAttribute(
       'data-spatial-context',
       'true'
     )
-    spatial.unmount()
-    const split = render(
+    inSplit.unmount()
+
+    const nonSpatial = render(
       <MemoryRouter>
         <TerminalCanvas scope="p1" root={root} onAdd={probe.add}>
           <Probe />
         </TerminalCanvas>
       </MemoryRouter>
     )
-    expect(split.container.querySelector('[data-spatial-context]')).toHaveAttribute(
+    expect(nonSpatial.container.querySelector('[data-spatial-context]')).toHaveAttribute(
       'data-spatial-context',
       'false'
     )

@@ -454,6 +454,33 @@ impl H264Encoder {
         Err(H264Error::Unavailable)
     }
 
+    /// Registers a non-blocking wake callback invoked whenever the asynchronous
+    /// encoder callback delivers a completed frame or error, so the capture loop
+    /// publishes immediately instead of waiting for the next capture tick.
+    pub fn set_waker(&mut self, waker: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_waker(waker);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = waker;
+        }
+    }
+
+    /// True when at least one completed frame, error, or overflow is waiting to
+    /// be drained via [`Self::drain_encoded`].
+    pub fn has_encoded_ready(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.has_encoded_ready()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     /// Non-blocking poll for one encoded frame or encoder error.
     pub fn try_recv_encoded(&mut self) -> Option<Result<SubmittedFrame, H264Error>> {
         #[cfg(target_os = "macos")]
@@ -863,7 +890,9 @@ mod macos {
     /// returns; every field is internally synchronized or write-once.
     struct CallbackCtx {
         sender: Mutex<SyncSender<EncoderEvent>>,
+        waker: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         codec: super::VideoCodec,
+        pending: std::sync::atomic::AtomicUsize,
         overflow: AtomicU64,
         dropped: AtomicU64,
     }
@@ -879,8 +908,19 @@ mod macos {
             .sender
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if sender.try_send(event).is_err() {
+        if sender.try_send(event).is_ok() {
+            ctx.pending.fetch_add(1, Ordering::Release);
+        } else {
             ctx.overflow.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(sender);
+        let waker = ctx
+            .waker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(wake) = waker {
+            wake();
         }
     }
 
@@ -1001,7 +1041,9 @@ mod macos {
             let (sender, receiver) = sync_channel(ENCODED_CHANNEL_CAPACITY);
             let mut ctx = Box::new(CallbackCtx {
                 sender: Mutex::new(sender),
+                waker: Mutex::new(None),
                 codec,
+                pending: std::sync::atomic::AtomicUsize::new(0),
                 overflow: AtomicU64::new(0),
                 dropped: AtomicU64::new(0),
             });
@@ -1485,10 +1527,29 @@ mod macos {
             Ok(())
         }
 
+        pub(super) fn set_waker(&mut self, waker: std::sync::Arc<dyn Fn() + Send + Sync>) {
+            *self
+                .ctx
+                .waker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(waker);
+        }
+
+        pub(super) fn has_encoded_ready(&self) -> bool {
+            self.ctx.pending.load(Ordering::Acquire) > 0
+                || self.ctx.overflow.load(Ordering::Relaxed) > 0
+        }
+
         pub(super) fn take_event(&mut self) -> Option<Result<SubmittedFrame, H264Error>> {
             match self.receiver.try_recv() {
-                Ok(EncoderEvent::Frame(frame)) => Some(Ok(frame)),
-                Ok(EncoderEvent::Error(error)) => Some(Err(error)),
+                Ok(EncoderEvent::Frame(frame)) => {
+                    self.ctx.pending.fetch_sub(1, Ordering::AcqRel);
+                    Some(Ok(frame))
+                }
+                Ok(EncoderEvent::Error(error)) => {
+                    self.ctx.pending.fetch_sub(1, Ordering::AcqRel);
+                    Some(Err(error))
+                }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
             }
         }

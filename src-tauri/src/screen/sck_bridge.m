@@ -183,9 +183,10 @@ typedef void (*SeSckWake)(void *context);
         [self.condition unlock];
         return SE_SCK_NO_FRAME;
     }
-    // Keep the reference we hand over: the slot may replace it at any time.
+    // Transfer ownership out of the slot so ScreenCaptureKit's IOSurface pool
+    // can recycle the buffer as soon as VideoToolbox finishes encoding it.
     CVPixelBufferRef buffer = self.latest;
-    CVPixelBufferRetain(buffer);
+    self.latest = NULL;
     self.consumed = self.version;
     out->pixel_buffer = buffer;
     out->width = (uint32_t)CVPixelBufferGetWidth(buffer);
@@ -680,8 +681,9 @@ static SCStreamConfiguration *make_configuration(uint32_t width, uint32_t height
     // The cursor is never embedded: legacy clients draw their own from
     // `cursor_state`, `separateV1` clients draw the 0x17 overlay.
     config.showsCursor = NO;
-    // Shallow delivery queue keeps end-to-end latency low at 60-120 fps.
-    config.queueDepth = 2;
+    // Keep enough IOSurface pool headroom for WindowServer + latest slot +
+    // in-flight asynchronous VideoToolbox encodes without stalling capture.
+    config.queueDepth = 5;
     config.scalesToFit = YES;
     config.minimumFrameInterval = CMTimeMake(1, (int32_t)(fps > 0 ? fps : 60));
     if (@available(macOS 13.0, *)) {

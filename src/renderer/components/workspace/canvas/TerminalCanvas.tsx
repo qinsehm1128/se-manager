@@ -482,7 +482,7 @@ export function TerminalCanvas({ scope, root, onAdd, spatial, children }: Termin
       aria-busy={restoring || undefined}
     >
       <CanvasEnabled.Provider value={enabled}>
-        <SpatialContext.Provider value={global}>
+        <SpatialContext.Provider value={enabled && global}>
           <SpatialProjectActivationContext.Provider value={spatial?.onActivate ?? null}>
             <CanvasViewport
               {...tools}

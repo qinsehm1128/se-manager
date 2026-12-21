@@ -676,6 +676,10 @@ struct State {
     queue: VecDeque<StreamEvent>,
     display: String,
     generation: u64,
+    /// Incremented ONLY on `switch_display`, never on `request_keyframe`:
+    /// retiring the VideoToolbox encoder must happen on display switches and
+    /// visibility transitions, not on every keyframe request.
+    display_epoch: u64,
     force_keyframe: bool,
     paused: bool,
     visibility_epoch: u64,
@@ -1188,6 +1192,7 @@ impl StreamSession {
                 queue: VecDeque::new(),
                 display: config.display.clone(),
                 generation: 0,
+                display_epoch: 0,
                 force_keyframe: true,
                 paused: false,
                 visibility_epoch: 0,
@@ -1450,6 +1455,7 @@ impl StreamSession {
             state.restart_audio();
         }
         state.generation = state.generation.wrapping_add(1);
+        state.display_epoch = state.display_epoch.wrapping_add(1);
         state.force_keyframe = true;
         state.force_ltr_refresh = false;
         // The new display starts with an IDR: every earlier reference is gone.
@@ -1716,10 +1722,14 @@ struct TickResult {
     published: u64,
 }
 
-fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSource) {
+fn capture_loop(shared: &Arc<Shared>, config: &StreamConfig, mut source: CaptureSource) {
     let mut next_capture = Instant::now();
     let mut differ = FrameDiffer::new(config.quality);
     let mut video_state = H264State::default();
+    let encoder_waker: Arc<dyn Fn() + Send + Sync> = {
+        let shared = Arc::clone(shared);
+        Arc::new(move || shared.changed.notify_all())
+    };
     // Allow video streams to step down to 6 fps under weak 5G/relay links so
     // per-frame bit budget stays high enough to read dense terminal text.
     let min_fps = match config.codec {
@@ -1742,7 +1752,7 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
     let mut last_stats = Instant::now();
     let mut last_abr_log = Instant::now();
     let mut source_visibility_epoch = 0;
-    let mut source_generation = 0;
+    let mut source_display_epoch = 0;
     let mut source_audio_epoch = None;
     let mut audio_keepalive_at = Instant::now();
     log::info!(
@@ -1755,6 +1765,7 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
         let (
             display,
             stamp,
+            display_epoch,
             force_keyframe,
             force_ltr_refresh,
             fps,
@@ -1785,9 +1796,39 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                     next_capture = Instant::now();
                     continue;
                 }
+                // Publish completed async VideoToolbox frames immediately on
+                // callback wakeup instead of holding them until `next_capture`.
+                if matches!(config.codec, StreamCodec::H264 | StreamCodec::Hevc)
+                    && video_state
+                        .encoder
+                        .as_ref()
+                        .is_some_and(H264Encoder::has_encoded_ready)
+                {
+                    let drain_display = state.display.clone();
+                    let drain_stamp = (state.generation, state.visibility_epoch);
+                    let drain_bitrate = state.bitrate_kbps;
+                    drop(state);
+                    match collect_video(
+                        shared,
+                        drain_stamp,
+                        &drain_display,
+                        &mut seq,
+                        &mut video_state,
+                        drain_bitrate,
+                    ) {
+                        Ok(count) => published = published.saturating_add(count),
+                        Err(error) => {
+                            shared.fail(error);
+                            return;
+                        }
+                    }
+                    state = shared.lock();
+                    continue;
+                }
                 let now = Instant::now();
-                // Event-driven wait: a new SCK frame (waker), control changes
-                // and the <=20 ms audio keepalive all wake `shared.changed`.
+                // Event-driven wait: a new SCK frame (waker), async encoder
+                // completions, control changes and <=20 ms audio keepalive all
+                // wake `shared.changed`.
                 let audio_wait = source_audio_epoch.is_some();
                 if audio_wait && now < next_capture && now >= audio_keepalive_at {
                     // Keepalive tick: drain encoded audio without disturbing
@@ -1819,6 +1860,7 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
             (
                 state.display.clone(),
                 (state.generation, state.visibility_epoch),
+                state.display_epoch,
                 std::mem::take(&mut state.force_keyframe),
                 std::mem::take(&mut state.force_ltr_refresh),
                 state.fps,
@@ -1843,12 +1885,13 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
             differ.reset();
             source_visibility_epoch = stamp.1;
         }
-        // A display switch bumps the generation: flush and retire the old
-        // session so its in-flight frames never publish under the new display.
-        if source_generation != stamp.0 {
+        // Only a display switch retires and recreates the encoder session;
+        // `request_keyframe` bumps `generation` to drop queued deltas without
+        // tearing down the live VideoToolbox session.
+        if source_display_epoch != display_epoch {
             retire_encoder(shared, &mut video_state);
             video_state = H264State::default();
-            source_generation = stamp.0;
+            source_display_epoch = display_epoch;
         }
         let (audio_epoch, grant, audio_status) = {
             let mut state = shared.lock();
@@ -1944,6 +1987,7 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                     if matches!(config.codec, StreamCodec::H264 | StreamCodec::Hevc)
                         && !force_keyframe
                         && !force_ltr_refresh
+                        && video_state.pending_video.is_empty()
                         && should_refine_still(
                             video_state.last_motion_at,
                             video_state.last_encoded_bitrate_kbps,
@@ -2024,6 +2068,7 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                             codec,
                             is_still_refine,
                             clarity_refresh_trough,
+                            Some(&encoder_waker),
                         )?
                     };
                     if submitted && !is_still_refine {
@@ -2418,6 +2463,7 @@ fn submit_video(
     codec: VideoCodec,
     is_still_refine: bool,
     clarity_refresh_trough: Option<u32>,
+    waker: Option<&Arc<dyn Fn() + Send + Sync>>,
 ) -> Result<bool, ScreenError> {
     let (width, height) = input.dimensions();
     if width == 0
@@ -2480,7 +2526,10 @@ fn submit_video(
             effective_bitrate_kbps,
             fps,
         ) {
-            Ok(encoder) => {
+            Ok(mut encoder) => {
+                if let Some(wake) = waker {
+                    encoder.set_waker(Arc::clone(wake));
+                }
                 log::info!(
                     "desktop_video_encoder_ready codec={} width={even_width} height={even_height} \
                      bitrate_kbps={effective_bitrate_kbps} fps={fps} ltr={}",
@@ -2545,6 +2594,11 @@ fn submit_video(
         // Retry the same canvas as a smaller IDR on the next tick.
         recover_from_encode_failure_clearing_ltr(shared, state, bitrate_kbps)?;
         return Ok(false);
+    }
+    if force_keyframe {
+        // Clear pending IDR immediately on submission so back-to-back async
+        // ticks do not emit redundant IDRs while the first one is encoding.
+        state.force_keyframe = false;
     }
     state.pending_video.insert(
         submission_id,
@@ -3185,6 +3239,7 @@ mod tests {
                 queue: VecDeque::new(),
                 display: "1".into(),
                 generation: 0,
+                display_epoch: 0,
                 force_keyframe: false,
                 paused: false,
                 visibility_epoch: 0,
@@ -4663,5 +4718,24 @@ mod tests {
         }
         assert_eq!(up, vec![15, 30, 45, 60, 90, 120]);
         assert_eq!(abr.effective_bitrate_kbps(), 20_000);
+    }
+
+    #[test]
+    fn request_keyframe_preserves_display_epoch_while_switch_display_bumps_it() {
+        let shared = Arc::new(shared(2));
+        let session = session_over_codec(Arc::clone(&shared), StreamCodec::H264);
+        assert_eq!(shared.lock().generation, 0);
+        assert_eq!(shared.lock().display_epoch, 0);
+
+        // Keyframe requests bump generation to drop queued deltas, never display_epoch
+        // (retiring/recreating the VideoToolbox encoder on every keyframe caused flicker).
+        session.request_keyframe_now();
+        assert_eq!(shared.lock().generation, 1);
+        assert_eq!(shared.lock().display_epoch, 0);
+
+        // Only a real display switch bumps display_epoch so the encoder is retired.
+        session.switch_display("2").expect("switch display");
+        assert_eq!(shared.lock().generation, 2);
+        assert_eq!(shared.lock().display_epoch, 1);
     }
 }

@@ -1674,7 +1674,10 @@ pub(crate) fn spawn_in_process_session(
     let ticket = registry
         .admit_device(UpgradedConnectionKind::Desktop, principal.device_id())
         .ok_or("TOO_MANY_CONNECTIONS")?;
-    let (to_client_tx, to_client_rx) = mpsc::channel::<Message>(16);
+    // Keep the in-process outbound channel tight (2 slots) so backpressure from
+    // slow/relayed QUIC paths propagates immediately to VIDEO_QUEUE and ABR
+    // instead of hoarding seconds of stale video frames in host memory.
+    let (to_client_tx, to_client_rx) = mpsc::channel::<Message>(2);
     let (from_client_tx, from_client_rx) = mpsc::channel::<Message>(64);
     tokio::spawn(run_with_io(
         ChannelSink::new(to_client_tx),
