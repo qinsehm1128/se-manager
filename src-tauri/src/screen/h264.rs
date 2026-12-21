@@ -75,6 +75,20 @@ impl EncodedH264 {
     }
 }
 
+/// One asynchronously encoded frame returned by the VideoToolbox pipeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedFrame {
+    pub encoded: EncodedH264,
+    /// Encoder session that produced the frame; frames from a superseded
+    /// session are discarded by the stream.
+    pub session_id: u64,
+    /// Capture display time (nanoseconds) carried from the input frame.
+    pub display_time_ns: u64,
+    /// Caller-supplied tag echoed back so per-submission bookkeeping survives
+    /// encoder-side frame drops (the channel is order-preserving but not 1:1).
+    pub submission_id: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum H264Error {
     /// No usable VideoToolbox encoder on this platform or machine.
@@ -327,9 +341,10 @@ impl H264Encoder {
         }
     }
 
-    /// Encodes a hardware-retained `CVPixelBuffer` (BGRA, from ScreenCaptureKit)
-    /// without any CPU copy or resize. `buffer` must stay valid for the call;
-    /// VideoToolbox retains it internally. Only available on macOS.
+    /// Encodes a hardware-retained `CVPixelBuffer` (NV12 from ScreenCaptureKit,
+    /// or BGRA from the CPU fallback) without any CPU copy or resize. `buffer`
+    /// must stay valid for the call; VideoToolbox retains it internally. Only
+    /// available on macOS.
     #[cfg(target_os = "macos")]
     pub fn encode_pixel_buffer(
         &mut self,
@@ -355,6 +370,147 @@ impl H264Encoder {
         _acked: &[u64],
     ) -> Result<Option<EncodedH264>, H264Error> {
         Err(H264Error::Unavailable)
+    }
+
+    /// Submits one RGBA frame to the asynchronous encoder pipeline without
+    /// waiting for output. Completed frames are collected with
+    /// [`Self::try_recv_encoded`] / [`Self::drain_encoded`].
+    pub fn submit_rgba(
+        &mut self,
+        image: &image::RgbaImage,
+        force_keyframe: bool,
+        force_ltr_refresh: bool,
+        acked: &[u64],
+        display_time_ns: u64,
+        submission_id: u64,
+    ) -> Result<(), H264Error> {
+        let (width, height) = image.dimensions();
+        if width < self.width || height < self.height {
+            return Err(H264Error::Rejected("capture_smaller_than_session".into()));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.submit_rgba(
+                image,
+                self.width,
+                self.height,
+                force_keyframe,
+                force_ltr_refresh,
+                acked,
+                display_time_ns,
+                submission_id,
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (
+                image,
+                force_keyframe,
+                force_ltr_refresh,
+                acked,
+                display_time_ns,
+                submission_id,
+            );
+            Err(H264Error::Unavailable)
+        }
+    }
+
+    /// Submits one hardware-retained pixel buffer to the asynchronous encoder
+    /// pipeline. VideoToolbox retains the buffer until the frame is encoded.
+    #[cfg(target_os = "macos")]
+    pub fn submit_pixel_buffer(
+        &mut self,
+        buffer: *mut objc2_core_video::CVPixelBuffer,
+        force_keyframe: bool,
+        force_ltr_refresh: bool,
+        acked: &[u64],
+        display_time_ns: u64,
+        submission_id: u64,
+    ) -> Result<(), H264Error> {
+        if buffer.is_null() {
+            return Err(H264Error::Rejected("null_pixel_buffer".into()));
+        }
+        self.inner.submit_pixel_buffer(
+            buffer,
+            force_keyframe,
+            force_ltr_refresh,
+            acked,
+            display_time_ns,
+            submission_id,
+        )
+    }
+
+    /// Non-macOS stub for [`Self::submit_pixel_buffer`].
+    #[cfg(not(target_os = "macos"))]
+    pub fn submit_pixel_buffer(
+        &mut self,
+        _buffer: *mut std::ffi::c_void,
+        _force_keyframe: bool,
+        _force_ltr_refresh: bool,
+        _acked: &[u64],
+        _display_time_ns: u64,
+        _submission_id: u64,
+    ) -> Result<(), H264Error> {
+        Err(H264Error::Unavailable)
+    }
+
+    /// Non-blocking poll for one encoded frame or encoder error.
+    pub fn try_recv_encoded(&mut self) -> Option<Result<SubmittedFrame, H264Error>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.take_event()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    /// Drains every encoded frame/error currently available.
+    pub fn drain_encoded(&mut self) -> Vec<Result<SubmittedFrame, H264Error>> {
+        let mut events = Vec::new();
+        while let Some(event) = self.try_recv_encoded() {
+            events.push(event);
+        }
+        events
+    }
+
+    /// Blocks until every submitted frame has passed through the output
+    /// callback. Used on reconfigure/teardown, never in the steady-state loop.
+    pub fn flush(&mut self) -> Result<(), H264Error> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.flush()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(H264Error::Unavailable)
+        }
+    }
+
+    /// True (once) when the callback could not hand off a frame because the
+    /// output channel was full; the caller must force a keyframe and clear LTR.
+    pub fn take_overflow(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.take_overflow()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Identity of this encoder session; changes on every recreate.
+    pub fn session_id(&self) -> u64 {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.session_id
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            0
+        }
     }
 }
 
@@ -455,7 +611,7 @@ fn copy_rgba_to_bgra(
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{EncodedH264, H264Error};
+    use super::{EncodedH264, H264Error, SubmittedFrame};
     use image::RgbaImage;
     use objc2_core_foundation::{
         CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -463,12 +619,16 @@ mod macos {
     use objc2_core_media::{
         kCMSampleAttachmentKey_NotSync, CMBlockBuffer, CMFormatDescription, CMSampleBuffer,
     };
-    use objc2_core_video::{kCVPixelFormatType_32BGRA, CVPixelBuffer, CVPixelBufferLockFlags};
+    use objc2_core_video::{
+        kCVPixelFormatType_32BGRA, CVPixelBuffer, CVPixelBufferGetPixelFormatType,
+        CVPixelBufferLockFlags,
+    };
     use std::{
         ffi::c_void,
         ptr::{self, NonNull},
         sync::{
             atomic::{AtomicU64, Ordering},
+            mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
             Mutex,
         },
     };
@@ -674,38 +834,124 @@ mod macos {
         sample_buffer: CMSampleBufferRef,
     );
 
-    /// Retained sample buffers handed from the VT callback to the encoder thread.
+    /// Bounded handoff between the VideoToolbox callback thread and the
+    /// encode-consumer side. Capacity 4 absorbs normal scheduling jitter; a
+    /// full channel drops the frame into `overflow` so the stream forces a
+    /// fresh keyframe instead of publishing a broken reference chain.
+    const ENCODED_CHANNEL_CAPACITY: usize = 4;
+    /// `kVTEncodeInfo_FrameDropped` (VideoToolbox VTErrors.h).
+    const K_VT_ENCODE_INFO_FRAME_DROPPED: u32 = 1 << 1;
+
+    /// Per-frame metadata passed through `source_frame_ref_con` and recovered
+    /// (and freed) in `output_callback`.
+    struct FrameMeta {
+        requested_refresh: bool,
+        width: u32,
+        height: u32,
+        session_id: u64,
+        display_time_ns: u64,
+        submission_id: u64,
+    }
+
+    enum EncoderEvent {
+        Frame(SubmittedFrame),
+        Error(H264Error),
+    }
+
+    /// State shared with the VideoToolbox output callback. The callback runs on
+    /// a framework-owned thread until `CompleteFrames` in `drop_session`
+    /// returns; every field is internally synchronized or write-once.
     struct CallbackCtx {
-        samples: Mutex<Vec<*mut c_void>>,
+        sender: Mutex<SyncSender<EncoderEvent>>,
+        codec: super::VideoCodec,
+        overflow: AtomicU64,
         dropped: AtomicU64,
     }
 
-    // The raw pointers are CF objects retained by us; access is mutex-guarded.
+    // The channel sender is mutex-guarded and the atomics are lock-free.
     unsafe impl Send for CallbackCtx {}
     unsafe impl Sync for CallbackCtx {}
 
+    fn send_event(ctx: &CallbackCtx, event: EncoderEvent) {
+        // Non-blocking by contract: the callback runs on VT's thread and must
+        // never wait on the consumer. A full channel is an overflow.
+        let sender = ctx
+            .sender
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if sender.try_send(event).is_err() {
+            ctx.overflow.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     unsafe extern "C" fn output_callback(
         ref_con: *mut c_void,
-        _source: *mut c_void,
+        source: *mut c_void,
         status: OSStatus,
-        _info_flags: u32,
+        info_flags: u32,
         sample_buffer: CMSampleBufferRef,
     ) {
         if ref_con.is_null() {
             return;
         }
+        // SAFETY: ref_con is the `Box<CallbackCtx>` owned by the live session;
+        // `CompleteFrames` guarantees no callback runs after `ctx` is freed.
         let ctx = unsafe { &*(ref_con as *const CallbackCtx) };
-        if status != 0 || sample_buffer.is_null() {
+        // SAFETY: `source` is the `Box<FrameMeta>` created by `submit_buffer`;
+        // VideoToolbox returns it exactly once per submitted frame (including
+        // dropped frames), so this reclaims the allocation without leaking.
+        let meta = if source.is_null() {
+            None
+        } else {
+            Some(unsafe { Box::from_raw(source as *mut FrameMeta) })
+        };
+        if status != 0 {
+            ctx.dropped.fetch_add(1, Ordering::Relaxed);
+            send_event(
+                ctx,
+                EncoderEvent::Error(H264Error::Rejected(format!(
+                    "encode_callback(status={status})"
+                ))),
+            );
+            return;
+        }
+        if sample_buffer.is_null() || (info_flags & K_VT_ENCODE_INFO_FRAME_DROPPED) != 0 {
             ctx.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        // Retain before returning: VT owns the buffer only for this callback.
-        unsafe { CFRetain(sample_buffer as CFTypeRef) };
-        let mut queue = ctx
-            .samples
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        queue.push(sample_buffer);
+        let Some(meta) = meta else {
+            ctx.dropped.fetch_add(1, Ordering::Relaxed);
+            send_event(
+                ctx,
+                EncoderEvent::Error(H264Error::Rejected("missing_frame_meta".into())),
+            );
+            return;
+        };
+        // Copy the access unit into plain Rust memory on the callback thread;
+        // no CoreMedia object crosses the channel.
+        match unsafe { extract(sample_buffer, ctx.codec) } {
+            Ok(Some(mut frame)) => {
+                frame.width = meta.width;
+                frame.height = meta.height;
+                // `recovery` is only ever a P-sized refresh; an IDR is
+                // self-contained and already `key: true` on the wire.
+                frame.recovery = meta.requested_refresh && !frame.keyframe;
+                send_event(
+                    ctx,
+                    EncoderEvent::Frame(SubmittedFrame {
+                        encoded: frame,
+                        session_id: meta.session_id,
+                        display_time_ns: meta.display_time_ns,
+                        submission_id: meta.submission_id,
+                    }),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                ctx.dropped.fetch_add(1, Ordering::Relaxed);
+                send_event(ctx, EncoderEvent::Error(error));
+            }
+        }
     }
 
     /// `[bytes_per_second * 1.25, 1.0]` as a CFArray of CFNumber, matching
@@ -718,12 +964,19 @@ mod macos {
         CFArray::from_objects(&[limit_ref, window_ref])
     }
 
+    static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
     pub(super) struct Encoder {
         session: VTCompressionSessionRef,
         ctx: Box<CallbackCtx>,
-        fps: u32,
+        receiver: Receiver<EncoderEvent>,
         frame_index: i64,
         codec: super::VideoCodec,
+        pub(super) session_id: u64,
+        /// Pixel format of the first buffer seen by this session; VideoToolbox
+        /// infers its input format once, so a later mismatch is rejected.
+        pixel_format: Option<u32>,
+        fps: u32,
         /// True only when the session was created with the low-latency rate
         /// control specification (macOS 11.3+ encoder that accepted the key).
         /// Such sessions must not carry `DataRateLimits`: the combination makes
@@ -745,8 +998,11 @@ mod macos {
                 super::VideoCodec::H264 => K_CM_VIDEO_CODEC_TYPE_H264,
                 super::VideoCodec::Hevc => K_CM_VIDEO_CODEC_TYPE_HEVC,
             };
+            let (sender, receiver) = sync_channel(ENCODED_CHANNEL_CAPACITY);
             let mut ctx = Box::new(CallbackCtx {
-                samples: Mutex::new(Vec::new()),
+                sender: Mutex::new(sender),
+                codec,
+                overflow: AtomicU64::new(0),
                 dropped: AtomicU64::new(0),
             });
             // Prefer hardware, but never require it: a NULL/empty specification
@@ -813,9 +1069,12 @@ mod macos {
             let mut encoder = Self {
                 session,
                 ctx,
-                fps,
+                receiver,
                 frame_index: 0,
                 codec,
+                session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+                pixel_format: None,
+                fps,
                 low_latency,
                 ltr_enabled: false,
             };
@@ -1027,19 +1286,52 @@ mod macos {
             acked: &[u64],
         ) -> Result<Option<EncodedH264>, H264Error> {
             let pixel_buffer = copy_to_pixel_buffer(image, width, height)?;
-            self.encode_buffer(
+            self.submit_buffer(
                 pixel_buffer.as_ptr(),
                 width,
                 height,
                 force_keyframe,
                 force_ltr_refresh,
                 acked,
+                0,
+                0,
+            )?;
+            self.finish_blocking()
+        }
+
+        /// Asynchronous RGBA submission (used by the stream's caller-supplied
+        /// capture path). VideoToolbox retains the converted buffer internally.
+        #[allow(
+            clippy::too_many_arguments,
+            reason = "submission carries frame metadata inline to avoid a per-frame allocation"
+        )]
+        pub(super) fn submit_rgba(
+            &mut self,
+            image: &RgbaImage,
+            width: u32,
+            height: u32,
+            force_keyframe: bool,
+            force_ltr_refresh: bool,
+            acked: &[u64],
+            display_time_ns: u64,
+            submission_id: u64,
+        ) -> Result<(), H264Error> {
+            let pixel_buffer = copy_to_pixel_buffer(image, width, height)?;
+            self.submit_buffer(
+                pixel_buffer.as_ptr(),
+                width,
+                height,
+                force_keyframe,
+                force_ltr_refresh,
+                acked,
+                display_time_ns,
+                submission_id,
             )
         }
 
-        /// Zero-copy path: ScreenCaptureKit hands us a retained BGRA
-        /// `CVPixelBuffer`; encode it in place. VideoToolbox retains the buffer
-        /// for the duration of the call, so the caller keeps ownership.
+        /// Zero-copy synchronous wrapper: submit, complete, return the last
+        /// frame. Kept for existing callers/tests; the live stream uses
+        /// `submit_pixel_buffer` + `take_event` without `CompleteFrames`.
         pub(super) fn encode_pixel_buffer(
             &mut self,
             pixel_buffer: *mut CVPixelBuffer,
@@ -1047,6 +1339,25 @@ mod macos {
             force_ltr_refresh: bool,
             acked: &[u64],
         ) -> Result<Option<EncodedH264>, H264Error> {
+            self.submit_pixel_buffer(pixel_buffer, force_keyframe, force_ltr_refresh, acked, 0, 0)?;
+            self.finish_blocking()
+        }
+
+        /// Zero-copy asynchronous submission: ScreenCaptureKit hands us a
+        /// retained NV12 `CVPixelBuffer`; VideoToolbox retains it until its
+        /// output callback fires, so the caller keeps ownership.
+        pub(super) fn submit_pixel_buffer(
+            &mut self,
+            pixel_buffer: *mut CVPixelBuffer,
+            force_keyframe: bool,
+            force_ltr_refresh: bool,
+            acked: &[u64],
+            display_time_ns: u64,
+            submission_id: u64,
+        ) -> Result<(), H264Error> {
+            // SAFETY: `pixel_buffer` is non-null (checked by the public
+            // wrappers) and points to a live CVPixelBuffer retained by the
+            // stream for this call.
             let width = objc2_core_video::CVPixelBufferGetWidth(unsafe { &*pixel_buffer }) as u32;
             let height = objc2_core_video::CVPixelBufferGetHeight(unsafe { &*pixel_buffer }) as u32;
             if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
@@ -1054,17 +1365,23 @@ mod macos {
                     "invalid_pixel_buffer_dimensions".into(),
                 ));
             }
-            self.encode_buffer(
+            self.submit_buffer(
                 pixel_buffer,
                 width,
                 height,
                 force_keyframe,
                 force_ltr_refresh,
                 acked,
+                display_time_ns,
+                submission_id,
             )
         }
 
-        fn encode_buffer(
+        #[allow(
+            clippy::too_many_arguments,
+            reason = "submission carries frame metadata inline to avoid a per-frame allocation"
+        )]
+        fn submit_buffer(
             &mut self,
             pixel_buffer: *mut CVPixelBuffer,
             width: u32,
@@ -1072,7 +1389,24 @@ mod macos {
             force_keyframe: bool,
             force_ltr_refresh: bool,
             acked: &[u64],
-        ) -> Result<Option<EncodedH264>, H264Error> {
+            display_time_ns: u64,
+            submission_id: u64,
+        ) -> Result<(), H264Error> {
+            if self.session.is_null() {
+                return Err(H264Error::Rejected("session_closed".into()));
+            }
+            // VideoToolbox latches the source pixel format from the first
+            // buffer; mixing NV12 and BGRA in one session is undefined.
+            // SAFETY: `pixel_buffer` is non-null and live for the duration of
+            // this submission (checked by the public wrappers).
+            let format = CVPixelBufferGetPixelFormatType(unsafe { &*pixel_buffer });
+            match self.pixel_format {
+                Some(expected) if expected != format => {
+                    return Err(H264Error::Rejected("pixel_format_mismatch".into()));
+                }
+                Some(_) => {}
+                None => self.pixel_format = Some(format),
+            }
             let pts = CMTime::seconds(self.frame_index * 1_000 / i64::from(self.fps.max(1)), 1_000);
             let duration = CMTime::seconds(1_000 / i64::from(self.fps.max(1)), 1_000);
             self.frame_index = self.frame_index.wrapping_add(1);
@@ -1084,7 +1418,21 @@ mod macos {
             let frame_properties_ref = frame_properties.as_ref().map_or(ptr::null(), |dict| {
                 CFRetained::as_ptr(dict).as_ptr() as CFTypeRef
             });
+            // Per-frame metadata: recovered and freed in `output_callback`.
+            let meta = Box::new(FrameMeta {
+                requested_refresh,
+                width,
+                height,
+                session_id: self.session_id,
+                display_time_ns,
+                submission_id,
+            });
+            let meta_ptr = Box::into_raw(meta);
             let mut info_flags = 0u32;
+            // SAFETY: `self.session` is a live session owned by this encoder;
+            // VideoToolbox retains `pixel_buffer` until its callback fires. On
+            // success `meta_ptr` ownership passes to the callback (which frees
+            // it exactly once); on failure it is reclaimed below.
             let status = unsafe {
                 VTCompressionSessionEncodeFrame(
                     self.session,
@@ -1092,17 +1440,41 @@ mod macos {
                     pts,
                     duration,
                     frame_properties_ref,
-                    ptr::null_mut(),
+                    meta_ptr.cast::<c_void>(),
                     &mut info_flags,
                 )
             };
             if status != 0 {
+                // The callback is only invoked for accepted frames: reclaim the
+                // metadata allocation here so a rejected submit never leaks.
+                // SAFETY: `meta_ptr` came from `Box::into_raw` above and VT
+                // never received ownership because EncodeFrame failed.
+                drop(unsafe { Box::from_raw(meta_ptr) });
                 return Err(H264Error::Rejected(format!(
                     "VTCompressionSessionEncodeFrame(status={status})"
                 )));
             }
-            // Real-time sessions buffer one frame; completion forces output so
-            // the capture thread owns the ordering (no async callback races).
+            Ok(())
+        }
+
+        /// Completes every in-flight frame and returns the last access unit
+        /// produced. Used by the synchronous wrappers only.
+        fn finish_blocking(&mut self) -> Result<Option<EncodedH264>, H264Error> {
+            self.flush()?;
+            let mut encoded = None;
+            while let Some(event) = self.take_event() {
+                let frame = event?;
+                encoded = Some(frame.encoded);
+            }
+            Ok(encoded)
+        }
+
+        /// Blocks until all pending callbacks have run. Reconigure/teardown
+        /// only: the steady-state stream never calls CompleteFrames.
+        pub(super) fn flush(&mut self) -> Result<(), H264Error> {
+            if self.session.is_null() {
+                return Ok(());
+            }
             let status =
                 unsafe { VTCompressionSessionCompleteFrames(self.session, CMTime::invalid()) };
             if status != 0 {
@@ -1110,42 +1482,33 @@ mod macos {
                     "VTCompressionSessionCompleteFrames(status={status})"
                 )));
             }
-            let samples: Vec<*mut c_void> = {
-                let mut queue = self
-                    .ctx
-                    .samples
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                std::mem::take(&mut *queue)
-            };
-            let mut encoded = None;
-            for sample in samples {
-                let result = unsafe { extract(sample, self.codec) };
-                unsafe { CFRelease(sample as CFTypeRef) };
-                match result? {
-                    Some(mut frame) => {
-                        frame.width = width;
-                        frame.height = height;
-                        // `recovery` is only ever a P-sized refresh; an IDR is
-                        // self-contained and already `key: true` on the wire.
-                        frame.recovery = requested_refresh && !frame.keyframe;
-                        encoded = Some(frame);
-                    }
-                    None => {}
-                }
+            Ok(())
+        }
+
+        pub(super) fn take_event(&mut self) -> Option<Result<SubmittedFrame, H264Error>> {
+            match self.receiver.try_recv() {
+                Ok(EncoderEvent::Frame(frame)) => Some(Ok(frame)),
+                Ok(EncoderEvent::Error(error)) => Some(Err(error)),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
             }
-            Ok(encoded)
+        }
+
+        pub(super) fn take_overflow(&mut self) -> bool {
+            self.ctx.overflow.swap(0, Ordering::Relaxed) != 0
         }
 
         /// Drop order contract: flush every queued frame through the output
         /// callback while the session AND the `CallbackCtx` refcon are still
-        /// valid, then invalidate, then release the session, then drain any
-        /// retained samples. `VTCompressionSessionCompleteFrames` blocks until
-        /// all pending callbacks have run, so no callback can outlive `ctx`.
+        /// valid, then invalidate, then release the session. `CompleteFrames`
+        /// blocks until all pending callbacks have run, so no callback can
+        /// outlive `ctx`. Remaining channel events are pure Rust and are freed
+        /// with the receiver.
         fn drop_session(&mut self) {
             if !self.session.is_null() {
                 let session = self.session;
                 self.session = ptr::null_mut();
+                // SAFETY: `session` is a live VTCompressionSessionRef owned by
+                // this encoder; the order below is the documented teardown.
                 unsafe {
                     let status = VTCompressionSessionCompleteFrames(session, CMTime::invalid());
                     if status != 0 {
@@ -1155,24 +1518,13 @@ mod macos {
                     CFRelease(session as CFTypeRef);
                 }
             }
-            drain_pending(&self.ctx);
         }
     }
 
     impl Drop for Encoder {
         fn drop(&mut self) {
-            // Documented order: CompleteFrames -> Invalidate -> CFRelease -> drain.
+            // Documented order: CompleteFrames -> Invalidate -> CFRelease.
             self.drop_session();
-        }
-    }
-
-    fn drain_pending(ctx: &CallbackCtx) {
-        let mut queue = ctx
-            .samples
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for sample in queue.drain(..) {
-            unsafe { CFRelease(sample as CFTypeRef) };
         }
     }
 
@@ -1944,6 +2296,192 @@ mod tests {
             0
         );
         buffer
+    }
+
+    /// Deterministic NV12 (`420v`) CVPixelBuffer matching the ScreenCaptureKit
+    /// delivery format.
+    fn fill_nv12_pixel_buffer(width: u32, height: u32, tick: u8) -> TestPixelBuffer {
+        use objc2_core_video::{
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBuffer,
+            CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+            CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
+            CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+        };
+        use std::ptr::NonNull;
+        let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
+        let status = unsafe {
+            objc2_core_video::CVPixelBufferCreate(
+                None,
+                width as usize,
+                height as usize,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                None,
+                NonNull::new_unchecked(&mut raw),
+            )
+        };
+        assert_eq!(status, 0, "CVPixelBufferCreate NV12");
+        let buffer = TestPixelBuffer(raw);
+        let view = unsafe { &*raw };
+        let format = CVPixelBufferGetPixelFormatType(view);
+        assert_eq!(format, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        assert_eq!(CVPixelBufferGetPlaneCount(view), 2);
+        assert_eq!(
+            unsafe { CVPixelBufferLockBaseAddress(view, CVPixelBufferLockFlags(0)) },
+            0
+        );
+        let y_base = CVPixelBufferGetBaseAddressOfPlane(view, 0) as *mut u8;
+        let y_stride = CVPixelBufferGetBytesPerRowOfPlane(view, 0);
+        let uv_base = CVPixelBufferGetBaseAddressOfPlane(view, 1) as *mut u8;
+        let uv_stride = CVPixelBufferGetBytesPerRowOfPlane(view, 1);
+        assert!(!y_base.is_null() && !uv_base.is_null());
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let value = (x.wrapping_add(usize::from(tick)) & 0xff) as u8;
+                // SAFETY: `y_base` is the locked luma plane with `y_stride` bytes per row.
+                unsafe { *y_base.add(y * y_stride + x) = value };
+            }
+        }
+        for y in 0..(height as usize).div_ceil(2) {
+            for x in 0..(width as usize).div_ceil(2) {
+                let offset = y * uv_stride + x * 2;
+                // SAFETY: `uv_base` is the locked interleaved chroma plane.
+                unsafe {
+                    *uv_base.add(offset) = 128u8.wrapping_add(tick);
+                    *uv_base.add(offset + 1) = 128;
+                }
+            }
+        }
+        assert_eq!(
+            unsafe { CVPixelBufferUnlockBaseAddress(view, CVPixelBufferLockFlags(0)) },
+            0
+        );
+        buffer
+    }
+
+    /// Hardware encode of NV12 (`420v`) buffers exactly as ScreenCaptureKit
+    /// delivers them: IDR with parameter sets followed by a delta.
+    #[test]
+    fn video_toolbox_encodes_nv12_pixel_buffer_idr_and_delta() {
+        let _guard = lock_test_encoder();
+        if !available() {
+            eprintln!("skipping: VideoToolbox unavailable on this host");
+            return;
+        }
+        let (width, height) = (320u32, 240u32);
+        let mut encoder = H264Encoder::new(width, height, 1_500, 30).expect("create encoder");
+        let first = fill_nv12_pixel_buffer(width, height, 0);
+        let idr = encoder
+            .encode_pixel_buffer(first.0, true, false, &[])
+            .expect("encode NV12 keyframe")
+            .expect("NV12 keyframe produced");
+        assert!(idr.keyframe, "first NV12 frame must be an IDR");
+        assert_eq!((idr.width, idr.height), (width, height));
+        assert_eq!(idr.sps[0] & 0x1f, 7);
+        assert_eq!(idr.pps[0] & 0x1f, 8);
+        assert!(!idr.sample.is_empty());
+        let second = fill_nv12_pixel_buffer(width, height, 40);
+        let delta = encoder
+            .encode_pixel_buffer(second.0, false, false, &[])
+            .expect("encode NV12 delta")
+            .expect("NV12 delta produced");
+        assert!(!delta.keyframe, "follow-up NV12 frame must be a delta");
+        assert!(delta.sps.is_empty() && delta.pps.is_empty());
+        assert!(!delta.sample.is_empty());
+    }
+
+    /// Submission without any `CompleteFrames`: the callback hands every frame
+    /// back through the bounded channel, in order, with session metadata.
+    #[test]
+    fn async_pipeline_encodes_multiple_frames_without_completing() {
+        let _guard = lock_test_encoder();
+        if !available() {
+            eprintln!("skipping: VideoToolbox unavailable on this host");
+            return;
+        }
+        let (width, height) = (320u32, 240u32);
+        let mut encoder = H264Encoder::new(width, height, 4_000, 60).expect("create encoder");
+        let frames = 8u64;
+        // Gentle per-frame changes (a small moving block) keep the low-latency
+        // rate controller from skipping frames, so every submission must come
+        // back through the channel.
+        let base = synthetic(width, height, 0);
+        for tick in 0..frames {
+            let mut image = base.clone();
+            let top = tick as u32 * 8;
+            for y in top..top + 16 {
+                for x in 0..16 {
+                    image.put_pixel(x, y, Rgba([220, 40, 40, 255]));
+                }
+            }
+            encoder
+                .submit_rgba(
+                    &image,
+                    tick == 0,
+                    false,
+                    &[],
+                    tick * 16_666_667,
+                    100 + tick,
+                )
+                .expect("submit async frame");
+        }
+        // No CompleteFrames call: poll the channel until every frame has been
+        // handed back by the callback thread.
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut received = Vec::new();
+        while (received.len() as u64) < frames && Instant::now() < deadline {
+            if let Some(event) = encoder.try_recv_encoded() {
+                received.push(event.expect("async encode error"));
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        assert_eq!(
+            received.len() as u64,
+            frames,
+            "every async frame must arrive without CompleteFrames"
+        );
+        assert!(received[0].encoded.keyframe, "first async frame is an IDR");
+        let session_id = encoder.session_id();
+        for (index, frame) in received.iter().enumerate() {
+            assert_eq!(frame.submission_id, 100 + index as u64, "order preserved");
+            assert_eq!(frame.session_id, session_id);
+            assert_eq!(frame.display_time_ns, index as u64 * 16_666_667);
+            assert_eq!(
+                (frame.encoded.width, frame.encoded.height),
+                (width, height)
+            );
+            assert!(!frame.encoded.sample.is_empty());
+            if index > 0 {
+                assert!(!frame.encoded.keyframe, "later frames must be deltas");
+            }
+        }
+        assert!(!encoder.take_overflow(), "channel must not overflow in test");
+    }
+
+    /// Mixing BGRA and NV12 in one VideoToolbox session is rejected so the
+    /// stream recreates the encoder instead of feeding an undefined format.
+    #[test]
+    fn mixing_pixel_formats_in_one_session_is_rejected() {
+        let _guard = lock_test_encoder();
+        if !available() {
+            eprintln!("skipping: VideoToolbox unavailable on this host");
+            return;
+        }
+        let (width, height) = (320u32, 240u32);
+        let mut encoder = H264Encoder::new(width, height, 1_500, 30).expect("create encoder");
+        let bgra = fill_pixel_buffer(width, height);
+        encoder
+            .encode_pixel_buffer(bgra.0, true, false, &[])
+            .expect("BGRA frame encodes")
+            .expect("BGRA frame produced");
+        let nv12 = fill_nv12_pixel_buffer(width, height, 0);
+        let error = encoder
+            .submit_pixel_buffer(nv12.0, false, false, &[], 0, 0)
+            .expect_err("mismatched pixel format must be rejected");
+        assert!(
+            matches!(&error, H264Error::Rejected(reason) if reason == "pixel_format_mismatch"),
+            "unexpected error: {error:?}"
+        );
     }
 
     /// A live session must accept a new bitrate and keep encoding afterwards.

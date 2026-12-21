@@ -52,6 +52,7 @@ mod native {
         pixel_buffer: *mut c_void,
         width: u32,
         height: u32,
+        display_time_ns: u64,
     }
 
     const OK: i32 = 0;
@@ -75,6 +76,11 @@ mod native {
         fn se_sck_width(capture: *const c_void) -> u32;
         fn se_sck_height(capture: *const c_void) -> u32;
         fn se_sck_reset(capture: *mut c_void);
+        fn se_sck_set_wake(
+            capture: *mut c_void,
+            wake: Option<extern "C" fn(*mut c_void)>,
+            context: *mut c_void,
+        );
         fn se_sck_next_frame(capture: *mut c_void, timeout_ms: u32, out: *mut RawFrame) -> i32;
         fn se_sck_captures_audio(capture: *const c_void) -> bool;
         fn se_sck_next_audio(
@@ -121,12 +127,13 @@ mod native {
     /// Largest Opus payload the bridge may hand back (wire limit).
     pub const MAX_AUDIO_BYTES: usize = se_transport::MAX_DESKTOP_OPUS_BYTES;
 
-    /// A retained BGRA `CVPixelBuffer` delivered by ScreenCaptureKit. Never
-    /// copied: the pointer is handed straight to VideoToolbox.
+    /// A retained NV12 (`420v`) `CVPixelBuffer` delivered by ScreenCaptureKit.
+    /// Never copied: the pointer is handed straight to VideoToolbox.
     pub struct CapturedBuffer {
         raw: *mut c_void,
         width: u32,
         height: u32,
+        display_time_ns: u64,
     }
 
     // The buffer is a +1 retained CF object owned solely by this value; moving
@@ -144,6 +151,12 @@ mod native {
 
         pub fn height(&self) -> u32 {
             self.height
+        }
+
+        /// Window-server display time (or presentation timestamp) in
+        /// nanoseconds; zero when the frame carried neither.
+        pub fn display_time_ns(&self) -> u64 {
+            self.display_time_ns
         }
     }
 
@@ -179,6 +192,27 @@ mod native {
     /// waits only up to the native stop deadline.
     pub struct SckCapture {
         handle: *mut c_void,
+        /// Heap-pinned wake callback state whose address is registered with the
+        /// bridge. Declared after `handle` so the bridge detaches it in Drop
+        /// before the boxed closure is released.
+        _wake: Option<Box<WakeCallback>>,
+    }
+
+    struct WakeCallback {
+        callback: Box<dyn Fn() + Send + Sync>,
+    }
+
+    /// Runs on SCK's video delivery queue under the slot lock. It must never
+    /// block or panic across the FFI boundary.
+    extern "C" fn wake_trampoline(context: *mut c_void) {
+        if context.is_null() {
+            return;
+        }
+        // SAFETY: the bridge only calls the trampoline while the capture that
+        // registered it is alive; `_wake` keeps the boxed callback at this
+        // stable address and Drop clears the bridge callback before freeing it.
+        let wake = unsafe { &*(context as *const WakeCallback) };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (wake.callback)()));
     }
 
     // The bridge serializes every access with its own locks; the handle is only
@@ -246,7 +280,30 @@ mod native {
                 return Err(ScreenError::CaptureFailed(format!("sck: {detail}")));
             }
             log::info!("operation=desktop_sck_start stable_code=OK");
-            Ok(Self { handle })
+            Ok(Self {
+                handle,
+                _wake: None,
+            })
+        }
+
+        /// Registers a non-blocking frame-arrival waker. The closure runs on
+        /// ScreenCaptureKit's delivery queue and must only signal an event
+        /// (never block, lock, or call back into this capture).
+        pub fn set_waker<F>(&mut self, waker: F)
+        where
+            F: Fn() + Send + Sync + 'static,
+        {
+            let mut wake = Box::new(WakeCallback {
+                callback: Box::new(waker),
+            });
+            // The box is heap-allocated, so moving `SckCapture` afterwards
+            // keeps the registered context valid.
+            let context = (&mut *wake as *mut WakeCallback).cast::<c_void>();
+            self._wake = Some(wake);
+            // SAFETY: `self.handle` is a live capture created by
+            // `se_sck_create`; `context` points into the `_wake` box that is
+            // released only after Drop detaches the bridge callback.
+            unsafe { se_sck_set_wake(self.handle, Some(wake_trampoline), context) };
         }
 
         /// True when this stream also captures system audio.
@@ -307,6 +364,7 @@ mod native {
                 pixel_buffer: ptr::null_mut(),
                 width: 0,
                 height: 0,
+                display_time_ns: 0,
             };
             let timeout_ms = timeout.as_millis().min(u128::from(u32::MAX)) as u32;
             match unsafe { se_sck_next_frame(self.handle, timeout_ms, &mut raw) } {
@@ -314,6 +372,7 @@ mod native {
                     raw: raw.pixel_buffer,
                     width: raw.width,
                     height: raw.height,
+                    display_time_ns: raw.display_time_ns,
                 }),
                 RESET => Poll::Reset,
                 NO_FRAME | OK => Poll::Timeout,
@@ -343,6 +402,9 @@ mod native {
             0
         }
         pub fn height(&self) -> u32 {
+            0
+        }
+        pub fn display_time_ns(&self) -> u64 {
             0
         }
     }
@@ -407,6 +469,11 @@ mod native {
             (0, 0)
         }
         pub fn reset(&mut self) {}
+        pub fn set_waker<F>(&mut self, _waker: F)
+        where
+            F: Fn() + Send + Sync + 'static,
+        {
+        }
         pub fn next_frame(&mut self, _timeout: Duration) -> Poll {
             Poll::Timeout
         }

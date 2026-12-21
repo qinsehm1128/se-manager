@@ -5,9 +5,10 @@
 //! Every entry point is a no-op/NULL there, which is what the Rust fallback
 //! path expects.
 //!
-//! Contract: a captured frame is a retained `CVPixelBuffer` (BGRA). Ownership
-//! transfers to the caller of `se_sck_next_frame`, which must `CFRelease` it.
-//! Buffers are never copied on this side.
+//! Contract: a captured frame is a retained NV12 `CVPixelBuffer`
+//! (`kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange`). Ownership transfers to
+//! the caller of `se_sck_next_frame`, which must `CFRelease` it. Buffers are
+//! never copied on this side.
 //!
 //! Audio (macOS 13+): when requested at creation, `SCStreamOutputTypeAudio`
 //! samples are encoded to Opus by `opus_bridge.m` on SCK's delivery queue and
@@ -74,7 +75,13 @@ typedef struct {
     CVPixelBufferRef pixel_buffer; // retained; caller owns one reference
     uint32_t width;
     uint32_t height;
+    uint64_t display_time_ns; // frame display time (or PTS) in nanoseconds
 } SeSckFrame;
+
+/// Non-blocking frame-arrival notification. Runs on SCK's delivery queue while
+/// the slot is locked: implementations must only signal a condition/event and
+/// must never block, lock the slot again, or touch the capture handle.
+typedef void (*SeSckWake)(void *context);
 
 #pragma mark - Frame slot
 
@@ -83,10 +90,14 @@ typedef struct {
 @interface SeSckFrameSlot : NSObject
 @property(nonatomic, strong) NSCondition *condition;
 @property(nonatomic, assign) CVPixelBufferRef latest; // retained
+@property(nonatomic, assign) uint64_t latestDisplayTimeNs;
 @property(nonatomic, assign) uint64_t version;
 @property(nonatomic, assign) uint64_t consumed;
 @property(nonatomic, assign) bool needsReset;
 @property(nonatomic, assign) bool closed;
+/// Registered frame-arrival wake callback and its borrowed opaque context.
+@property(nonatomic, assign) SeSckWake wake;
+@property(nonatomic, assign) void *wakeContext;
 @end
 
 @implementation SeSckFrameSlot
@@ -98,11 +109,21 @@ typedef struct {
         _version = 0;
         _consumed = 0;
         _needsReset = false;
+        _latestDisplayTimeNs = 0;
+        _wake = NULL;
+        _wakeContext = NULL;
     }
     return self;
 }
 
-- (void)push:(CVPixelBufferRef)buffer {
+- (void)setWake:(SeSckWake)wake context:(void *)context {
+    [self.condition lock];
+    self.wake = wake;
+    self.wakeContext = context;
+    [self.condition unlock];
+}
+
+- (void)push:(CVPixelBufferRef)buffer displayTimeNs:(uint64_t)displayTimeNs {
     if (buffer == NULL) {
         return;
     }
@@ -114,9 +135,16 @@ typedef struct {
     CVPixelBufferRetain(buffer);
     CVPixelBufferRef previous = self.latest;
     self.latest = buffer;
+    self.latestDisplayTimeNs = displayTimeNs;
     self.version += 1;
     self.needsReset = false;
     [self.condition broadcast];
+    // Called under the slot lock so `close` can never race past it: after
+    // `invalidateClosing:` the callback is cleared and no wake fires. The
+    // callback only signals the Rust condvar (no blocking, no re-entry).
+    if (self.wake != NULL) {
+        self.wake(self.wakeContext);
+    }
     [self.condition unlock];
     if (previous != NULL) {
         CVPixelBufferRelease(previous);
@@ -162,6 +190,7 @@ typedef struct {
     out->pixel_buffer = buffer;
     out->width = (uint32_t)CVPixelBufferGetWidth(buffer);
     out->height = (uint32_t)CVPixelBufferGetHeight(buffer);
+    out->display_time_ns = self.latestDisplayTimeNs;
     [self.condition unlock];
     return SE_SCK_OK;
 }
@@ -171,9 +200,15 @@ typedef struct {
     self.closed |= close;
     CVPixelBufferRef previous = self.latest;
     self.latest = NULL;
+    self.latestDisplayTimeNs = 0;
     self.version += 1;
     self.consumed = 0;
     self.needsReset = true;
+    if (close) {
+        // A closed slot never invokes the wake callback again.
+        self.wake = NULL;
+        self.wakeContext = NULL;
+    }
     [self.condition broadcast];
     [self.condition unlock];
     if (previous != NULL) {
@@ -287,6 +322,9 @@ typedef struct {
 @property(nonatomic, strong, readonly) SeSckFrameSlot *slot;
 @property(nonatomic, strong, readonly) SeSckAudioQueue *audioQueue; // nil when audio is off
 @property(nonatomic, strong, readonly) dispatch_queue_t audioDelivery;
+/// Dedicated serial high-priority queue for video samples: frames stay ordered
+/// and are delivered promptly at 60-120 fps.
+@property(nonatomic, strong, readonly) dispatch_queue_t videoDelivery;
 @property(nonatomic, assign) void *opusEncoder; // owned; created lazily from the first audio format
 @property(nonatomic, assign) AudioStreamBasicDescription audioFormat;
 @property(nonatomic, assign) bool audioFormatKnown;
@@ -298,6 +336,9 @@ typedef struct {
     if (self) {
         atomic_init(&_acceptingSamples, true);
         _slot = [[SeSckFrameSlot alloc] init];
+        _videoDelivery = dispatch_queue_create(
+            "com.se.sck.video",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         if (audio) {
             _audioQueue = [[SeSckAudioQueue alloc] init];
             _audioDelivery = dispatch_queue_create("se.desktop.sck.audio", DISPATCH_QUEUE_SERIAL);
@@ -348,13 +389,54 @@ typedef struct {
     if (!CMSampleBufferIsValid(sampleBuffer)) {
         return;
     }
+    // Frame attachments carry the SCFrameStatus (complete/idle/blank/...) and
+    // the window-server display time. Only complete frames carry a usable
+    // image buffer; attachments-only updates must never wake the capture loop.
+    uint64_t display_time_ns = 0;
+    CFArrayRef attachmentList = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (attachmentList != NULL && CFArrayGetCount(attachmentList) > 0) {
+        CFTypeRef first = CFArrayGetValueAtIndex(attachmentList, 0);
+        if (first != NULL && CFGetTypeID(first) == CFDictionaryGetTypeID()) {
+            CFDictionaryRef attachments = (CFDictionaryRef)first;
+            CFTypeRef statusValue = CFDictionaryGetValue(attachments, (__bridge CFStringRef)SCStreamFrameInfoStatus);
+            if (statusValue != NULL && CFGetTypeID(statusValue) == CFNumberGetTypeID()) {
+                long long status = 0;
+                if (CFNumberGetValue((CFNumberRef)statusValue, kCFNumberLongLongType, &status) &&
+                    status != (long long)SCFrameStatusComplete) {
+                    return;
+                }
+            }
+            CFTypeRef timeValue = CFDictionaryGetValue(attachments, (__bridge CFStringRef)SCStreamFrameInfoDisplayTime);
+            if (timeValue != NULL) {
+                if (CFGetTypeID(timeValue) == CFNumberGetTypeID()) {
+                    long long value = 0;
+                    if (CFNumberGetValue((CFNumberRef)timeValue, kCFNumberLongLongType, &value) && value > 0) {
+                        display_time_ns = (uint64_t)value;
+                    }
+                } else if (CFGetTypeID(timeValue) == CFDictionaryGetTypeID()) {
+                    CMTime time = CMTimeMakeFromDictionary((CFDictionaryRef)timeValue);
+                    if (CMTIME_IS_NUMERIC(time)) {
+                        CMTime ns = CMTimeConvertScale(time, 1000000000, kCMTimeRoundingMethod_RoundHalfAwayFromZero);
+                        if (CMTIME_IS_NUMERIC(ns) && ns.value > 0) display_time_ns = (uint64_t)ns.value;
+                    }
+                }
+            }
+        }
+    }
+    if (display_time_ns == 0) {
+        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+        if (CMTIME_IS_NUMERIC(pts) && pts.value > 0) {
+            CMTime ns = CMTimeConvertScale(pts, 1000000000, kCMTimeRoundingMethod_RoundHalfAwayFromZero);
+            if (CMTIME_IS_NUMERIC(ns) && ns.value > 0) display_time_ns = (uint64_t)ns.value;
+        }
+    }
     CVImageBufferRef image = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (image == NULL) {
         return;
     }
     CVPixelBufferRef pixel = (CVPixelBufferRef)image;
-    // BGRA preview frames arrive complete; skip attachments-only updates.
-    [self.slot push:pixel];
+    // NV12 frames stream straight into VideoToolbox; wake the capture thread.
+    [self.slot push:pixel displayTimeNs:display_time_ns];
 }
 
 /// Encodes one SCK audio sample buffer. Encoding happens here (SCK's own
@@ -591,15 +673,17 @@ static SCStreamConfiguration *make_configuration(uint32_t width, uint32_t height
     SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
     config.width = width;
     config.height = height;
-    // Zero CPU-side RGBA->BGRA conversion: ScreenCaptureKit delivers BGRA that
-    // VideoToolbox consumes without a copy.
-    config.pixelFormat = kCVPixelFormatType_32BGRA;
+    // Hardware-native NV12: ScreenCaptureKit delivers bi-planar 420v that
+    // VideoToolbox consumes directly (zero CPU conversion, same format the
+    // hardware encoder prefers).
+    config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
     // The cursor is never embedded: legacy clients draw their own from
     // `cursor_state`, `separateV1` clients draw the 0x17 overlay.
     config.showsCursor = NO;
-    config.queueDepth = 3;
+    // Shallow delivery queue keeps end-to-end latency low at 60-120 fps.
+    config.queueDepth = 2;
     config.scalesToFit = YES;
-    config.minimumFrameInterval = CMTimeMake(1, (int32_t)(fps > 0 ? fps : 30));
+    config.minimumFrameInterval = CMTimeMake(1, (int32_t)(fps > 0 ? fps : 60));
     if (@available(macOS 13.0, *)) {
         if (captures_audio) {
             // System audio only; exclude this process to avoid feedback.
@@ -648,7 +732,7 @@ static SeSckCapture *create_capture(CGDirectDisplayID display_id, uint32_t width
 
     BOOL added = [stream addStreamOutput:output
                                     type:SCStreamOutputTypeScreen
-                      sampleHandlerQueue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)
+                      sampleHandlerQueue:output.videoDelivery
                                    error:NULL];
     if (!added) {
         [output close];
@@ -706,9 +790,23 @@ SeSckCapture *se_sck_create(CGDirectDisplayID display_id, uint32_t width, uint32
     return fail_create(error_buffer, error_capacity, "SCK_UNSUPPORTED");
 }
 
+/// Registers (or clears, with `wake == NULL`) the non-blocking frame-arrival
+/// notification. The callback runs on the video delivery queue and must only
+/// signal an event; `context` is borrowed and must outlive the capture.
+void se_sck_set_wake(SeSckCapture *capture, SeSckWake wake, void *context) {
+    if (capture == NULL || capture->slot == NULL) {
+        return;
+    }
+    [(__bridge SeSckFrameSlot *)capture->slot setWake:wake context:context];
+}
+
 void se_sck_destroy(SeSckCapture *capture) {
     if (capture == NULL) {
         return;
+    }
+    // Detach the borrowed wake context before any teardown callback can run.
+    if (capture->slot != NULL) {
+        [(__bridge SeSckFrameSlot *)capture->slot setWake:NULL context:NULL];
     }
     [(__bridge SeSckStreamOutput *)capture->output close];
     if (@available(macOS 12.3, *)) stop_stream((__bridge SCStream *)capture->stream, false, 2 * NSEC_PER_SEC);

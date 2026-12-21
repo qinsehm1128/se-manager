@@ -19,6 +19,21 @@ pub(crate) const MAX_ASPECT: f64 = 2.25;
 pub(crate) const LONG_EDGE: u32 = 1920;
 /// The fixed mode's panel size.
 pub(crate) const FIXED_SIZE: (u32, u32) = (1470, 320);
+/// Preferred virtual-panel refresh rate (macOS high-refresh mode) and the
+/// standard rate the native bridge falls back to when 120 Hz is rejected.
+pub(crate) const PREFERRED_REFRESH_HZ: u32 = 120;
+pub(crate) const FALLBACK_REFRESH_HZ: u32 = 60;
+
+/// Pure: refresh rates to try for a requested panel rate. A high request tries
+/// that rate first and always keeps 60 Hz as the fallback; anything else uses
+/// the standard 60 Hz mode only.
+pub(crate) fn refresh_candidates(requested_hz: u32) -> Vec<u32> {
+    if requested_hz > FALLBACK_REFRESH_HZ {
+        vec![requested_hz, FALLBACK_REFRESH_HZ]
+    } else {
+        vec![FALLBACK_REFRESH_HZ]
+    }
+}
 
 /// Stable codes reported in `virtual_display_state.code`.
 pub(crate) const CODE_DISABLED: &str = "VIRTUAL_DISPLAY_DISABLED";
@@ -463,6 +478,12 @@ pub(crate) mod native {
     extern "C" {
         fn se_vd_available() -> bool;
         fn se_vd_create(width_pt: u32, height_pt: u32, hidpi: u32) -> i32;
+        fn se_vd_create_with_refresh(
+            width_pt: u32,
+            height_pt: u32,
+            hidpi: u32,
+            refresh_hz: f64,
+        ) -> i32;
         fn se_vd_release();
         fn se_vd_display_id() -> u32;
         fn se_vd_display_present() -> bool;
@@ -485,7 +506,16 @@ pub(crate) mod native {
         }
 
         fn create(&self, width_pt: u32, height_pt: u32, hidpi: u32) -> i32 {
-            unsafe { se_vd_create(width_pt, height_pt, hidpi) }
+            // Prefer the 120 Hz virtual mode; the bridge registers 60 Hz as a
+            // fallback and retries it if the window server rejects 120 Hz.
+            unsafe {
+                se_vd_create_with_refresh(
+                    width_pt,
+                    height_pt,
+                    hidpi,
+                    f64::from(super::PREFERRED_REFRESH_HZ),
+                )
+            }
         }
 
         fn move_windows(&self, source: u32) -> i32 {
@@ -565,6 +595,19 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn refresh_candidates_prefer_high_refresh_and_keep_60hz_fallback() {
+        // A 120 Hz request tries the high mode first and retains 60 Hz.
+        assert_eq!(refresh_candidates(PREFERRED_REFRESH_HZ), vec![120, 60]);
+        // A standard or lower request uses only the 60 Hz mode.
+        assert_eq!(refresh_candidates(FALLBACK_REFRESH_HZ), vec![60]);
+        assert_eq!(refresh_candidates(30), vec![60]);
+        // The preferred constant is always a high-refresh request with a
+        // distinct fallback, so the bridge's 60 Hz retry path is exercised.
+        assert!(PREFERRED_REFRESH_HZ > FALLBACK_REFRESH_HZ);
+        assert_eq!(refresh_candidates(PREFERRED_REFRESH_HZ).last(), Some(&60));
+    }
 
     #[test]
     fn fit_phone_clamps_aspect_long_edge_and_parity() {

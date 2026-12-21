@@ -185,13 +185,14 @@ pub const MIN_FPS_JPEG: u32 = 3;
 pub const MAX_FPS_JPEG: u32 = 5;
 pub const DEFAULT_FPS_H264: u32 = 30;
 pub const MIN_FPS_H264: u32 = 15;
-pub const MAX_FPS_H264: u32 = 60;
+pub const MAX_FPS_H264: u32 = 120;
 pub const DEFAULT_FPS_HEVC: u32 = 30;
 pub const MIN_FPS_HEVC: u32 = 15;
-pub const MAX_FPS_HEVC: u32 = 60;
+pub const MAX_FPS_HEVC: u32 = 120;
 pub const DEFAULT_BITRATE_KBPS: u32 = 4000;
 pub const MIN_BITRATE_KBPS: u32 = 500;
-pub const MAX_BITRATE_KBPS: u32 = 20_000;
+/// Upper bound supports 2K/4K 60-120 fps H.264 and HEVC streams.
+pub const MAX_BITRATE_KBPS: u32 = 50_000;
 /// Periodic IDR bound required by the frozen protocol (seconds).
 pub const H264_KEYFRAME_INTERVAL_SECONDS: u32 = 10;
 /// AVCC NAL length prefix width; VideoToolbox always emits 4-byte lengths.
@@ -222,7 +223,7 @@ impl StreamCodec {
 }
 
 /// Absent/zero fps selects the codec default; every value is clamped per codec.
-/// Video codecs run 15..=60 fps (motion smoothness for ABR), JPEG 3..=5.
+/// Video codecs run 15..=120 fps (motion smoothness for ABR), JPEG 3..=5.
 pub fn clamp_fps(codec: StreamCodec, fps: Option<u32>) -> u32 {
     let (default, min, max) = match codec {
         StreamCodec::H264 => (DEFAULT_FPS_H264, MIN_FPS_H264, MAX_FPS_H264),
@@ -887,15 +888,16 @@ mod tests {
         assert_eq!(clamp_fps(StreamCodec::H264, Some(0)), 30);
         assert_eq!(clamp_fps(StreamCodec::H264, Some(15)), 15);
         assert_eq!(clamp_fps(StreamCodec::H264, Some(5)), 15);
-        assert_eq!(clamp_fps(StreamCodec::H264, Some(120)), 60);
+        assert_eq!(clamp_fps(StreamCodec::H264, Some(120)), 120);
+        assert_eq!(clamp_fps(StreamCodec::H264, Some(240)), 120);
         assert_eq!(clamp_fps(StreamCodec::Hevc, None), 30);
         assert_eq!(clamp_fps(StreamCodec::Hevc, Some(0)), 30);
         assert_eq!(clamp_fps(StreamCodec::Hevc, Some(9)), 15);
-        assert_eq!(clamp_fps(StreamCodec::Hevc, Some(144)), 60);
+        assert_eq!(clamp_fps(StreamCodec::Hevc, Some(144)), 120);
         assert_eq!(clamp_bitrate_kbps(None), 4000);
         assert_eq!(clamp_bitrate_kbps(Some(0)), 4000);
         assert_eq!(clamp_bitrate_kbps(Some(100)), 500);
-        assert_eq!(clamp_bitrate_kbps(Some(99_000)), 20_000);
+        assert_eq!(clamp_bitrate_kbps(Some(99_000)), 50_000);
         assert_eq!(clamp_bitrate_kbps(Some(6000)), 6000);
         assert_eq!(StreamCodec::default(), StreamCodec::Jpeg);
         assert_eq!(

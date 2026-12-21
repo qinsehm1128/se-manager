@@ -28,6 +28,12 @@ use std::{
 /// JPEG defaults stay identical to the pre-P1 transport.
 pub const DEFAULT_FPS: u32 = codec::DEFAULT_FPS_JPEG;
 pub const MAX_FPS: u32 = codec::MAX_FPS_JPEG;
+/// Capture width default (kept at 1920 when omitted for compatibility) and
+/// upper bound: 4K panels scale down in ScreenCaptureKit hardware.
+const DEFAULT_CAPTURE_WIDTH: u32 = 1920;
+const MAX_CAPTURE_WIDTH: u32 = 3840;
+/// Upper bound between audio drains while the video capture rate is low.
+const AUDIO_KEEPALIVE: Duration = Duration::from_millis(20);
 
 fn capture_error(message: impl ToString) -> ScreenError {
     ScreenError::CaptureFailed(message.to_string())
@@ -70,12 +76,16 @@ impl ClientStats {
 /// the encoder actually uses, so a user `reconfigure` is never silently
 /// overridden by a previous step-down:
 ///
-/// * loss > 2%, RTT > 180 ms, or a host queue drop: multiply bitrate by 0.75
-///   (floor 500 kbps); at > 8% loss while already near the floor, step FPS
-///   down the 60 -> 30 -> 15 ladder.
+/// * Frame-rate-first: loss > 2%, RTT > 180 ms, or a host queue drop multiply
+///   bitrate by 0.75 (floor 500 kbps). FPS is only stepped down when the
+///   bitrate is near the floor (<= 900 kbps) or under sustained congestion /
+///   heavy loss (> 10%) with a starved per-frame bit budget. Weak links keep
+///   their frame rate and lower the bitrate; the still-screen refine restores
+///   sharp text once the screen settles.
 /// * clean link (no loss, RTT < 120 ms, jitter < 40 ms): add 10% (minimum
 ///   300 kbps) per interval up to the ceiling and recover FPS one ladder step
-///   toward the target.
+///   (120 <-> 90 <-> 60 <-> 45 <-> 30 <-> 15 <-> 10 <-> min_fps) once the
+///   bitrate reaches 1000 kbps or the target ceiling.
 #[derive(Debug, Clone)]
 pub struct AbrController {
     target_bitrate_kbps: u32,
@@ -118,12 +128,16 @@ const DELAY_HOLD_REPORTS: u32 = 1;
 const DELAY_RAMP_NORMAL_REPORTS: u32 = 2;
 /// Bitrate ceiling below which an excellent link uses accelerated recovery.
 const FAST_RECOVERY_CEILING_KBPS: u32 = 2_000;
-/// Text-first weak-network threshold: step FPS down whenever bitrate drops at
-/// or below this level so every remaining frame keeps enough bits for sharp text.
-const FPS_PROTECT_BITRATE_KBPS: u32 = 1_800;
-/// Minimum bitrate required before stepping FPS back up on recovery so a
-/// low-bitrate link does not dilute per-frame text clarity too early.
-const FPS_RECOVERY_MIN_BITRATE_KBPS: u32 = 1_600;
+/// Frame-rate-first weak-network threshold: FPS is only stepped down once the
+/// effective bitrate is near the floor. Weak links keep 60 fps and lower the
+/// bitrate instead (the still-screen refine restores sharp text once idle).
+const FPS_DROP_BITRATE_KBPS: u32 = 900;
+/// Per-frame bit budget (kbps per frame) below which sustained congestion or
+/// heavy loss (> 10%) may lower FPS.
+const FPS_MIN_KBPS_PER_FRAME: u32 = 15;
+/// Minimum bitrate required before stepping FPS back up on recovery; also
+/// bypassed automatically once the effective bitrate reaches the target cap.
+const FPS_RECOVERY_MIN_BITRATE_KBPS: u32 = 1_000;
 /// Cooldown window for coalescing burst host queue drops into one ABR step-down.
 const QUEUE_DROP_COOLDOWN: Duration = Duration::from_millis(500);
 
@@ -229,6 +243,28 @@ impl AbrController {
         self.effective_bitrate_kbps <= codec::MIN_BITRATE_KBPS.saturating_mul(2)
     }
 
+    /// True when the current per-frame bit budget is starved (e.g. 500 kbps
+    /// spread across 60 frames).
+    fn per_frame_budget_starved(&self) -> bool {
+        self.effective_bitrate_kbps / self.effective_fps.max(1) < FPS_MIN_KBPS_PER_FRAME
+    }
+
+    /// Frame-rate-first: dropping FPS costs smoothness, so FPS only steps down
+    /// near the bitrate floor or under sustained congestion / heavy loss
+    /// (> 10%) with a genuinely starved per-frame bit budget.
+    fn should_step_fps_down(&self, loss_permille: u32, sustained_congestion: bool) -> bool {
+        if self.effective_bitrate_kbps <= FPS_DROP_BITRATE_KBPS {
+            return true;
+        }
+        sustained_congestion && loss_permille > 100 && self.per_frame_budget_starved()
+    }
+
+    /// Recovery gate: raise FPS once bitrate is healthy again or at the target.
+    fn recovered_enough_for_fps_up(&self) -> bool {
+        self.effective_bitrate_kbps >= FPS_RECOVERY_MIN_BITRATE_KBPS
+            || self.effective_bitrate_kbps >= self.target_bitrate_kbps
+    }
+
     fn step_bitrate_down(&mut self) {
         self.effective_bitrate_kbps = ((self.effective_bitrate_kbps as u64 * 3) / 4)
             .max(u64::from(codec::MIN_BITRATE_KBPS)) as u32;
@@ -243,7 +279,15 @@ impl AbrController {
     }
 
     fn step_fps_down(&mut self) {
-        let next = if self.effective_fps > 30 {
+        let next = if self.effective_fps > 120 {
+            120
+        } else if self.effective_fps > 90 {
+            90
+        } else if self.effective_fps > 60 {
+            60
+        } else if self.effective_fps > 45 {
+            45
+        } else if self.effective_fps > 30 {
             30
         } else if self.effective_fps > 15 {
             15
@@ -257,15 +301,23 @@ impl AbrController {
 
     fn step_fps_up(&mut self) {
         let next = if self.effective_fps < 10 {
-            10.min(self.target_fps)
+            10
         } else if self.effective_fps < 15 {
-            15.min(self.target_fps)
+            15
         } else if self.effective_fps < 30 {
-            30.min(self.target_fps)
+            30
+        } else if self.effective_fps < 45 {
+            45
+        } else if self.effective_fps < 60 {
+            60
+        } else if self.effective_fps < 90 {
+            90
+        } else if self.effective_fps < 120 {
+            120
         } else {
             self.target_fps
         };
-        self.effective_fps = next.max(self.effective_fps);
+        self.effective_fps = next.min(self.target_fps).max(self.effective_fps);
     }
 
     /// Applies one client reception report.
@@ -280,7 +332,7 @@ impl AbrController {
         let congested = loss > 20 || stats.rtt_ms > 180;
         if congested {
             self.step_bitrate_down();
-            if loss > 80 && self.near_bitrate_floor() {
+            if self.should_step_fps_down(loss, true) {
                 self.step_fps_down();
             }
             return;
@@ -288,7 +340,7 @@ impl AbrController {
         let clean = loss == 0 && stats.rtt_ms < 120 && stats.jitter_ms < 40;
         if clean {
             self.step_bitrate_up();
-            if self.effective_fps < self.target_fps {
+            if self.effective_fps < self.target_fps && self.recovered_enough_for_fps_up() {
                 self.step_fps_up();
             }
         }
@@ -317,7 +369,9 @@ impl AbrController {
             self.effective_bitrate_kbps = ((self.effective_bitrate_kbps as u64 * 78) / 100)
                 .max(u64::from(codec::MIN_BITRATE_KBPS))
                 as u32;
-            if self.effective_bitrate_kbps <= FPS_PROTECT_BITRATE_KBPS {
+            // Frame-rate-first: a single overload spike lowers bitrate only;
+            // FPS steps only near the floor or under heavy loss.
+            if self.should_step_fps_down(loss, loss > 100) {
                 self.step_fps_down();
             }
             self.reset_after_backoff();
@@ -330,10 +384,10 @@ impl AbrController {
                 self.effective_bitrate_kbps = ((self.effective_bitrate_kbps as u64 * 85) / 100)
                     .max(u64::from(codec::MIN_BITRATE_KBPS))
                     as u32;
-                // Text-first weak-network ladder: when bandwidth drops at or
-                // below 1.8 Mbps on a 1080p+ desktop, step FPS down (30 -> 15
-                // -> 10 -> 6) so each frame gets more bits for crisp text.
-                if self.effective_bitrate_kbps <= FPS_PROTECT_BITRATE_KBPS {
+                // Frame-rate-first: keep the frame rate while the bitrate and
+                // per-frame budget can still carry a smooth stream; FPS only
+                // yields near the floor or under sustained congestion + loss.
+                if self.should_step_fps_down(loss, self.overuse_reports >= 2) {
                     self.step_fps_down();
                 }
                 self.reset_after_backoff();
@@ -374,12 +428,9 @@ impl AbrController {
         self.effective_bitrate_kbps = current
             .saturating_add(increment)
             .min(self.target_bitrate_kbps);
-        // Only recover FPS once bitrate can sustain crisp per-frame text
-        // (or has already reached the user's configured target ceiling).
-        if self.effective_fps < self.target_fps
-            && (self.effective_bitrate_kbps >= FPS_RECOVERY_MIN_BITRATE_KBPS
-                || self.effective_bitrate_kbps >= self.target_bitrate_kbps)
-        {
+        // Only recover FPS once bitrate is healthy again or has reached the
+        // user's configured target ceiling.
+        if self.effective_fps < self.target_fps && self.recovered_enough_for_fps_up() {
             self.step_fps_up();
         }
     }
@@ -413,7 +464,7 @@ impl AbrController {
             return false;
         }
         self.step_bitrate_down();
-        if self.effective_bitrate_kbps <= FPS_PROTECT_BITRATE_KBPS {
+        if self.effective_bitrate_kbps <= FPS_DROP_BITRATE_KBPS {
             self.step_fps_down();
         }
         // A host-side queue drop is a backoff too: the delay path must not
@@ -572,17 +623,17 @@ fn tile_equal(a: &RgbaImage, b: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> b
 #[derive(Debug, Clone)]
 pub struct StreamConfig {
     pub display: String,
-    /// Clamped per negotiated codec: 1..=5 for JPEG, 1..=30 for H.264.
+    /// Clamped per negotiated codec: 1..=5 for JPEG, 1..=120 for H.264/HEVC.
     /// A value of zero selects the codec default (3fps / 30fps).
     pub fps: u32,
-    /// Capture width, clamped to 1..=1920; zero selects 1920.
+    /// Capture width, clamped to 1..=3840; zero selects 1920.
     pub max_width: u32,
     pub quality: u8,
     /// Clamped to 1..=4. No unbounded frame backlog is allowed.
     pub queue_capacity: usize,
     /// Requested transport codec; falls back to JPEG when H.264 is unavailable.
     pub codec: StreamCodec,
-    /// H.264 average bitrate in kbps, clamped to 500..=20000.
+    /// H.264 average bitrate in kbps, clamped to 500..=50000.
     pub bitrate_kbps: u32,
     /// Optional conservative starting bitrate cap (kbps) applied to ABR while
     /// keeping `bitrate_kbps` as the ramp-up ceiling (used on relayed paths).
@@ -956,7 +1007,7 @@ impl Drop for StreamReceiver {
 enum CaptureSource {
     /// Test hook or `xcap` fallback (`RgbaImage`, CPU-resized).
     Rgba(Box<dyn FnMut(&str, u32) -> Result<RgbaImage, ScreenError> + Send + 'static>),
-    /// Native macOS ScreenCaptureKit: hardware-scaled BGRA `CVPixelBuffer`s.
+    /// Native macOS ScreenCaptureKit: hardware-scaled NV12 `CVPixelBuffer`s.
     #[cfg(target_os = "macos")]
     Sck(SckSource),
 }
@@ -966,6 +1017,9 @@ struct SckSource {
     capture: Option<sck::SckCapture>,
     /// Whether the open capture was created with system audio.
     audio: bool,
+    /// Shared handle notified when a new frame arrives so the capture loop is
+    /// event-driven.
+    waker: Option<Arc<Shared>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -983,7 +1037,23 @@ impl SckSource {
         Ok(Self {
             capture: Some(capture),
             audio,
+            waker: None,
         })
+    }
+
+    /// Registers the frame-arrival wake callback on the current capture.
+    fn arm_waker(&mut self) {
+        let (Some(capture), Some(shared)) = (self.capture.as_mut(), self.waker.as_ref()) else {
+            return;
+        };
+        let shared = Arc::clone(shared);
+        capture.set_waker(move || shared.changed.notify_all());
+    }
+
+    /// Stores the shared handle and arms the waker on the current capture.
+    fn set_waker(&mut self, shared: Arc<Shared>) {
+        self.waker = Some(shared);
+        self.arm_waker();
     }
 
     /// Drains encoded Opus packets from the open capture into the stream's
@@ -1061,9 +1131,9 @@ impl StreamSession {
             .initial_bitrate_kbps
             .map(|kbps| codec::clamp_bitrate_kbps(Some(kbps)).min(config.bitrate_kbps));
         config.max_width = if config.max_width == 0 {
-            1920
+            DEFAULT_CAPTURE_WIDTH
         } else {
-            config.max_width.min(1920)
+            config.max_width.min(MAX_CAPTURE_WIDTH)
         };
         config.quality = config.quality.clamp(1, 100);
         let effective_codec = config.codec;
@@ -1141,6 +1211,13 @@ impl StreamSession {
             keyframe_coalesce_window: Duration::from_secs_f64(1.0 / f64::from(config.fps.max(1)))
                 .max(Duration::from_millis(250)),
         });
+        let mut source = source;
+        // Register the frame-arrival waker now that `Shared` exists: new SCK
+        // frames wake the capture loop on `shared.changed` instead of polling.
+        #[cfg(target_os = "macos")]
+        if let CaptureSource::Sck(sck_source) = &mut source {
+            sck_source.set_waker(Arc::clone(&shared));
+        }
         let thread_shared = shared.clone();
         let worker = thread::Builder::new()
             .name("desktop-capture".into())
@@ -1399,9 +1476,9 @@ impl StreamSession {
         let next_fps = fps.map_or(state.fps, |value| codec::clamp_fps(self.codec, Some(value)));
         let next_max_width = max_width.map_or(state.max_width, |value| {
             if value == 0 {
-                1920
+                DEFAULT_CAPTURE_WIDTH
             } else {
-                value.min(1920)
+                value.min(MAX_CAPTURE_WIDTH)
             }
         });
         let next_bitrate = bitrate.map_or(state.bitrate_kbps, |value| {
@@ -1522,14 +1599,13 @@ impl CaptureSource {
                 if !audio {
                     source.ensure(display, max_width, false, None)?;
                 }
-                // ScreenCaptureKit only emits on content changes; a short wait
-                // catches the frame for this tick without busy-spinning.
-                match source
-                    .capture
-                    .as_mut()
-                    .expect("SCK source opened by ensure")
-                    .next_frame(Duration::from_millis(8))
-                {
+                // Event-driven: the frame-arrival waker (and control changes)
+                // already woke the capture loop on `shared.changed`, so the
+                // handoff must not block or poll with a fixed timeout.
+                let Some(capture) = source.capture.as_mut() else {
+                    return Ok(None);
+                };
+                match capture.next_frame(Duration::ZERO) {
                     sck::Poll::Frame(buffer) => Ok(Some(CapturedFrame::Pixel(buffer))),
                     sck::Poll::Timeout | sck::Poll::Reset => Ok(None),
                 }
@@ -1612,8 +1688,18 @@ impl SckSource {
             &admit,
         )?);
         self.audio = audio;
+        self.arm_waker();
         Ok(())
     }
+}
+
+/// What one capture tick accomplished; drives repair re-arming and stats.
+#[derive(Default)]
+struct TickResult {
+    /// A frame was submitted (video) or published (JPEG) this tick.
+    accepted: bool,
+    /// Frames published to the stream queue this tick (video drains).
+    published: u64,
 }
 
 fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSource) {
@@ -1642,7 +1728,9 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
     let mut last_stats = Instant::now();
     let mut last_abr_log = Instant::now();
     let mut source_visibility_epoch = 0;
+    let mut source_generation = 0;
     let mut source_audio_epoch = None;
+    let mut audio_keepalive_at = Instant::now();
     log::info!(
         "operation=desktop_capture_start codec={} fps={} max_width={}",
         config.codec.as_str(),
@@ -1683,7 +1771,28 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                     next_capture = Instant::now();
                     continue;
                 }
-                let remaining = next_capture.saturating_duration_since(Instant::now());
+                let now = Instant::now();
+                // Event-driven wait: a new SCK frame (waker), control changes
+                // and the <=20 ms audio keepalive all wake `shared.changed`.
+                let audio_wait = source_audio_epoch.is_some();
+                if audio_wait && now < next_capture && now >= audio_keepalive_at {
+                    // Keepalive tick: drain encoded audio without disturbing
+                    // the minimum capture spacing or the video pipeline.
+                    let epoch = source_audio_epoch;
+                    drop(state);
+                    if let Some(epoch) = epoch {
+                        source.drain_audio(shared, epoch);
+                    }
+                    audio_keepalive_at = Instant::now() + AUDIO_KEEPALIVE;
+                    state = shared.lock();
+                    continue;
+                }
+                let deadline = if audio_wait {
+                    next_capture.min(audio_keepalive_at)
+                } else {
+                    next_capture
+                };
+                let remaining = deadline.saturating_duration_since(now);
                 if remaining.is_zero() {
                     break;
                 }
@@ -1715,9 +1824,17 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
         // including its retained frames. A fresh encoder starts with an IDR.
         if source_visibility_epoch != stamp.1 {
             source.suspend();
+            retire_encoder(shared, &mut video_state);
             video_state = H264State::default();
             differ.reset();
             source_visibility_epoch = stamp.1;
+        }
+        // A display switch bumps the generation: flush and retire the old
+        // session so its in-flight frames never publish under the new display.
+        if source_generation != stamp.0 {
+            retire_encoder(shared, &mut video_state);
+            video_state = H264State::default();
+            source_generation = stamp.0;
         }
         let (audio_epoch, grant, audio_status) = {
             let mut state = shared.lock();
@@ -1743,19 +1860,39 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
         }
         let effective_bitrate_kbps = abr.effective_bitrate_kbps();
         let effective_fps = abr.effective_fps();
-        // Count from capture start: even a flood of switch/keyframe requests
-        // cannot exceed the currently configured capture rate.
-        next_capture =
-            Instant::now() + Duration::from_secs_f64(1.0 / f64::from(effective_fps.max(1)));
+        // Fixed cadence: advance by one period instead of re-anchoring to
+        // `Instant::now()` every tick (which drifted below the target FPS). If
+        // more than a full period behind, snap to now to avoid a catch-up burst.
         let capture_started = Instant::now();
-        let result: Result<bool, ScreenError> = (|| {
+        let interval = Duration::from_secs_f64(1.0 / f64::from(effective_fps.max(1)));
+        next_capture += interval;
+        if next_capture + interval <= capture_started {
+            next_capture = capture_started;
+        }
+        let result: Result<TickResult, ScreenError> = (|| {
+            let mut tick = TickResult::default();
+            // Publish frames the encoder finished since the previous tick
+            // first, so capture(N+1) overlaps encode(N).
+            if matches!(config.codec, StreamCodec::H264 | StreamCodec::Hevc) {
+                tick.published = collect_video(
+                    shared,
+                    stamp,
+                    &display,
+                    &mut seq,
+                    &mut video_state,
+                    bitrate_kbps,
+                )?;
+            }
             let mut audio = grant.as_ref().is_some_and(|g| g.is_current())
                 && audio_status != AudioStatus::Unavailable;
             if audio {
                 if source_audio_epoch.is_some_and(|previous| previous != audio_epoch) {
                     source.suspend();
                 }
-                let ready = source.ensure_audio(&display, max_width, grant.as_ref().unwrap());
+                let Some(grant_ref) = grant.as_ref() else {
+                    return Ok(tick);
+                };
+                let ready = source.ensure_audio(&display, max_width, grant_ref);
                 let mut state = shared.lock();
                 let admitted = state.admits(stamp)
                     && state.audio_epoch == audio_epoch
@@ -1770,7 +1907,7 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                 drop(state);
                 if !admitted {
                     source.suspend();
-                    return Ok(false);
+                    return Ok(tick);
                 }
                 audio = ready;
                 if audio {
@@ -1778,6 +1915,9 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                 }
             }
             source_audio_epoch = audio.then_some(audio_epoch);
+            if audio {
+                audio_keepalive_at = Instant::now() + AUDIO_KEEPALIVE;
+            }
             let acquired = source.acquire(&display, max_width, audio)?;
             let mut is_still_refine = false;
             let frame = match acquired {
@@ -1801,17 +1941,17 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                             is_still_refine = true;
                             settled
                         } else {
-                            return Ok(false);
+                            return Ok(tick);
                         }
                     } else {
-                        return Ok(false);
+                        return Ok(tick);
                     }
                 }
             };
             if !shared.lock().admits(stamp) {
-                return Ok(false);
+                return Ok(tick);
             }
-            let did_publish = match config.codec {
+            match config.codec {
                 StreamCodec::H264 | StreamCodec::Hevc => {
                     let codec = VideoCodec::from_stream(config.codec)
                         .ok_or_else(|| capture_error("invalid video codec"))?;
@@ -1852,89 +1992,68 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
                             }
                         }
                     }
-                    let input = match &frame {
-                        CapturedFrame::Rgba(image) => FrameInput::Rgba(image),
-                        #[cfg(target_os = "macos")]
-                        CapturedFrame::Pixel(buffer) => FrameInput::Pixel(buffer),
+                    let submitted = {
+                        let input = match &frame {
+                            CapturedFrame::Rgba(image) => FrameInput::Rgba(image),
+                            #[cfg(target_os = "macos")]
+                            CapturedFrame::Pixel(buffer) => FrameInput::Pixel(buffer),
+                        };
+                        submit_video(
+                            shared,
+                            &display,
+                            input,
+                            encode_force_keyframe,
+                            encode_force_ltr_refresh,
+                            &mut video_state,
+                            encode_bitrate,
+                            effective_fps,
+                            codec,
+                            is_still_refine,
+                            clarity_refresh_trough,
+                        )?
                     };
-                    let published_now = capture_video(
-                        shared,
-                        stamp,
-                        &display,
-                        seq,
-                        input,
-                        encode_force_keyframe,
-                        encode_force_ltr_refresh,
-                        &mut video_state,
-                        encode_bitrate,
-                        effective_fps,
-                        codec,
-                    )?;
-                    if published_now {
-                        if is_still_refine {
-                            let from_kbps = video_state.last_encoded_bitrate_kbps;
-                            log::info!(
-                                "operation=desktop_still_refine seq={seq} from_kbps={from_kbps} boost_kbps={encode_bitrate} keyframe={encode_force_keyframe} ltr_refresh={encode_force_ltr_refresh}"
-                            );
-                            video_state.still_refined = true;
-                            video_state.last_encoded_bitrate_kbps = encode_bitrate;
-                            if encode_force_keyframe || encode_force_ltr_refresh {
-                                video_state.degraded_trough_kbps = None;
-                                video_state.last_clarity_refresh = Some(now);
-                            }
-                        } else {
-                            if let Some(trough) = clarity_refresh_trough {
-                                log::info!(
-                                    "operation=desktop_clarity_refresh trough_kbps={trough} recovered_kbps={encode_bitrate} keyframe={encode_force_keyframe} ltr_refresh={encode_force_ltr_refresh}"
-                                );
-                                video_state.degraded_trough_kbps = None;
-                                video_state.last_clarity_refresh = Some(now);
-                            } else if encode_bitrate < CLARITY_TROUGH_THRESHOLD_KBPS {
-                                video_state.degraded_trough_kbps = Some(
-                                    video_state
-                                        .degraded_trough_kbps
-                                        .map_or(encode_bitrate, |prev| prev.min(encode_bitrate)),
-                                );
-                            }
-                            video_state.last_motion_at = Some(now);
-                            video_state.last_encoded_bitrate_kbps = encode_bitrate;
-                            video_state.still_refined = false;
-                            // Retain the settled frame only when encoded below
-                            // the clarity threshold so high-bitrate streams
-                            // hold zero extra buffers.
-                            video_state.still_frame =
-                                (encode_bitrate < STILL_REFINE_TRIGGER_KBPS).then_some(frame);
-                        }
+                    if submitted && !is_still_refine {
+                        // Retain the settled frame only when encoded below the
+                        // clarity threshold so high-bitrate streams hold zero
+                        // extra buffers.
+                        video_state.still_frame =
+                            (encode_bitrate < STILL_REFINE_TRIGGER_KBPS).then_some(frame);
                     }
-                    published_now
+                    tick.accepted = submitted;
+                    Ok(tick)
                 }
-                StreamCodec::Jpeg => match &frame {
-                    CapturedFrame::Rgba(image) => {
-                        differ.set_quality(quality);
-                        match differ.diff(&display, seq, image, force_keyframe)? {
-                            Some(jpeg) => {
-                                publish_frame(shared, stamp, jpeg, image, &mut differ)?;
-                                true
+                StreamCodec::Jpeg => {
+                    let did_publish = match &frame {
+                        CapturedFrame::Rgba(image) => {
+                            differ.set_quality(quality);
+                            match differ.diff(&display, seq, image, force_keyframe)? {
+                                Some(jpeg) => {
+                                    publish_frame(shared, stamp, jpeg, image, &mut differ)?;
+                                    true
+                                }
+                                None => false,
                             }
-                            None => false,
                         }
+                        // JPEG only ever runs over the `xcap` path.
+                        #[cfg(target_os = "macos")]
+                        CapturedFrame::Pixel(_) => false,
+                    };
+                    if did_publish {
+                        seq = seq
+                            .checked_add(1)
+                            .ok_or_else(|| capture_error("frame sequence exhausted"))?;
+                        tick.accepted = true;
+                        tick.published = 1;
                     }
-                    // JPEG only ever runs over the `xcap` path.
-                    #[cfg(target_os = "macos")]
-                    CapturedFrame::Pixel(_) => false,
-                },
-            };
-            if did_publish {
-                seq = seq
-                    .checked_add(1)
-                    .ok_or_else(|| capture_error("frame sequence exhausted"))?;
+                    Ok(tick)
+                }
             }
-            Ok(did_publish)
         })();
-        // A repair request taken this tick but not answered (static desktop: no
-        // new SCK sample, the encoder dropped the frame, or the publish went
-        // stale) is re-armed for the next picture instead of being lost.
-        if matches!(&result, Ok(false)) && (force_keyframe || force_ltr_refresh) {
+        // A repair request taken this tick but not handed to the encoder
+        // (static desktop: no new SCK sample) is re-armed for the next picture
+        // instead of being lost.
+        let not_accepted = matches!(&result, Ok(tick) if !tick.accepted);
+        if not_accepted && (force_keyframe || force_ltr_refresh) {
             rearm_repair(shared, stamp, force_keyframe, force_ltr_refresh);
         }
         ticks = ticks.saturating_add(1);
@@ -1961,8 +2080,8 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
             );
             last_stats = Instant::now();
         }
-        if matches!(&result, Ok(true)) {
-            published = published.saturating_add(1);
+        if let Ok(tick) = &result {
+            published = published.saturating_add(tick.published);
         }
         if let Err(error) = result {
             errors = errors.saturating_add(1);
@@ -2103,6 +2222,12 @@ struct H264State {
     encode_failures: u32,
     /// Codec the live encoder was created for; a HEVC/H.264 switch recreates it.
     configured_codec: Option<VideoCodec>,
+    /// Active encoder session id; events from older sessions are discarded.
+    session_id: Option<u64>,
+    /// Pending per-submission bookkeeping keyed by encoder submission id.
+    pending_video: std::collections::HashMap<u64, PendingVideo>,
+    /// Monotonic id handed to each async encoder submission.
+    next_submission_id: u64,
     /// Stream start, for the per-stream publish timestamp in the frame header.
     started: Option<Instant>,
 }
@@ -2128,6 +2253,8 @@ fn recover_from_encode_failure(
 ) -> Result<(), ScreenError> {
     state.encoder = None;
     state.applied_bitrate_kbps = None;
+    state.session_id = None;
+    state.pending_video.clear();
     state.force_keyframe = true;
     state.encode_failures = state.encode_failures.saturating_add(1);
     let current = state.bitrate_kbps.unwrap_or(configured_bitrate_kbps);
@@ -2202,6 +2329,15 @@ impl FrameInput<'_> {
         }
     }
 
+    /// Capture display time in nanoseconds (zero for CPU captures).
+    fn display_time_ns(&self) -> u64 {
+        match self {
+            Self::Rgba(_) => 0,
+            #[cfg(target_os = "macos")]
+            Self::Pixel(buffer) => buffer.display_time_ns(),
+        }
+    }
+
     /// Zero-copy pixel-buffer input skips the identical-canvas check (the
     /// hardware stream already only emits on change).
     fn rgba(&self) -> Option<&RgbaImage> {
@@ -2213,9 +2349,423 @@ impl FrameInput<'_> {
     }
 }
 
+/// Bookkeeping captured when a frame is submitted to the async encoder.
+struct PendingVideo {
+    is_still_refine: bool,
+    clarity_refresh_trough: Option<u32>,
+    encode_bitrate: u32,
+    previous_bitrate_kbps: u32,
+    encode_force_keyframe: bool,
+    encode_force_ltr_refresh: bool,
+    now: Instant,
+}
+
+/// Flushes and discards an encoder session (reconfigure, display switch,
+/// visibility change). Its in-flight frames belong to the old session and
+/// must never be published against the new geometry/display.
+fn retire_encoder(shared: &Shared, state: &mut H264State) {
+    if let Some(mut encoder) = state.encoder.take() {
+        if let Err(error) = encoder.flush() {
+            log::warn!("desktop_video_flush_failed reason={}", error.reason());
+        }
+        let discarded = encoder.drain_encoded().len();
+        if discarded > 0 {
+            log::info!(
+                "operation=desktop_video_discard_stale session_id={} frames={discarded}",
+                encoder.session_id()
+            );
+        }
+        if encoder.take_overflow() {
+            log::warn!("desktop_video_channel_overflow stage=retire");
+        }
+    }
+    state.pending_video.clear();
+    state.session_id = None;
+    state.applied_bitrate_kbps = None;
+    shared.lock().encoder_ltr_enabled = false;
+}
+
+/// Validates geometry, manages encoder lifecycle/bitrate, and submits one
+/// frame to the asynchronous pipeline. Returns true when the frame was handed
+/// to VideoToolbox; completed frames are published by `collect_video`.
+#[allow(clippy::too_many_arguments)]
+fn submit_video(
+    shared: &Shared,
+    display: &str,
+    input: FrameInput<'_>,
+    requested_keyframe: bool,
+    requested_ltr_refresh: bool,
+    state: &mut H264State,
+    bitrate_kbps: u32,
+    fps: u32,
+    codec: VideoCodec,
+    is_still_refine: bool,
+    clarity_refresh_trough: Option<u32>,
+) -> Result<bool, ScreenError> {
+    let (width, height) = input.dimensions();
+    if width == 0
+        || height == 0
+        || width > codec::MAX_DIMENSION
+        || height > codec::MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > codec::MAX_PIXELS
+        || display.trim().is_empty()
+        || display.len() > 256
+    {
+        return Err(capture_error("invalid capture dimensions or display id"));
+    }
+    let (even_width, even_height) = (h264::even_dimension(width), h264::even_dimension(height));
+    if !h264::can_encode(even_width, even_height) {
+        return Err(capture_error("capture too small for video"));
+    }
+    let mut force_keyframe = requested_keyframe || state.force_keyframe;
+    let force_ltr_refresh = requested_ltr_refresh && !force_keyframe;
+
+    let rgba_fingerprint = input
+        .rgba()
+        .map(|image| (width, height, frame_fingerprint(width, height, image)));
+    if let Some((w, h, fingerprint)) = rgba_fingerprint {
+        let unchanged = !force_keyframe
+            && !force_ltr_refresh
+            && state.last_frame == Some((w, h, fingerprint));
+        if unchanged {
+            return Ok(false);
+        }
+    }
+    if is_still_refine {
+        state.last_frame = None;
+    }
+    if state.configured_bitrate_kbps != Some(bitrate_kbps) {
+        // An explicit reconfigure target resets any prior step-down so the new
+        // value is actually honored by the next live encoder update.
+        state.configured_bitrate_kbps = Some(bitrate_kbps);
+        state.bitrate_kbps = Some(bitrate_kbps);
+        state.applied_bitrate_kbps = None;
+    }
+    let effective_bitrate_kbps = state.bitrate_kbps.unwrap_or(bitrate_kbps);
+    // A new session starts with an IDR, which also covers display switches,
+    // resolution changes and codec changes (all recreate the encoder).
+    let recreate = state.encoder.as_ref().map(H264Encoder::dimensions)
+        != Some((even_width, even_height))
+        || state.configured_codec != Some(codec)
+        || state.encoder.as_ref().map(H264Encoder::session_id) != state.session_id;
+    if recreate {
+        // A new encoder session invalidates every token the previous one issued.
+        shared.clear_ltr("encoder_recreate");
+        retire_encoder(shared, state);
+        state.still_frame = None;
+        state.still_refined = false;
+        state.degraded_trough_kbps = None;
+        force_keyframe = true;
+        match H264Encoder::new_with_codec(
+            codec,
+            even_width,
+            even_height,
+            effective_bitrate_kbps,
+            fps,
+        ) {
+            Ok(encoder) => {
+                log::info!(
+                    "desktop_video_encoder_ready codec={} width={even_width} height={even_height} \
+                     bitrate_kbps={effective_bitrate_kbps} fps={fps} ltr={}",
+                    codec.stream_codec().as_str(),
+                    encoder.ltr_enabled()
+                );
+                shared.lock().encoder_ltr_enabled = encoder.ltr_enabled();
+                state.session_id = Some(encoder.session_id());
+                state.encoder = Some(encoder);
+                state.configured_codec = Some(codec);
+                // The freshly created session already carries this bitrate.
+                state.applied_bitrate_kbps = Some(effective_bitrate_kbps);
+            }
+            Err(error) => {
+                log::warn!("desktop_video_encoder_failed reason={}", error.reason());
+                return Err(capture_error("video encoder unavailable"));
+            }
+        }
+    }
+    // Hot bitrate change: VideoToolbox accepts a live AverageBitRate update on
+    // an existing session (and DataRateLimits is refreshed with it).
+    if state.applied_bitrate_kbps != Some(effective_bitrate_kbps) {
+        if let Some(encoder) = state.encoder.as_mut() {
+            match encoder.set_bitrate(effective_bitrate_kbps) {
+                Ok(()) => state.applied_bitrate_kbps = Some(effective_bitrate_kbps),
+                Err(error) => {
+                    log::warn!("desktop_video_set_bitrate_failed reason={}", error.reason());
+                }
+            }
+        }
+    }
+    // Cumulative acknowledged LTR set, attached to every frame (RV-006).
+    let acked = shared.acked_ltr_tokens();
+    let submission_id = state.next_submission_id;
+    state.next_submission_id = state.next_submission_id.wrapping_add(1);
+    let display_time_ns = input.display_time_ns();
+    let previous_bitrate_kbps = state.last_encoded_bitrate_kbps;
+    let encode_result = match (state.encoder.as_mut(), &input) {
+        (Some(encoder), FrameInput::Rgba(image)) => {
+            encoder.submit_rgba(
+                image,
+                force_keyframe,
+                force_ltr_refresh,
+                &acked,
+                display_time_ns,
+                submission_id,
+            )
+        }
+        #[cfg(target_os = "macos")]
+        (Some(encoder), FrameInput::Pixel(buffer)) => encoder.submit_pixel_buffer(
+            buffer.as_ptr(),
+            force_keyframe,
+            force_ltr_refresh,
+            &acked,
+            display_time_ns,
+            submission_id,
+        ),
+        (None, _) => return Err(capture_error("video encoder unavailable")),
+    };
+    if let Err(error) = encode_result {
+        log::warn!("desktop_video_encode_failed reason={}", error.reason());
+        // Retry the same canvas as a smaller IDR on the next tick.
+        recover_from_encode_failure_clearing_ltr(shared, state, bitrate_kbps)?;
+        return Ok(false);
+    }
+    state.pending_video.insert(
+        submission_id,
+        PendingVideo {
+            is_still_refine,
+            clarity_refresh_trough,
+            encode_bitrate: bitrate_kbps,
+            previous_bitrate_kbps,
+            encode_force_keyframe: force_keyframe,
+            encode_force_ltr_refresh: force_ltr_refresh,
+            now: Instant::now(),
+        },
+    );
+    if let Some((w, h, fingerprint)) = rgba_fingerprint {
+        state.last_frame = Some((w, h, fingerprint));
+    }
+    Ok(true)
+}
+
+/// Drains completed frames from the async encoder and publishes them in order.
+/// Returns how many frames were published this call.
+fn collect_video(
+    shared: &Shared,
+    stamp: (u64, u64),
+    display: &str,
+    seq: &mut u64,
+    state: &mut H264State,
+    configured_bitrate_kbps: u32,
+) -> Result<u64, ScreenError> {
+    let (events, overflow) = match state.encoder.as_mut() {
+        Some(encoder) => {
+            let overflow = encoder.take_overflow();
+            (encoder.drain_encoded(), overflow)
+        }
+        None => return Ok(0),
+    };
+    if overflow {
+        // A frame was dropped on the callback side: the reference chain is
+        // broken, so demand a keyframe and reset LTR bookkeeping.
+        shared.clear_ltr("encoder_overflow");
+        state.force_keyframe = true;
+    }
+    let current_session = state.session_id;
+    let mut published = 0u64;
+    let mut failure = None;
+    for event in events {
+        match event {
+            Ok(submitted) => {
+                let meta = state.pending_video.remove(&submitted.submission_id);
+                // Frames from a superseded encoder session are discarded.
+                if Some(submitted.session_id) != current_session
+                    || state.encoder.as_ref().map(H264Encoder::session_id) != current_session
+                {
+                    continue;
+                }
+                match publish_encoded_video(
+                    shared,
+                    stamp,
+                    display,
+                    seq,
+                    state,
+                    submitted.encoded,
+                    meta.as_ref(),
+                ) {
+                    Ok(true) => published = published.saturating_add(1),
+                    Ok(false) => {}
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                log::warn!("desktop_video_encode_failed reason={}", error.reason());
+                if let Err(stream_error) =
+                    recover_from_encode_failure_clearing_ltr(shared, state, configured_bitrate_kbps)
+                {
+                    failure = Some(stream_error);
+                }
+                // The encoder session is gone; remaining events belong to it.
+                break;
+            }
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(published)
+}
+
+/// Frames one encoded access unit into the frozen wire header and publishes it
+/// under the same bounded-queue and keyframe rules as the synchronous path.
+#[allow(clippy::too_many_arguments)]
+fn publish_encoded_video(
+    shared: &Shared,
+    stamp: (u64, u64),
+    display: &str,
+    seq: &mut u64,
+    state: &mut H264State,
+    encoded: h264::EncodedH264,
+    meta: Option<&PendingVideo>,
+) -> Result<bool, ScreenError> {
+    let (frame_type, ps) = match encoded.codec {
+        VideoCodec::H264 => (
+            H264FrameType::H264,
+            if encoded.keyframe {
+                vec![encoded.sps.len() as u32, encoded.pps.len() as u32]
+            } else {
+                Vec::new()
+            },
+        ),
+        VideoCodec::Hevc => (
+            H264FrameType::Hevc,
+            if encoded.keyframe {
+                vec![
+                    encoded.vps.len() as u32,
+                    encoded.sps.len() as u32,
+                    encoded.pps.len() as u32,
+                ]
+            } else {
+                Vec::new()
+            },
+        ),
+    };
+    // Per-stream publish timestamp: milliseconds since the first encoded
+    // frame, monotonic within a session (resets on a new stream).
+    let started = *state.started.get_or_insert_with(Instant::now);
+    let ts_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let published_seq = *seq;
+    let header = H264Header {
+        r#type: frame_type,
+        display: display.to_owned(),
+        seq: published_seq,
+        w: encoded.width,
+        h: encoded.height,
+        key: encoded.keyframe,
+        ps,
+        len: encoded.sample.len() as u32,
+        ltr: encoded.ltr_token,
+        recovery: encoded.recovery.then_some(true),
+        ts: Some(ts_ms),
+    };
+    let packet = match codec::encode_h264_frame(&H264Frame {
+        header,
+        payload: encoded.payload(),
+    }) {
+        Ok(packet) => packet,
+        Err(error) => {
+            // Oversized or rejected framing: never a silent drop.
+            log::warn!("desktop_video_packet_rejected reason={error}");
+            let configured_bitrate =
+                state.configured_bitrate_kbps.unwrap_or(codec::DEFAULT_BITRATE_KBPS);
+            recover_from_encode_failure_clearing_ltr(shared, state, configured_bitrate)?;
+            return Ok(false);
+        }
+    };
+    let outcome = publish_h264_packet(shared, stamp, encoded.keyframe, packet)?;
+    match outcome {
+        H264Publish::Sent => {
+            *seq = seq
+                .checked_add(1)
+                .ok_or_else(|| capture_error("frame sequence exhausted"))?;
+            state.force_keyframe = false;
+            state.encode_failures = 0;
+            if encoded.keyframe {
+                // An IDR retires every earlier reference: the client's DPB no
+                // longer holds the LTRs it had acknowledged (RV-004).
+                shared.lock().last_keyframe_sent = Some(Instant::now());
+                shared.clear_ltr("idr_published");
+            } else {
+                if let Some(token) = encoded.ltr_token {
+                    shared.note_ltr_issued(token);
+                }
+                if encoded.recovery {
+                    log::info!(
+                        "operation=desktop_ltr_refresh_sent seq={published_seq} bytes={}",
+                        encoded.sample.len()
+                    );
+                }
+            }
+            if let Some(meta) = meta {
+                let now = Instant::now();
+                if meta.is_still_refine {
+                    log::info!(
+                        "operation=desktop_still_refine seq={published_seq} from_kbps={} boost_kbps={} keyframe={} ltr_refresh={}",
+                        meta.previous_bitrate_kbps,
+                        meta.encode_bitrate,
+                        meta.encode_force_keyframe,
+                        meta.encode_force_ltr_refresh
+                    );
+                    state.still_refined = true;
+                    state.last_encoded_bitrate_kbps = meta.encode_bitrate;
+                    if meta.encode_force_keyframe || meta.encode_force_ltr_refresh {
+                        state.degraded_trough_kbps = None;
+                        state.last_clarity_refresh = Some(now);
+                    }
+                } else {
+                    if let Some(trough) = meta.clarity_refresh_trough {
+                        log::info!(
+                            "operation=desktop_clarity_refresh trough_kbps={trough} recovered_kbps={} keyframe={} ltr_refresh={}",
+                            meta.encode_bitrate,
+                            meta.encode_force_keyframe,
+                            meta.encode_force_ltr_refresh
+                        );
+                        state.degraded_trough_kbps = None;
+                        state.last_clarity_refresh = Some(now);
+                    } else if meta.encode_bitrate < CLARITY_TROUGH_THRESHOLD_KBPS {
+                        state.degraded_trough_kbps = Some(
+                            state
+                                .degraded_trough_kbps
+                                .map_or(meta.encode_bitrate, |prev| prev.min(meta.encode_bitrate)),
+                        );
+                    }
+                    state.last_motion_at = Some(meta.now);
+                    state.last_encoded_bitrate_kbps = meta.encode_bitrate;
+                    state.still_refined = false;
+                }
+            }
+            Ok(true)
+        }
+        H264Publish::DroppedNeedsKeyframe => {
+            // The dropped frame's baseline is gone: the next frame must be an
+            // IDR, so the acknowledged set is void too.
+            shared.clear_ltr("queue_overflow");
+            state.force_keyframe = true;
+            Ok(false)
+        }
+        H264Publish::Stale => Ok(false),
+    }
+}
+
 /// One video tick (H.264 or HEVC): skip unchanged RGBA frames, encode (zero-copy
 /// for ScreenCaptureKit buffers), then publish under the same bounded-queue and
 /// keyframe rules as the JPEG path.
+///
+/// Synchronous test helper: the live capture loop uses `collect_video` and
+/// `submit_video` directly so capture(N+1) overlaps encode(N).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn capture_video(
     shared: &Shared,
@@ -2683,9 +3233,9 @@ mod tests {
         let updated = session
             .reconfigure(Some(99), Some(9_999), Some(100), Some(0))
             .unwrap();
-        // JPEG is capped at 5 fps; width at 1920; bitrate at 500 kbps.
+        // JPEG is capped at 5 fps; width at 3840; bitrate at 500 kbps.
         assert_eq!(updated.fps, 5);
-        assert_eq!(updated.max_width, 1920);
+        assert_eq!(updated.max_width, 3840);
         assert_eq!(updated.bitrate_kbps, 500);
         assert_eq!(updated.quality, 1);
         let state = state.lock();
@@ -2694,7 +3244,7 @@ mod tests {
             "reconfigure must stay live"
         );
         assert_eq!(state.fps, 5);
-        assert_eq!(state.max_width, 1920);
+        assert_eq!(state.max_width, 3840);
         assert_eq!(state.bitrate_kbps, 500);
         assert_eq!(state.quality, 1);
         assert!(state.force_keyframe, "geometry changes must force an IDR");
@@ -2708,9 +3258,9 @@ mod tests {
         let updated = session
             .reconfigure(Some(120), Some(320), Some(99_000), Some(101))
             .unwrap();
-        assert_eq!(updated.fps, 60, "video codecs now allow up to 60 fps");
+        assert_eq!(updated.fps, 120, "video codecs now allow up to 120 fps");
         assert_eq!(updated.max_width, 320);
-        assert_eq!(updated.bitrate_kbps, 20_000);
+        assert_eq!(updated.bitrate_kbps, 50_000);
         assert_eq!(updated.quality, 100);
         let state = state.lock();
         assert_eq!(state.generation, 7, "reconfigure must not switch displays");
@@ -3110,7 +3660,7 @@ mod tests {
             ..StreamConfig::default()
         };
         let (mut session, receiver) = StreamSession::start_with_capture(config, move |_, width| {
-            assert_eq!(width, 1920);
+            assert_eq!(width, 3840);
             capture_starts.lock().unwrap().push(Instant::now());
             Ok(canvas())
         })
@@ -3276,7 +3826,7 @@ mod tests {
     }
 
     #[test]
-    fn abr_steps_fps_down_the_60_30_15_ladder_only_near_the_floor() {
+    fn abr_steps_fps_down_the_ladder_only_near_the_floor() {
         let mut abr = AbrController::new(4_000, 60, 15);
         // High loss while still far above the floor only reduces bitrate.
         abr.on_stats(loss_report(90, 10));
@@ -3289,6 +3839,8 @@ mod tests {
             guard += 1;
         }
         assert!(abr.effective_bitrate_kbps() <= codec::MIN_BITRATE_KBPS.saturating_mul(2));
+        assert_eq!(abr.effective_fps(), 45);
+        abr.on_stats(loss_report(90, 10));
         assert_eq!(abr.effective_fps(), 30);
         abr.on_stats(loss_report(90, 10));
         assert_eq!(abr.effective_fps(), 15);
@@ -3304,10 +3856,19 @@ mod tests {
         }
         assert_eq!(abr.effective_bitrate_kbps(), codec::MIN_BITRATE_KBPS);
         assert_eq!(abr.effective_fps(), 15);
-        // Clean reports ramp bitrate by >=300 kbps and recover FPS one step.
+        // Clean reports ramp bitrate by >=300 kbps; FPS only recovers once the
+        // bitrate is healthy again (>= 1000 kbps), one ladder step at a time.
         abr.on_stats(ClientStats::default());
         assert!(abr.effective_bitrate_kbps() > codec::MIN_BITRATE_KBPS);
+        assert_eq!(
+            abr.effective_fps(),
+            15,
+            "800 kbps is still below the recovery gate"
+        );
+        abr.on_stats(ClientStats::default());
         assert_eq!(abr.effective_fps(), 30);
+        abr.on_stats(ClientStats::default());
+        assert_eq!(abr.effective_fps(), 45);
         abr.on_stats(ClientStats::default());
         assert_eq!(abr.effective_fps(), 60);
         for _ in 0..40 {
@@ -3844,8 +4405,8 @@ mod tests {
         );
         assert_eq!(
             abr.effective_fps(),
-            15,
-            "below 1.8 Mbps steps FPS down immediately to protect text clarity"
+            30,
+            "frame-rate-first keeps FPS while bitrate is above the 900 kbps floor"
         );
 
         // Two overuse reports (> 180 ms) with no-op set_targets in between also cut.
@@ -3869,8 +4430,8 @@ mod tests {
         assert_eq!(abr.effective_bitrate_kbps(), 994);
         assert_eq!(
             abr.effective_fps(),
-            10,
-            "continued weak link steps FPS down"
+            30,
+            "sustained congestion above the floor lowers bitrate, not FPS"
         );
 
         // Once queue clears (< 80 ms), queue-only delay reports recover after
@@ -3988,16 +4549,16 @@ mod tests {
     }
 
     #[test]
-    fn abr_low_bitrate_protects_per_frame_clarity_before_raising_fps() {
-        // Stepping down at or below 1800 kbps lowers FPS right away so per-frame
-        // bit budget stays high enough for sharp text.
+    fn abr_keeps_fps_above_the_floor_and_recovers_the_ladder() {
+        // Frame-rate-first: a weak relay link lowers the bitrate, not the FPS,
+        // while the bitrate stays above the floor.
         let mut abr = AbrController::new_with_initial_bitrate(4_000, 2_200, 30, 6);
         abr.on_stats(delay_report(550, 0));
         assert_eq!(abr.effective_bitrate_kbps(), 1_716);
         assert_eq!(
             abr.effective_fps(),
-            15,
-            "dropping to 1716 kbps (<= 1800) must immediately step FPS down"
+            30,
+            "1716 kbps keeps 30 fps; only near the 900 kbps floor does FPS yield"
         );
 
         // Drive to the 500 kbps / 6 fps floor, then recover under 55 ms relay queue.
@@ -4007,26 +4568,18 @@ mod tests {
         assert_eq!(abr.effective_bitrate_kbps(), codec::MIN_BITRATE_KBPS);
         assert_eq!(abr.effective_fps(), 6);
 
-        // While bitrate is <= 1500 kbps, FPS must remain at 6 fps instead of
-        // jumping back to 10/15/30 fps and diluting bits per frame.
-        for _ in 0..15 {
+        // Recovery climbs back through the ladder once bitrate reaches the
+        // 1000 kbps recovery gate.
+        let mut seen = vec![abr.effective_fps()];
+        for _ in 0..40 {
             abr.on_stats(delay_report(55, 0));
-            if abr.effective_bitrate_kbps() <= 1_500 {
-                assert_eq!(
-                    abr.effective_fps(),
-                    6,
-                    "must keep 6 fps while bitrate={} kbps <= 1500",
-                    abr.effective_bitrate_kbps()
-                );
+            if *seen.last().unwrap() != abr.effective_fps() {
+                seen.push(abr.effective_fps());
             }
         }
-        assert_eq!(
-            abr.effective_fps(),
-            30,
-            "FPS recovers to target once bitrate rises well above 1600 kbps"
-        );
+        assert_eq!(seen, vec![6, 10, 15, 30]);
 
-        // If the user explicitly configured a low ceiling (< 1600 kbps), FPS still
+        // If the user explicitly configured a low ceiling (< 1000 kbps), FPS still
         // recovers once bitrate reaches that ceiling.
         let mut low_ceiling = AbrController::new(1_200, 30, 6);
         for _ in 0..10 {
@@ -4038,5 +4591,59 @@ mod tests {
         }
         assert_eq!(low_ceiling.effective_bitrate_kbps(), 1_200);
         assert_eq!(low_ceiling.effective_fps(), 30);
+    }
+
+    #[test]
+    fn abr_keeps_60fps_under_mild_relay_congestion() {
+        // Regression: relay start is capped at 1500 kbps; mild congestion must
+        // reduce the bitrate while keeping 60 fps smooth.
+        let mut abr = AbrController::new_with_initial_bitrate(4_000, 1_500, 60, 6);
+        abr.on_stats(delay_report(200, 20));
+        assert_eq!(
+            abr.effective_bitrate_kbps(),
+            1_500,
+            "one overuse report only arms the backoff"
+        );
+        assert_eq!(abr.effective_fps(), 60);
+        abr.on_stats(delay_report(200, 20));
+        assert_eq!(abr.effective_bitrate_kbps(), 1_275);
+        assert_eq!(abr.effective_fps(), 60, "1275 kbps keeps 60 fps");
+        abr.on_stats(delay_report(200, 20));
+        abr.on_stats(delay_report(200, 20));
+        assert_eq!(abr.effective_bitrate_kbps(), 1_083);
+        assert_eq!(
+            abr.effective_fps(),
+            60,
+            "mild congestion at 1500 kbps relay start must never drop 60 fps"
+        );
+        // One severe spike takes it below 900 kbps; only then does FPS yield.
+        abr.on_stats(delay_report(550, 0));
+        assert!(abr.effective_bitrate_kbps() <= FPS_DROP_BITRATE_KBPS);
+        assert_eq!(abr.effective_fps(), 45);
+    }
+
+    #[test]
+    fn abr_fps_ladder_supports_120_fps() {
+        let mut abr = AbrController::new(20_000, 120, 15);
+        // Drive the bitrate to the floor; the ladder steps 120 -> 90 -> 60 -> 45 -> 30 -> 15.
+        let mut down = vec![abr.effective_fps()];
+        for _ in 0..60 {
+            abr.on_stats(delay_report(550, 20));
+            if *down.last().unwrap() != abr.effective_fps() {
+                down.push(abr.effective_fps());
+            }
+        }
+        assert_eq!(down, vec![120, 90, 60, 45, 30, 15]);
+        assert_eq!(abr.effective_bitrate_kbps(), codec::MIN_BITRATE_KBPS);
+        // Clean reports climb back through the same ladder to 120 fps.
+        let mut up = vec![abr.effective_fps()];
+        for _ in 0..120 {
+            abr.on_stats(delay_report(15, 0));
+            if *up.last().unwrap() != abr.effective_fps() {
+                up.push(abr.effective_fps());
+            }
+        }
+        assert_eq!(up, vec![15, 30, 45, 60, 90, 120]);
+        assert_eq!(abr.effective_bitrate_kbps(), 20_000);
     }
 }

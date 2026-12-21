@@ -340,7 +340,7 @@ static bool wait_for_display(CGDirectDisplayID id, uint32_t *width, uint32_t *he
 
 // Internal caller holds vd_lock. Failed attempt objects are local and released
 // before unlocking; publish globals only after enumeration and power assertion.
-static int create_display(uint32_t widthPt, uint32_t heightPt, uint32_t scale) {
+static int create_display(uint32_t widthPt, uint32_t heightPt, uint32_t scale, double refreshHz) {
     Class descriptorClass = NSClassFromString(@"CGVirtualDisplayDescriptor");
     Class settingsClass = NSClassFromString(@"CGVirtualDisplaySettings");
     Class modeClass = NSClassFromString(@"CGVirtualDisplayMode");
@@ -364,12 +364,32 @@ static int create_display(uint32_t widthPt, uint32_t heightPt, uint32_t scale) {
     [descriptor setName:@"termul virtual display"];
 
     CGVirtualDisplaySettings *settings = [[settingsClass alloc] init];
-    CGVirtualDisplayMode *mode = [[modeClass alloc] initWithWidth:widthPt height:heightPt refreshRate:60.0];
-    if (settings == nil || mode == nil) return SE_VD_CREATE_FAILED;
+    CGVirtualDisplayMode *highMode = [[modeClass alloc] initWithWidth:widthPt height:heightPt refreshRate:refreshHz];
+    if (settings == nil || highMode == nil) return SE_VD_CREATE_FAILED;
     [settings setHiDPI:scale == 2]; // flag, not the backing scale factor
-    [settings setModes:@[mode]];
+    // Register the requested high refresh rate alongside a 60 Hz mode so the
+    // window server can still pick a standard rate. If applying the combined
+    // mode list fails, retry a 60 Hz-only setting before reporting failure.
+    NSMutableArray<CGVirtualDisplayMode *> *modes = [NSMutableArray arrayWithCapacity:2];
+    [modes addObject:highMode];
+    if (refreshHz > 60.0) {
+        CGVirtualDisplayMode *fallbackMode = [[modeClass alloc] initWithWidth:widthPt height:heightPt refreshRate:60.0];
+        if (fallbackMode != nil) [modes addObject:fallbackMode];
+    }
+    [settings setModes:modes];
     CGVirtualDisplay *display = [[displayClass alloc] initWithDescriptor:descriptor];
-    if (display == nil || ![display applySettings:settings]) return SE_VD_CREATE_FAILED;
+    if (display == nil) return SE_VD_CREATE_FAILED;
+    BOOL applied = [display applySettings:settings];
+    if (!applied && refreshHz > 60.0) {
+        CGVirtualDisplaySettings *fallback = [[settingsClass alloc] init];
+        CGVirtualDisplayMode *mode60 = [[modeClass alloc] initWithWidth:widthPt height:heightPt refreshRate:60.0];
+        if (fallback != nil && mode60 != nil) {
+            [fallback setHiDPI:scale == 2];
+            [fallback setModes:@[mode60]];
+            applied = [display applySettings:fallback];
+        }
+    }
+    if (!applied) return SE_VD_CREATE_FAILED;
     CGDirectDisplayID id = [display displayID];
     uint32_t width, height;
     if (id == 0 || !wait_for_display(id, &width, &height) || !acquire_pm_assertion()) return SE_VD_CREATE_FAILED;
@@ -382,11 +402,11 @@ static int create_display(uint32_t widthPt, uint32_t heightPt, uint32_t scale) {
     return SE_VD_OK;
 }
 
-/// Creates and enumerates a display. Mode dimensions are logical points;
-/// a HiDPI mode has twice the backing pixels. Returns only stable codes.
-int se_vd_create(uint32_t widthPt, uint32_t heightPt, uint32_t scale) {
+// Shared validation/admission path for both create entry points.
+static int create_with_refresh(uint32_t widthPt, uint32_t heightPt, uint32_t scale, double refreshHz) {
     if (scale < 1 || scale > 2 || widthPt == 0 || heightPt == 0 ||
         widthPt > 8192 / scale || heightPt > 8192 / scale) return SE_VD_INVALID;
+    if (!isfinite(refreshHz) || refreshHz < 30.0 || refreshHz > 240.0) refreshHz = 60.0;
     @autoreleasepool {
         if (!se_vd_available()) return SE_VD_UNAVAILABLE;
         [vd_lock() lock];
@@ -398,12 +418,24 @@ int se_vd_create(uint32_t widthPt, uint32_t heightPt, uint32_t scale) {
         bool observing = CGDisplayRegisterReconfigurationCallback(display_reconfigured, NULL) == kCGErrorSuccess;
         int result;
         @autoreleasepool {
-            result = create_display(widthPt, heightPt, scale);
+            result = create_display(widthPt, heightPt, scale, refreshHz);
         }
         if (observing) CGDisplayRemoveReconfigurationCallback(display_reconfigured, NULL);
         [vd_lock() unlock];
         return result;
     }
+}
+
+/// Creates and enumerates a display at 60 Hz. Mode dimensions are logical
+/// points; a HiDPI mode has twice the backing pixels. Returns only stable codes.
+int se_vd_create(uint32_t widthPt, uint32_t heightPt, uint32_t scale) {
+    return create_with_refresh(widthPt, heightPt, scale, 60.0);
+}
+
+/// Creates and enumerates a display preferring `refreshHz` (120 Hz), falling
+/// back to 60 Hz when the window server rejects the high-refresh mode.
+int se_vd_create_with_refresh(uint32_t widthPt, uint32_t heightPt, uint32_t scale, double refreshHz) {
+    return create_with_refresh(widthPt, heightPt, scale, refreshHz);
 }
 
 // Called only after Rust rechecks admission following native creation.
