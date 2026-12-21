@@ -391,7 +391,8 @@ async fn v1_ws_caps_intersection_actions_and_connection_reset() {
         json!({"type":"desktop_capabilities_ok","requestId":ID,"version":1,
         "capabilities":{"cursorModes":[],"systemKeys":[],"audioCodecs":[],"virtualDisplayModes":[],
         "hostState":true,"dictation":false,"unlock":false,"wakeOnLan":false,"clipboardImage":false,
-        "disconnectLock":false,"pathStats":true,"visibilityPause":true}})
+        "disconnectLock":false,"pathStats":true,"visibilityPause":true,
+            "fecModes":[],"relayVideoDatagram":false}})
     );
     let host = next_json(&mut socket).await;
     assert_eq!(host["type"], "host_state");

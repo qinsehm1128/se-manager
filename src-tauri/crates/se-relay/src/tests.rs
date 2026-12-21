@@ -291,6 +291,126 @@ async fn client_datagram_round_trips_through_relay() {
     drop(host_endpoint);
 }
 
+/// A full FEC V2 frame (0x10 chunks + 0x18 dual parity) passes through the
+/// relay byte-for-byte in both directions: the relay treats the datagram as
+/// an opaque payload, so the receiver reconstructs the exact original frame
+/// even with two chunks lost on the relay→client leg.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fec_v2_frame_passthrough_and_two_loss_recovery_through_relay() {
+    let fixture = start_relay("s3cret").await;
+
+    let (host_endpoint, host_conn) = connect_host(&fixture.relay).await;
+    let reply = register(&host_conn, "s3cret").await;
+    assert_eq!(reply["type"], "register_ok");
+
+    // Build one 8-chunk frame with FEC V2 parity per 4-chunk stripe.
+    let payload: Vec<u8> = (0..240u32).map(|i| (i % 13) as u8).collect();
+    let chunks = se_transport::chunk_payload(
+        DatagramKind::DesktopFrameChunk,
+        3,
+        &payload,
+        se_transport::DATAGRAM_HEADER_LEN + 30,
+    )
+    .expect("chunk frame");
+    assert_eq!(chunks.len(), 8);
+    let mut wire: Vec<bytes::Bytes> = Vec::new();
+    for (stripe_index, stripe) in chunks.chunks(se_transport::FEC_STRIPE_SIZE as usize).enumerate() {
+        let payloads: Vec<&[u8]> = stripe
+            .iter()
+            .map(|c| &c[se_transport::DATAGRAM_HEADER_LEN..])
+            .collect();
+        for parity in se_transport::encode_fec_v2_stripe(
+            3,
+            (stripe_index * se_transport::FEC_STRIPE_SIZE as usize) as u16,
+            chunks.len() as u16,
+            &payloads,
+        ) {
+            wire.push(bytes::Bytes::from(parity));
+        }
+        for chunk in stripe {
+            wire.push(chunk.clone());
+        }
+    }
+    assert_eq!(wire.len(), 12, "8 chunks + 2 stripes x 2 parity");
+
+    // Simulated host: echo every envelope-wrapped datagram back to its client.
+    let expected = wire.len();
+    let host_conn_for_task = host_conn.clone();
+    let host = tokio::spawn(async move {
+        let mut echoed = 0usize;
+        while echoed < expected {
+            let datagram = host_conn_for_task
+                .read_datagram()
+                .await
+                .expect("host reads datagram");
+            assert_eq!(datagram[0], 0x12, "RelayEnvelope framing");
+            let (client_id, inner) =
+                se_transport::decode_relay_datagram(datagram.as_ref()).expect("valid relay envelope");
+            host_conn_for_task
+                .send_datagram(se_transport::encode_relay_datagram(client_id, inner))
+                .expect("host echoes datagram");
+            echoed += 1;
+        }
+    });
+
+    let (client_endpoint, client_conn) = connect_client(&fixture.relay).await;
+    for datagram in &wire {
+        client_conn
+            .send_datagram(datagram.clone())
+            .expect("client sends datagram");
+    }
+
+    // Collect the echoed datagrams, dropping two consecutive chunks of the
+    // second stripe on the way back to prove the V2 parity recovers them.
+    let mut reassembler = se_transport::DatagramReassembler::new();
+    let mut received = 0usize;
+    let mut frame = None;
+    while received < wire.len() {
+        let datagram = timeout(STEP, client_conn.read_datagram())
+            .await
+            .expect("client receives echo")
+            .expect("read echo ok");
+        received += 1;
+        if datagram[0] == DatagramKind::DesktopFrameChunk.code() {
+            let decoded = se_transport::decode_datagram(&datagram).expect("chunk decodes");
+            if decoded.chunk_index == 5 || decoded.chunk_index == 6 {
+                continue; // simulated burst loss on the relay→client leg
+            }
+        }
+        if let Some(f) = reassembler.push(&datagram).expect("push") {
+            frame = Some(f);
+        }
+    }
+    let frame = frame.expect("frame reassembles through the relay");
+    assert_eq!(frame.seq, 3);
+    assert_eq!(&frame.payload[..], &payload[..], "byte-exact recovery through relay");
+    // Parity may also reconstruct a merely-late chunk (exact, and the later
+    // duplicate is ignored), so the count is arrival-order dependent; what
+    // matters is that the two dropped chunks were covered by the 0x18 parity.
+    assert!(
+        reassembler.stats().fec_recoveries >= 2,
+        "two dropped chunks must be recovered by 0x18 parity, got {}",
+        reassembler.stats().fec_recoveries
+    );
+
+    timeout(STEP, host).await.expect("host task done").unwrap();
+    drop(client_endpoint);
+    drop(host_endpoint);
+}
+
+#[test]
+fn relay_datagram_send_buffer_holds_a_60fps_burst() {
+    // se-relay binds through se_transport::build_transport_config, so the
+    // 1 MiB datagram send buffer applies to both relay legs; a 12–22 chunk
+    // frame at 1150 B must fit whole, with room for several frames in flight.
+    assert_eq!(se_transport::quic::DATAGRAM_SEND_BUFFER_SIZE, 1024 * 1024);
+    let frame_bytes = 22 * 1150;
+    assert!(
+        se_transport::quic::DATAGRAM_SEND_BUFFER_SIZE >= frame_bytes * 4,
+        "four 22-chunk frames must fit without quinn eviction"
+    );
+}
+
 // ----------------------------------------------------------------------------
 // 4. TCP /relay-status health JSON
 // ----------------------------------------------------------------------------

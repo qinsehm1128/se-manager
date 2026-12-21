@@ -34,11 +34,12 @@ pub mod wire;
 pub use datagram::{
     DATAGRAM_HEADER_LEN, DEFAULT_MAX_BUFFERED_BYTES, DEFAULT_MAX_INFLIGHT, DEFAULT_STALE_TTL,
     DatagramError, DatagramKind, DatagramReassembler, DatagramRef, FEC_HEADER_LEN, FEC_STRIPE_SIZE,
-    FecPacket, FecPolicy, PATH_ACK_LEN, PATH_PROBE_LEN, ReassembleLimits, ReassembleStats,
+    FEC_V2_HEADER_LEN, FEC_V2_PARITY_COUNT, MAX_CONCURRENT_FRAMES,
+    FecPacket, FecPolicy, FecV2Packet, PATH_ACK_LEN, PATH_PROBE_LEN, ReassembleLimits, ReassembleStats,
     ReassembledFrame, RELAY_ENVELOPE_HEADER_LEN, chunk_payload, decode_datagram,
-    decode_fec_packet, decode_path_ack, decode_path_probe, decode_relay_datagram,
-    encode_datagram, encode_fec_stripe, encode_path_ack, encode_path_probe,
-    encode_relay_datagram, recover_fec_chunk,
+    decode_fec_packet, decode_fec_v2_packet, decode_path_ack, decode_path_probe, decode_relay_datagram,
+    encode_datagram, encode_fec_stripe, encode_fec_v2_stripe, encode_path_ack, encode_path_probe,
+    encode_relay_datagram, recover_fec_chunk, recover_fec_v2_chunks,
     decode_desktop_audio, decode_desktop_cursor, encode_desktop_audio, encode_desktop_cursor,
     DesktopAudioRef, DesktopCursor, DESKTOP_AUDIO_HEADER_LEN, DESKTOP_CURSOR_LEN,
     MAX_DESKTOP_OPUS_BYTES,
@@ -48,7 +49,7 @@ pub use path::{
     DEFAULT_RELAY_RETRY_INTERVAL, DIRECT_ACKS_TO_CONFIRM, MISSED_ACKS_TO_FALLBACK,
 };
 pub use quic::{
-    QuicError, QuicResult, app_close_code, app_close_reason, bind_server,
+    DATAGRAM_SEND_BUFFER_SIZE, QuicError, QuicResult, app_close_code, app_close_reason, bind_server,
     bind_server_shared_socket, build_pinned_client_config, build_server_config,
     build_transport_config, connect_pinned, connect_pinned_from_socket, ensure_crypto_provider,
 };

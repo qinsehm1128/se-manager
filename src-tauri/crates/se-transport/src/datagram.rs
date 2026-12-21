@@ -59,6 +59,11 @@ pub enum DatagramKind {
     DesktopAudio = 0x16,
     /// Desktop cursor position; uses its own fixed layout.
     DesktopCursor = 0x17,
+    /// Desktop frame GF(2^8) dual-redundancy FEC V2 parity packet.
+    ///
+    /// Two parity packets per stripe (`parity_index` 0 and 1) recover any
+    /// two lost chunks — including two consecutive burst losses — with 0 RTT.
+    DesktopFrameFecV2 = 0x18,
 }
 
 impl DatagramKind {
@@ -78,6 +83,7 @@ impl DatagramKind {
             0x15 => Self::DesktopFrameFec,
             0x16 => Self::DesktopAudio,
             0x17 => Self::DesktopCursor,
+            0x18 => Self::DesktopFrameFecV2,
             _ => return None,
         })
     }
@@ -126,6 +132,18 @@ pub enum DatagramError {
     /// A `0x15` FEC packet was fed to the chunk decoder; use `decode_fec_packet`.
     #[error("kind 0x15 is an FEC parity packet, not a chunk datagram")]
     FecNotAChunk,
+    /// A `0x18` FEC V2 packet was fed to the chunk decoder; use `decode_fec_v2_packet`.
+    #[error("kind 0x18 is an FEC V2 parity packet, not a chunk datagram")]
+    FecV2NotAChunk,
+    /// FEC V2 `parity_index` is outside `0..parity_count`, or fewer than two
+    /// parity packets were declared (the scheme needs two to be useful).
+    #[error("fec v2 parity index {parity_index} invalid for parity count {parity_count}")]
+    FecV2BadParity {
+        /// Parity index carried by the packet.
+        parity_index: u8,
+        /// Parity count declared by the packet.
+        parity_count: u8,
+    },
     /// A `0x13`/`0x14` path probe/ack was fed to the chunk decoder; use
     /// `decode_path_probe` / `decode_path_ack`.
     #[error("kind 0x{0:02x} is a path probe/ack, not a chunk datagram")]
@@ -218,6 +236,9 @@ pub fn decode_datagram(bytes: &[u8]) -> DatagramResult<DatagramRef<'_>> {
         // FEC parity packets share the kind byte space but NOT the chunk
         // header layout — decoding them as chunks would silently mis-parse.
         return Err(DatagramError::FecNotAChunk);
+    }
+    if kind == DatagramKind::DesktopFrameFecV2 {
+        return Err(DatagramError::FecV2NotAChunk);
     }
     if matches!(kind, DatagramKind::PathProbe | DatagramKind::PathAck) {
         // Path probes/acks share the kind byte space but use their own fixed
@@ -582,6 +603,378 @@ pub fn recover_fec_chunk(parity: &[u8], present: &[&[u8]]) -> Option<Vec<u8>> {
     Some(acc[2..2 + chunk_len].to_vec())
 }
 
+// ---------------------------------------------------------------------------
+// GF(2^8) dual-redundancy FEC V2 (kind 0x18)
+// ---------------------------------------------------------------------------
+
+/// FEC V2 parity packet header length in bytes.
+///
+/// ```text
+/// [kind=0x18 (1)][seq: u32 BE (4)][group_start: u16 BE (2)]
+/// [group_count: u8 (1)][parity_index: u8 (1)][parity_count: u8 (1)]
+/// [chunk_total: u16 BE (2)]
+/// ```
+pub const FEC_V2_HEADER_LEN: usize = 12;
+/// Parity packets produced per stripe by FEC V2.
+pub const FEC_V2_PARITY_COUNT: u8 = 2;
+
+/// Decoded `0x18` FEC V2 parity packet.
+///
+/// Wire layout (all integers big-endian):
+///
+/// ```text
+/// [kind=0x18][seq: u32][group_start: u16][group_count: u8]
+/// [parity_index: u8][parity_count: u8][chunk_total: u16][parity_bytes...]
+/// ```
+///
+/// Each data chunk of the stripe is encoded as `[len: u16 BE][payload]`
+/// zero-padded to the stripe's widest encoding (the same shape the `0x15`
+/// XOR scheme uses, so a recovered chunk carries its exact length). The
+/// stripe's encodings are combined with GF(2^8) weights:
+///
+/// * `parity_index == 0` — every weight is `1`, i.e. the plain XOR parity
+///   (a fast path that old receivers can verify with the same arithmetic).
+/// * `parity_index == 1` — chunk `i` is weighted by `g^(i+1)` with the
+///   generator `g = 2`. The resulting parity is linearly independent of the
+///   XOR parity, so any two lost chunks of the stripe are solved from the two
+///   parity packets in one shot, without a round trip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FecV2Packet {
+    /// Frame sequence number.
+    pub seq: u32,
+    /// First chunk index covered by this stripe.
+    pub group_start: u16,
+    /// Number of chunks covered by this stripe.
+    pub group_count: u8,
+    /// Which parity of the stripe this packet carries (`0..parity_count`).
+    pub parity_index: u8,
+    /// Total parity packets the sender produced for the stripe.
+    pub parity_count: u8,
+    /// Total chunks in the frame.
+    pub chunk_total: u16,
+    /// GF(2^8) parity bytes (width = max encoded chunk length in the stripe).
+    pub parity: Bytes,
+}
+
+/// GF(2^8) arithmetic over the primitive polynomial `0x11d` (x^8 + x^4 + x^3 + x^2 + 1),
+/// the same field Reed-Solomon codes use for QR codes and compact discs.
+///
+/// Multiplication runs through log/exp tables (generator `2`) so a stripe of
+/// `n` chunks costs `O(n * width)` table lookups, with no branching per byte.
+mod gf256 {
+    /// Primitive polynomial: x^8 + x^4 + x^3 + x^2 + 1.
+    const POLY: u16 = 0x11d;
+    /// Multiplicative generator of the field.
+    const GENERATOR: u8 = 2;
+
+    thread_local! {
+        static TABLES: (Vec<u8>, Vec<u8>) = build_tables();
+    }
+
+    fn build_tables() -> (Vec<u8>, Vec<u8>) {
+        let mut exp = vec![0u8; 512];
+        let mut log = vec![0u8; 256];
+        let mut x: u16 = 1;
+        for i in 0..255 {
+            exp[i] = x as u8;
+            log[x as usize] = i as u8;
+            x <<= 1;
+            if x & 0x100 != 0 {
+                x ^= POLY;
+            }
+        }
+        for i in 255..512 {
+            exp[i] = exp[i - 255];
+        }
+        (exp, log)
+    }
+
+    fn with_tables<R>(f: impl FnOnce(&[u8], &[u8]) -> R) -> R {
+        TABLES.with(|(exp, log)| f(exp, log))
+    }
+
+    /// `a * b` in GF(2^8).
+    pub(super) fn mul(a: u8, b: u8) -> u8 {
+        if a == 0 || b == 0 {
+            return 0;
+        }
+        with_tables(|exp, log| {
+            let i = log[a as usize] as usize + log[b as usize] as usize;
+            exp[i]
+        })
+    }
+
+    /// `g^power` in GF(2^8); `g = 2`, so `pow(0) == 1`.
+    pub(super) fn pow(power: u8) -> u8 {
+        if power == 0 {
+            return 1;
+        }
+        with_tables(|exp, log| {
+            let g = log[GENERATOR as usize] as usize;
+            exp[g * power as usize]
+        })
+    }
+
+    /// Multiplicative inverse, or `None` for zero (zero has none).
+    pub(super) fn inv(a: u8) -> Option<u8> {
+        if a == 0 {
+            return None;
+        }
+        Some(with_tables(|exp, log| exp[255 - log[a as usize] as usize]))
+    }
+}
+
+/// Weight of chunk `i` for `parity_index` in FEC V2.
+///
+/// Index 0 is the all-ones XOR row; index 1 is `g^(i+1)`. Rows for any two
+/// distinct parity indices are linearly independent over GF(2^8), which is
+/// what lets two losses be solved.
+fn fec_v2_weight(parity_index: u8, chunk: usize) -> u8 {
+    match parity_index {
+        0 => 1,
+        1 => gf256::pow(chunk.saturating_add(1) as u8),
+        _ => 0,
+    }
+}
+
+/// Encode every FEC V2 parity packet for one stripe of `chunks` (the chunk
+/// *payloads*, in stripe order). Returns exactly [`FEC_V2_PARITY_COUNT`]
+/// packets, in `parity_index` order.
+///
+/// Panics if `chunks` is empty or longer than [`FEC_STRIPE_SIZE`]; callers
+/// chunk frames themselves and always pass a non-empty stripe.
+pub fn encode_fec_v2_stripe(
+    seq: u32,
+    group_start: u16,
+    chunk_total: u16,
+    chunks: &[&[u8]],
+) -> Vec<Vec<u8>> {
+    assert!(!chunks.is_empty(), "fec v2 stripe needs at least one chunk");
+    assert!(chunks.len() <= FEC_STRIPE_SIZE as usize, "stripe larger than FEC_STRIPE_SIZE");
+    // Encoded form per chunk: [len: u16 BE][payload], zero-padded to `width`.
+    let width = chunks.iter().map(|c| c.len() + 2).max().unwrap_or(2);
+    let encodings: Vec<Vec<u8>> = chunks
+        .iter()
+        .map(|chunk| {
+            let mut out = vec![0u8; width];
+            let len = chunk.len() as u16;
+            out[0] = (len >> 8) as u8;
+            out[1] = (len & 0xFF) as u8;
+            out[2..2 + chunk.len()].copy_from_slice(chunk);
+            out
+        })
+        .collect();
+    let mut out = Vec::with_capacity(FEC_V2_PARITY_COUNT as usize);
+    for parity_index in 0..FEC_V2_PARITY_COUNT {
+        let mut parity = vec![0u8; width];
+        for (i, encoding) in encodings.iter().enumerate() {
+            let weight = fec_v2_weight(parity_index, i);
+            if weight == 0 {
+                continue;
+            }
+            if weight == 1 {
+                for (p, b) in parity.iter_mut().zip(encoding) {
+                    *p ^= b;
+                }
+            } else {
+                for (p, b) in parity.iter_mut().zip(encoding) {
+                    *p ^= gf256::mul(weight, *b);
+                }
+            }
+        }
+        let mut packet = Vec::with_capacity(FEC_V2_HEADER_LEN + width);
+        packet.push(DatagramKind::DesktopFrameFecV2.code());
+        packet.extend_from_slice(&seq.to_be_bytes());
+        packet.extend_from_slice(&group_start.to_be_bytes());
+        packet.push(chunks.len() as u8);
+        packet.push(parity_index);
+        packet.push(FEC_V2_PARITY_COUNT);
+        packet.extend_from_slice(&chunk_total.to_be_bytes());
+        packet.extend_from_slice(&parity);
+        out.push(packet);
+    }
+    out
+}
+
+/// Parse a `0x18` FEC V2 parity packet, copying the parity bytes.
+pub fn decode_fec_v2_packet(bytes: &[u8]) -> DatagramResult<FecV2Packet> {
+    if bytes.len() < FEC_V2_HEADER_LEN {
+        return Err(DatagramError::FecTooShort(bytes.len()));
+    }
+    if bytes[0] != DatagramKind::DesktopFrameFecV2.code() {
+        return Err(DatagramError::UnknownKind(bytes[0]));
+    }
+    let seq = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+    let group_start = u16::from_be_bytes([bytes[5], bytes[6]]);
+    let group_count = bytes[7];
+    let parity_index = bytes[8];
+    let parity_count = bytes[9];
+    let chunk_total = u16::from_be_bytes([bytes[10], bytes[11]]);
+    if group_count == 0 {
+        return Err(DatagramError::FecZeroGroupCount);
+    }
+    if chunk_total == 0 {
+        return Err(DatagramError::ZeroChunkTotal);
+    }
+    if group_start as u32 + group_count as u32 > chunk_total as u32 {
+        return Err(DatagramError::FecBadGroup {
+            group_start,
+            group_count: u16::from(group_count),
+            chunk_total,
+        });
+    }
+    if parity_count < 2 || parity_index >= parity_count {
+        return Err(DatagramError::FecV2BadParity {
+            parity_index,
+            parity_count,
+        });
+    }
+    Ok(FecV2Packet {
+        seq,
+        group_start,
+        group_count,
+        parity_index,
+        parity_count,
+        chunk_total,
+        parity: Bytes::copy_from_slice(&bytes[FEC_V2_HEADER_LEN..]),
+    })
+}
+
+/// Encode one `[len: u16 BE][payload]` chunk padded to `width` bytes.
+fn fec_v2_encode_chunk(chunk: &[u8], width: usize) -> Option<Vec<u8>> {
+    if chunk.len() + 2 > width {
+        return None;
+    }
+    let mut out = vec![0u8; width];
+    let len = chunk.len() as u16;
+    out[0] = (len >> 8) as u8;
+    out[1] = (len & 0xFF) as u8;
+    out[2..2 + chunk.len()].copy_from_slice(chunk);
+    Some(out)
+}
+
+/// Recover up to `parities.len()` missing chunks of a stripe from the FEC V2
+/// parity packets, given every present chunk as `(stripe-relative chunk
+/// position, payload)` (`0..group_count`, the same index the encoder
+/// weighted) and the missing positions in ascending order.
+///
+/// Solves one linear system per byte column over GF(2^8): with `k` missing
+/// chunks and `k` parity rows, the `k x k` matrix `W[r][m]` is inverted once
+/// (Gauss-Jordan) and applied to the parity columns after the present
+/// chunks' contributions are subtracted. Returns the recovered payloads in
+/// the order of `missing`, or `None` when the stripe cannot be solved (too
+/// many losses, inconsistent shapes, or a singular matrix).
+pub fn recover_fec_v2_chunks(
+    parities: &[&[u8]],
+    present: &[(u8, &[u8])],
+    missing: &[u8],
+) -> Option<Vec<Vec<u8>>> {
+    if missing.is_empty() || missing.len() > parities.len() {
+        return None;
+    }
+    let width = parities[0].len();
+    if width < 2 || parities.iter().any(|p| p.len() != width) {
+        return None;
+    }
+    // Parity index r contributes weight fec_v2_weight(r, chunk) to chunk
+    // `chunk`; the caller passes parities in parity_index order.
+    let k = missing.len();
+    // Only the first `k` parity rows (parity_index ascending) are used: the
+    // receiver may store more parity packets than there are losses, and the
+    // square system is solved from the lowest indices.
+    let rows = &parities[..k];
+    // Residual columns: parity minus the present chunks' weighted encodings.
+    let mut residual: Vec<Vec<u8>> = rows.iter().map(|p| p.to_vec()).collect();
+    for (r, residual_row) in residual.iter_mut().enumerate() {
+        for (position, chunk) in present {
+            let encoding = fec_v2_encode_chunk(chunk, width)?;
+            let weight = fec_v2_weight(r as u8, *position as usize);
+            if weight == 0 {
+                continue;
+            }
+            for (acc, b) in residual_row.iter_mut().zip(&encoding) {
+                if weight == 1 {
+                    *acc ^= b;
+                } else {
+                    *acc ^= gf256::mul(weight, *b);
+                }
+            }
+        }
+    }
+    // Build the k x k matrix W[r][m] = weight of missing chunk m in parity r
+    // and invert it over GF(2^8) with Gauss-Jordan elimination.
+    let mut matrix: Vec<Vec<u8>> = (0..k)
+        .map(|r| {
+            missing
+                .iter()
+                .map(|m| fec_v2_weight(r as u8, *m as usize))
+                .collect()
+        })
+        .collect();
+    let mut inverse: Vec<Vec<u8>> = (0..k)
+        .map(|r| {
+            (0..k)
+                .map(|c| if r == c { 1 } else { 0 })
+                .collect()
+        })
+        .collect();
+    for col in 0..k {
+        // Find a pivot row with a non-zero entry in this column.
+        let pivot = (col..k).find(|r| matrix[*r][col] != 0)?;
+        matrix.swap(col, pivot);
+        inverse.swap(col, pivot);
+        let scale = gf256::inv(matrix[col][col])?;
+        for value in &mut matrix[col] {
+            *value = gf256::mul(*value, scale);
+        }
+        for value in &mut inverse[col] {
+            *value = gf256::mul(*value, scale);
+        }
+        for r in 0..k {
+            if r == col {
+                continue;
+            }
+            let factor = matrix[r][col];
+            if factor == 0 {
+                continue;
+            }
+            for c in 0..k {
+                matrix[r][c] ^= gf256::mul(factor, matrix[col][c]);
+                inverse[r][c] ^= gf256::mul(factor, inverse[col][c]);
+            }
+        }
+    }
+    // recovered[m] = sum_r inverse[m][r] * residual[r]  (column-wise)
+    let mut recovered = Vec::with_capacity(k);
+    for m in 0..k {
+        let mut acc = vec![0u8; width];
+        for (r, residual_row) in residual.iter().enumerate() {
+            let weight = inverse[m][r];
+            if weight == 0 {
+                continue;
+            }
+            if weight == 1 {
+                for (a, b) in acc.iter_mut().zip(residual_row) {
+                    *a ^= b;
+                }
+            } else {
+                for (a, b) in acc.iter_mut().zip(residual_row) {
+                    *a ^= gf256::mul(weight, *b);
+                }
+            }
+        }
+        // Validate exactly like the XOR scheme: the embedded length must fit
+        // and every byte after the encoded chunk must be zero. Any corruption
+        // fails here instead of producing a garbage chunk.
+        let chunk_len = u16::from_be_bytes([acc[0], acc[1]]) as usize;
+        if chunk_len + 2 > width || acc[chunk_len + 2..].iter().any(|b| *b != 0) {
+            return None;
+        }
+        recovered.push(acc[2..2 + chunk_len].to_vec());
+    }
+    Some(recovered)
+}
+
 /// Adaptive FEC enable/disable hysteresis.
 ///
 /// FEC turns on once measured loss exceeds 1.0% and turns off again only once
@@ -674,24 +1067,46 @@ impl PartialFrame {
     }
 }
 
-/// Newest-`seq`-wins reassembler for chunked unreliable datagrams.
+/// Newest-`seq`-wins reassembler for chunked unreliable datagrams, with a
+/// short sliding window so interleaved or slightly reordered frames survive.
 ///
-/// Feeding a chunk whose `seq` is newer than the frame currently being
-/// assembled drops the older incomplete frame immediately. Chunks belonging to
-/// older frames than the newest seen are ignored. Complete frames are returned
-/// from [`push`](Self::push) exactly once.
+/// Up to [`MAX_CONCURRENT_FRAMES`] incomplete frames may be in flight at once.
+/// At 60–120 fps a new frame arrives every 8–16 ms, so the chunks (and FEC
+/// parity) of two adjacent frames routinely interleave on the wire; the
+/// window keeps both alive instead of destroying the older one the moment the
+/// newer frame's first chunk shows up. Once a frame is delivered, every
+/// incomplete frame *older* than it is dropped so a late frame can never
+/// overwrite a newer picture. Chunks belonging to frames older than the
+/// oldest window entry (or to an already delivered frame) are ignored.
+/// Complete frames are returned from [`push`](Self::push) exactly once.
 pub struct DatagramReassembler {
     inflight: HashMap<u32, PartialFrame>,
     /// Stored `0x15` parity packets keyed by `(seq, group_start)`.
     fec: HashMap<(u32, u16), FecPacket>,
+    /// Stored `0x18` FEC V2 parity packets keyed by `(seq, group_start, parity_index)`.
+    fec_v2: HashMap<(u32, u16, u8), FecV2Packet>,
     /// When each FEC packet was first stored, for stale eviction.
-    fec_seen: HashMap<(u32, u16), Instant>,
+    fec_seen: HashMap<(u32, u16, u8), Instant>,
+    /// Seqs delivered (or dropped as obsolete) that are newer than any frame
+    /// still worth assembling; a chunk at or below this floor is ignored.
     newest_seq: Option<u32>,
     limits: ReassembleLimits,
     now: Box<dyn Fn() -> Instant + Send + Sync>,
     buffered_bytes: usize,
     stats: ReassembleStats,
 }
+
+/// Incomplete frames kept alive at once (the sliding window).
+///
+/// 3 covers the common interleave of "previous frame's tail + FEC parity"
+/// arriving after the next frame's first chunks at 60–120 fps while keeping
+/// the memory bound tight; anything beyond it evicts the oldest incomplete
+/// frame.
+pub const MAX_CONCURRENT_FRAMES: usize = 3;
+
+/// Parity-index sentinel used for `0x15` packets in the shared `fec_seen`
+/// bookkeeping (real FEC V2 indices are `0..parity_count`, always `< 0xFF`).
+const FEC_V1_SEEN: u8 = 0xFF;
 
 /// Counters describing what a reassembler has done.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -727,6 +1142,7 @@ impl DatagramReassembler {
         Self {
             inflight: HashMap::new(),
             fec: HashMap::new(),
+            fec_v2: HashMap::new(),
             fec_seen: HashMap::new(),
             newest_seq: None,
             limits,
@@ -769,17 +1185,22 @@ impl DatagramReassembler {
     pub fn reset(&mut self) {
         self.inflight.clear();
         self.fec.clear();
+        self.fec_v2.clear();
         self.fec_seen.clear();
         self.newest_seq = None;
         self.buffered_bytes = 0;
     }
 
     /// Feed one raw datagram. Returns the completed frame when this chunk
-    /// (or a `0x15` FEC parity packet completing recovery) finished it,
-    /// otherwise `Ok(None)`.
+    /// (or a `0x15` / `0x18` FEC parity packet completing recovery) finished
+    /// it, otherwise `Ok(None)`.
     pub fn push(&mut self, datagram: &[u8]) -> DatagramResult<Option<ReassembledFrame>> {
-        if !datagram.is_empty() && datagram[0] == DatagramKind::DesktopFrameFec.code() {
-            return self.push_fec(datagram);
+        if !datagram.is_empty() {
+            match DatagramKind::from_code(datagram[0]) {
+                Some(DatagramKind::DesktopFrameFec) => return self.push_fec(datagram),
+                Some(DatagramKind::DesktopFrameFecV2) => return self.push_fec_v2(datagram),
+                _ => {}
+            }
         }
         let d = decode_datagram(datagram)?;
         self.evict_stale();
@@ -850,7 +1271,8 @@ impl DatagramReassembler {
             return Ok(None);
         }
         self.buffered_bytes += p.xor.len();
-        self.fec_seen.insert(key, (self.now)());
+        self.fec_seen
+            .insert((p.seq, p.group_start, FEC_V1_SEEN), (self.now)());
         let seq = p.seq;
         self.fec.insert(key, p);
         self.stats.fec_packets_in += 1;
@@ -863,24 +1285,54 @@ impl DatagramReassembler {
         Ok(None)
     }
 
-    /// Sequence admission shared by chunks and FEC packets: newest-wins.
-    /// Returns false when the packet belongs to an older frame and must be
-    /// ignored.
+    /// Feed one `0x18` FEC V2 parity packet.
+    fn push_fec_v2(&mut self, datagram: &[u8]) -> DatagramResult<Option<ReassembledFrame>> {
+        let p = decode_fec_v2_packet(datagram)?;
+        self.evict_stale();
+        if !self.admit_seq(p.seq) {
+            return Ok(None);
+        }
+        if self.buffered_bytes + p.parity.len() > self.limits.max_buffered_bytes {
+            self.stats.chunks_rejected += 1;
+            return Ok(None);
+        }
+        let key = (p.seq, p.group_start, p.parity_index);
+        if self.fec_v2.contains_key(&key) {
+            // Duplicate parity: idempotent, keep the first copy.
+            return Ok(None);
+        }
+        self.buffered_bytes += p.parity.len();
+        self.fec_seen.insert(key, (self.now)());
+        let seq = p.seq;
+        self.fec_v2.insert(key, p);
+        self.stats.fec_packets_in += 1;
+
+        self.try_fec_recovery(seq);
+        if self.is_complete(seq) {
+            self.stats.frames_out += 1;
+            return Ok(self.assemble(seq));
+        }
+        Ok(None)
+    }
+
+    /// Sequence admission shared by chunks and FEC packets: sliding window.
+    ///
+    /// Returns false when the packet belongs to a frame at or below the
+    /// newest *delivered* frame (it can no longer be shown), or to a frame
+    /// older than every incomplete window entry. A newer `seq` simply opens
+    /// a new window slot; the window cap is enforced by
+    /// [`Self::evict_oldest_inflight`].
     fn admit_seq(&mut self, seq: u32) -> bool {
         match self.newest_seq {
             None => self.newest_seq = Some(seq),
-            Some(newest) if seq > newest => {
-                // Newer frame: anything incomplete is obsolete right now.
-                if !self.inflight.is_empty() {
-                    self.stats.dropped_older += self.inflight.len() as u64;
-                }
-                self.inflight.clear();
-                self.fec.clear();
-                self.fec_seen.clear();
-                self.buffered_bytes = 0;
+            Some(newest) if seq_is_newer(seq, newest) => {
                 self.newest_seq = Some(seq);
+                self.evict_oldest_inflight();
             }
-            Some(newest) if seq < newest => {
+            // The frame currently in progress (or whose parity arrived
+            // first): always admitted.
+            Some(newest) if seq == newest => {}
+            Some(_) if !self.in_window(seq) => {
                 self.stats.chunks_ignored_older += 1;
                 return false;
             }
@@ -889,38 +1341,135 @@ impl DatagramReassembler {
         true
     }
 
+    /// Whether `seq` is still worth assembling: either one of the incomplete
+    /// window frames itself, or newer than every incomplete one and newer
+    /// than the newest frame already delivered (a straggler of a delivered or
+    /// evicted frame can never be shown again).
+    fn in_window(&self, seq: u32) -> bool {
+        if self.inflight.contains_key(&seq) {
+            return true;
+        }
+        match self.inflight.keys().copied().min() {
+            Some(oldest) => seq_is_newer(seq, oldest),
+            // Nothing buffered: the newest seq is the delivery floor.
+            None => self.newest_seq.is_none_or(|newest| seq_is_newer(seq, newest)),
+        }
+    }
+
+    /// Enforce the sliding-window cap: drop the oldest incomplete frames
+    /// (by `seq`, the wire order) until fewer than [`MAX_CONCURRENT_FRAMES`]
+    /// remain, leaving room for the frame about to be admitted.
+    fn evict_oldest_inflight(&mut self) {
+        while self.inflight.len() >= MAX_CONCURRENT_FRAMES {
+            let oldest = self
+                .inflight
+                .keys()
+                .copied()
+                .min()
+                .unwrap_or_else(|| unreachable!("inflight non-empty while over the cap"));
+            self.remove(oldest);
+            self.stats.dropped_older += 1;
+        }
+    }
+
     fn is_complete(&self, seq: u32) -> bool {
         self.inflight.get(&seq).is_some_and(PartialFrame::is_complete)
     }
 
     /// Reconstruct missing chunks of `seq` from any stripe that now has
-    /// exactly one chunk missing plus its parity packet. Loops because one
-    /// recovered chunk can complete a stripe a second stripe's recovery
-    /// depends on only through frame completion, but every iteration inserts
-    /// exactly one previously missing chunk so it always terminates.
+    /// enough parity. Loops because one recovered chunk can complete a stripe
+    /// a second stripe's recovery depends on only through frame completion,
+    /// but every iteration inserts at least one previously missing chunk so
+    /// it always terminates.
     fn try_fec_recovery(&mut self, seq: u32) {
         loop {
             let Some(plan) = self.plan_recovery(seq) else { break };
-            let (index, payload) = plan;
-            // The recovered chunk is byte-identical to one already accounted
-            // for by its stripe's parity bytes, so the memory bound is not
-            // re-checked here.
-            if let Some(entry) = self.inflight.get_mut(&seq) {
-                if entry.received.get(index as usize).is_some_and(Option::is_none) {
+            // The recovered chunks are byte-identical to ones already
+            // accounted for by their stripe's parity bytes, so the memory
+            // bound is not re-checked here.
+            let Some(entry) = self.inflight.get_mut(&seq) else { break };
+            let mut inserted = 0;
+            for (index, payload) in plan {
+                if entry
+                    .received
+                    .get(index as usize)
+                    .is_some_and(Option::is_none)
+                {
                     entry.bytes += payload.len();
                     self.buffered_bytes += payload.len();
                     entry.received[index as usize] = Some(Bytes::from(payload));
                     entry.received_count += 1;
                     self.stats.fec_recoveries += 1;
+                    inserted += 1;
                 }
+            }
+            if inserted == 0 {
+                break;
             }
         }
     }
 
-    /// Find one stripe of `seq` with exactly one missing chunk and validate
-    /// the recovery, returning `(chunk_index, recovered payload)`.
-    fn plan_recovery(&self, seq: u32) -> Option<(u16, Vec<u8>)> {
+    /// Find one stripe of `seq` whose missing chunks are fully covered by the
+    /// stored parity packets (one loss with `0x15`, up to two with `0x18`),
+    /// validate the recovery, and return `(chunk_index, payload)` pairs in
+    /// ascending chunk order.
+    fn plan_recovery(&self, seq: u32) -> Option<Vec<(u16, Vec<u8>)>> {
         let entry = self.inflight.get(&seq)?;
+        // FEC V2 first: it tolerates up to two losses per stripe.
+        let mut v2_starts: Vec<u16> = self
+            .fec_v2
+            .keys()
+            .filter(|(fec_seq, _, _)| *fec_seq == seq)
+            .map(|(_, start, _)| *start)
+            .collect();
+        v2_starts.sort_unstable();
+        v2_starts.dedup();
+        for group_start in v2_starts {
+            let mut packets: Vec<&FecV2Packet> = self
+                .fec_v2
+                .iter()
+                .filter(|((fec_seq, start, _), _)| *fec_seq == seq && *start == group_start)
+                .map(|(_, packet)| packet)
+                .collect();
+            // Parity rows must be in parity_index order so the weight function
+            // matches the encoder.
+            packets.sort_by_key(|p| p.parity_index);
+            let Some(first) = packets.first() else { continue };
+            let start = group_start as usize;
+            let count = first.group_count as usize;
+            let end = start + count;
+            if end > entry.received.len() {
+                continue;
+            }
+            let stripe = &entry.received[start..end];
+            // Positions are stripe-relative (0..group_count) so the weight
+            // function matches the encoder; absolute indices stay for output.
+            let missing_rel: Vec<u8> = stripe
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.is_none())
+                .map(|(i, _)| i as u8)
+                .collect();
+            if missing_rel.is_empty() || missing_rel.len() > packets.len() {
+                // Fully present needs no recovery; more losses than parity
+                // rows is unrecoverable and must never produce output.
+                continue;
+            }
+            let present: Vec<(u8, &[u8])> = stripe
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.as_ref().map(|c| (i as u8, c.as_ref())))
+                .collect();
+            let parities: Vec<&[u8]> = packets.iter().map(|p| p.parity.as_ref()).collect();
+            if let Some(recovered) = recover_fec_v2_chunks(&parities, &present, &missing_rel) {
+                let missing_abs: Vec<u16> = missing_rel
+                    .iter()
+                    .map(|i| (start + *i as usize) as u16)
+                    .collect();
+                return Some(missing_abs.into_iter().zip(recovered).collect());
+            }
+        }
+        // Single-redundancy XOR fallback (0x15).
         for ((fec_seq, group_start), packet) in &self.fec {
             if *fec_seq != seq {
                 continue;
@@ -945,15 +1494,27 @@ impl DatagramReassembler {
             }
             let present: Vec<&[u8]> = stripe.iter().flatten().map(|c| c.as_ref()).collect();
             if let Some(payload) = recover_fec_chunk(&packet.xor, &present) {
-                return Some(((*group_start) + missing[0] as u16, payload));
+                return Some(vec![((*group_start) + missing[0] as u16, payload)]);
             }
         }
         None
     }
 
-    /// Remove a completed frame and concatenate its chunks in order.
+    /// Remove a completed frame and concatenate its chunks in order. Every
+    /// incomplete frame older than the delivered one is dropped so a straggler
+    /// can never be assembled and painted over a newer picture.
     fn assemble(&mut self, seq: u32) -> Option<ReassembledFrame> {
         let frame = self.remove(seq)?;
+        let obsolete: Vec<u32> = self
+            .inflight
+            .keys()
+            .copied()
+            .filter(|other| seq_is_newer(seq, *other))
+            .collect();
+        for old in obsolete {
+            self.remove(old);
+            self.stats.dropped_older += 1;
+        }
         let mut out = BytesMut::with_capacity(frame.bytes);
         for piece in frame.received.into_iter().flatten() {
             out.extend_from_slice(&piece);
@@ -986,7 +1547,8 @@ impl DatagramReassembler {
         Some(frame)
     }
 
-    /// Drop all stored parity packets of one frame, refunding their bytes.
+    /// Drop all stored parity packets (`0x15` and `0x18`) of one frame,
+    /// refunding their bytes.
     fn purge_fec_for_seq(&mut self, seq: u32) {
         let keys: Vec<(u32, u16)> = self
             .fec
@@ -997,6 +1559,18 @@ impl DatagramReassembler {
         for key in keys {
             if let Some(packet) = self.fec.remove(&key) {
                 self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.xor.len());
+            }
+            self.fec_seen.remove(&(key.0, key.1, FEC_V1_SEEN));
+        }
+        let keys_v2: Vec<(u32, u16, u8)> = self
+            .fec_v2
+            .keys()
+            .filter(|(fec_seq, _, _)| *fec_seq == seq)
+            .copied()
+            .collect();
+        for key in keys_v2 {
+            if let Some(packet) = self.fec_v2.remove(&key) {
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.parity.len());
             }
             self.fec_seen.remove(&key);
         }
@@ -1016,30 +1590,40 @@ impl DatagramReassembler {
             self.stats.dropped_stale += 1;
         }
         // Orphan parity packets (their frame never materialized) expire too.
-        let stale_fec: Vec<(u32, u16)> = self
+        let stale_fec: Vec<(u32, u16, u8)> = self
             .fec_seen
             .iter()
             .filter(|(_, first_seen)| now.duration_since(**first_seen) > ttl)
             .map(|(key, _)| *key)
             .collect();
         for key in stale_fec {
-            if let Some(packet) = self.fec.remove(&key) {
-                self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.xor.len());
+            if key.2 == FEC_V1_SEEN {
+                if let Some(packet) = self.fec.remove(&(key.0, key.1)) {
+                    self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.xor.len());
+                }
+            } else if let Some(packet) = self.fec_v2.remove(&key) {
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.parity.len());
             }
             self.fec_seen.remove(&key);
         }
-        // Enforce the inflight cap for interleaved (non-monotonic) senders.
-        while self.inflight.len() > self.limits.max_inflight {
+        // Enforce the sliding window and the configured inflight cap.
+        let cap = self.limits.max_inflight.min(MAX_CONCURRENT_FRAMES);
+        while self.inflight.len() > cap {
             let oldest = self
                 .inflight
-                .iter()
-                .min_by_key(|(_, f)| f.first_seen)
-                .map(|(seq, _)| *seq)
-                .expect("inflight non-empty");
+                .keys()
+                .copied()
+                .min()
+                .unwrap_or_else(|| unreachable!("inflight non-empty while over the cap"));
             self.remove(oldest);
             self.stats.dropped_stale += 1;
         }
     }
+}
+
+/// Serial-number comparison for wrapping `u32` sequence numbers.
+fn seq_is_newer(candidate: u32, current: u32) -> bool {
+    candidate != current && candidate.wrapping_sub(current) < u32::MAX / 2
 }
 
 impl Default for DatagramReassembler {
@@ -1572,6 +2156,337 @@ mod tests {
         assert!(r.push(&parities[0]).unwrap().is_none());
         assert_eq!(r.stats().fec_packets_in, 0);
         assert_eq!(r.stats().chunks_ignored_older, 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // GF(2^8) dual-redundancy FEC V2 (kind 0x18)
+    // -----------------------------------------------------------------------
+
+    /// Chunk `payload` and return the chunks plus, per stripe, the
+    /// [`FEC_V2_PARITY_COUNT`] `0x18` parity packets in `parity_index` order.
+    fn chunk_with_fec_v2(seq: u32, payload: &[u8], max_datagram: usize) -> (Vec<Bytes>, Vec<Vec<Vec<u8>>>) {
+        let chunks = chunk_payload(DatagramKind::DesktopFrameChunk, seq, payload, max_datagram).unwrap();
+        let total = chunks.len() as u16;
+        let mut stripes = Vec::new();
+        let mut group_start = 0u16;
+        for stripe in chunks.chunks(FEC_STRIPE_SIZE as usize) {
+            let payloads: Vec<&[u8]> = stripe.iter().map(|c| &c[DATAGRAM_HEADER_LEN..]).collect();
+            stripes.push(encode_fec_v2_stripe(seq, group_start, total, &payloads));
+            group_start += stripe.len() as u16;
+        }
+        (chunks, stripes)
+    }
+
+    /// Feed every chunk and parity of every stripe except `lost`, in wire
+    /// order (chunks then parities per stripe), and return the one frame.
+    fn reassemble_v2(chunks: &[Bytes], stripes: &[Vec<Vec<u8>>], lost: &[usize]) -> Option<ReassembledFrame> {
+        let mut r = DatagramReassembler::new();
+        let mut completed = None;
+        let mut index = 0usize;
+        for (stripe_chunks, parities) in chunks.chunks(FEC_STRIPE_SIZE as usize).zip(stripes) {
+            for chunk in stripe_chunks {
+                if !lost.contains(&index) {
+                    if let Some(f) = r.push(chunk).unwrap() {
+                        completed = Some(f);
+                    }
+                }
+                index += 1;
+            }
+            for parity in parities {
+                if let Some(f) = r.push(parity).unwrap() {
+                    completed = Some(f);
+                }
+            }
+        }
+        completed
+    }
+
+    #[test]
+    fn fec_v2_wire_layout_is_exact() {
+        let a: &[u8] = &[1, 2, 3, 4];
+        let b: &[u8] = &[10, 20];
+        let packets = encode_fec_v2_stripe(0x0102_0304, 8, 12, &[a, b]);
+        assert_eq!(packets.len(), 2, "two parity packets per stripe");
+        for (parity_index, packet) in packets.iter().enumerate() {
+            assert_eq!(packet[0], 0x18);
+            assert_eq!(&packet[1..5], &[0x01, 0x02, 0x03, 0x04]); // seq BE
+            assert_eq!(&packet[5..7], &[0x00, 0x08]); // group_start BE
+            assert_eq!(packet[7], 2); // group_count
+            assert_eq!(packet[8], parity_index as u8);
+            assert_eq!(packet[9], 2); // parity_count
+            assert_eq!(&packet[10..12], &[0x00, 0x0C]); // chunk_total BE
+            assert_eq!(packet.len(), FEC_V2_HEADER_LEN + 6, "12-byte header + width 6");
+        }
+        // parity_index 0 is the plain XOR row: [0,4,1,2,3,4] ^ [0,2,10,20,0,0].
+        assert_eq!(&packets[0][12..], &[0 ^ 0, 4 ^ 2, 1 ^ 10, 2 ^ 20, 3, 4]);
+        // parity_index 1 weights chunk i by g^(i+1) = [2, 4]: enc(a)*2 ^ enc(b)*4.
+        let wa = gf256::mul(2, 1);
+        let wb = gf256::mul(4, 10);
+        assert_eq!(packets[1][14], wa ^ wb);
+        let decoded = decode_fec_v2_packet(&packets[1]).unwrap();
+        assert_eq!(decoded.seq, 0x0102_0304);
+        assert_eq!((decoded.group_start, decoded.group_count, decoded.chunk_total), (8, 2, 12));
+        assert_eq!((decoded.parity_index, decoded.parity_count), (1, 2));
+    }
+
+    #[test]
+    fn fec_v2_decode_rejects_malformed_packets() {
+        assert!(matches!(decode_fec_v2_packet(&[]), Err(DatagramError::FecTooShort(0))));
+        assert!(matches!(decode_fec_v2_packet(&[0x18; 11]), Err(DatagramError::FecTooShort(11))));
+        let mut wrong_kind = encode_fec_v2_stripe(1, 0, 2, &[&[1u8], &[2u8]]).remove(0);
+        wrong_kind[0] = 0x10;
+        assert!(matches!(decode_fec_v2_packet(&wrong_kind), Err(DatagramError::UnknownKind(0x10))));
+        // Zero group count.
+        let mut zero_gc = encode_fec_v2_stripe(1, 0, 2, &[&[1u8], &[2u8]]).remove(0);
+        zero_gc[7] = 0;
+        assert!(matches!(decode_fec_v2_packet(&zero_gc), Err(DatagramError::FecZeroGroupCount)));
+        // Stripe reaching past chunk_total.
+        let mut bad_group = encode_fec_v2_stripe(1, 2, 3, &[&[1u8], &[2u8]]).remove(0);
+        bad_group[10] = 0;
+        bad_group[11] = 3;
+        assert!(matches!(
+            decode_fec_v2_packet(&bad_group),
+            Err(DatagramError::FecBadGroup { group_start: 2, group_count: 2, chunk_total: 3 })
+        ));
+        // parity_index out of range / parity_count < 2.
+        let mut bad_parity = encode_fec_v2_stripe(1, 0, 2, &[&[1u8], &[2u8]]).remove(0);
+        bad_parity[8] = 2;
+        assert!(matches!(
+            decode_fec_v2_packet(&bad_parity),
+            Err(DatagramError::FecV2BadParity { parity_index: 2, parity_count: 2 })
+        ));
+        let mut single = encode_fec_v2_stripe(1, 0, 2, &[&[1u8], &[2u8]]).remove(0);
+        single[9] = 1;
+        assert!(matches!(
+            decode_fec_v2_packet(&single),
+            Err(DatagramError::FecV2BadParity { parity_index: 0, parity_count: 1 })
+        ));
+        // Feeding an FEC V2 packet to the chunk decoder is a hard error.
+        let fec = encode_fec_v2_stripe(1, 0, 2, &[&[1u8], &[2u8]]).remove(0);
+        assert!(matches!(decode_datagram(&fec), Err(DatagramError::FecV2NotAChunk)));
+    }
+
+    #[test]
+    fn fec_v2_recovers_any_single_lost_chunk_including_short_tail() {
+        // 4 chunks [30, 30, 30, 21]: one stripe with a shorter last chunk.
+        let payload: Vec<u8> = (0..111u32).map(|i| (i * 7 % 251) as u8).collect();
+        let (chunks, stripes) = chunk_with_fec_v2(7, &payload, DATAGRAM_HEADER_LEN + 30);
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks[3].len() - DATAGRAM_HEADER_LEN, 21, "short tail chunk");
+        for lost in 0..4usize {
+            let frame = reassemble_v2(&chunks, &stripes, &[lost])
+                .unwrap_or_else(|| panic!("frame must complete with chunk {lost} lost"));
+            assert_eq!(&frame.payload[..], &payload[..], "lost {lost}");
+            assert_eq!(frame.seq, 7);
+        }
+    }
+
+    #[test]
+    fn fec_v2_recovers_any_two_lost_chunks_including_consecutive_burst() {
+        // Exhaust every pair of losses in a 4-chunk stripe, which includes the
+        // consecutive burst pairs (0,1), (1,2), (2,3) and the short-tail pair.
+        let payload: Vec<u8> = (0..111u32).map(|i| (i * 13 % 251) as u8).collect();
+        let (chunks, stripes) = chunk_with_fec_v2(4, &payload, DATAGRAM_HEADER_LEN + 30);
+        assert_eq!(chunks.len(), 4);
+        for a in 0..4usize {
+            for b in a + 1..4usize {
+                let frame = reassemble_v2(&chunks, &stripes, &[a, b])
+                    .unwrap_or_else(|| panic!("frame must complete with chunks {a},{b} lost"));
+                assert_eq!(&frame.payload[..], &payload[..], "lost {a},{b}");
+            }
+        }
+    }
+
+    #[test]
+    fn fec_v2_recovers_two_losses_per_stripe_across_multiple_stripes() {
+        // 8 chunks = 2 stripes; lose two chunks in EACH stripe (including one
+        // consecutive pair) — both stripes must recover independently.
+        let payload: Vec<u8> = (0..240u32).map(|i| (i % 13) as u8).collect();
+        let (chunks, stripes) = chunk_with_fec_v2(3, &payload, DATAGRAM_HEADER_LEN + 30);
+        assert_eq!(chunks.len(), 8);
+        assert_eq!(stripes.len(), 2);
+        let mut r = DatagramReassembler::new();
+        let lost = [1usize, 2, 5, 7];
+        let mut completed = None;
+        let mut index = 0usize;
+        for (stripe_chunks, parities) in chunks.chunks(FEC_STRIPE_SIZE as usize).zip(&stripes) {
+            for chunk in stripe_chunks {
+                if !lost.contains(&index) {
+                    if let Some(f) = r.push(chunk).unwrap() {
+                        completed = Some(f);
+                    }
+                }
+                index += 1;
+            }
+            for parity in parities {
+                if let Some(f) = r.push(parity).unwrap() {
+                    completed = Some(f);
+                }
+            }
+        }
+        let frame = completed.expect("both stripes recover their two losses");
+        assert_eq!(&frame.payload[..], &payload[..]);
+        assert_eq!(r.stats().fec_recoveries, 4);
+        assert_eq!(r.buffered_bytes(), 0, "parity bytes released with the frame");
+    }
+
+    #[test]
+    fn fec_v2_three_losses_in_one_stripe_fail_cleanly_without_corruption() {
+        // Two parity rows cannot cover three losses; the frame must never
+        // complete and nothing corrupt may be emitted.
+        let payload: Vec<u8> = (0..120u8).map(|v| v.wrapping_mul(3)).collect();
+        let (chunks, stripes) = chunk_with_fec_v2(4, &payload, DATAGRAM_HEADER_LEN + 30);
+        let mut r = DatagramReassembler::new();
+        assert!(r.push(&chunks[0]).unwrap().is_none());
+        for parity in &stripes[0] {
+            assert!(r.push(parity).unwrap().is_none(), "3 losses are unrecoverable");
+        }
+        assert_eq!(r.stats().fec_recoveries, 0);
+        assert_eq!(r.stats().frames_out, 0);
+        // A newer frame evicts the dead one cleanly.
+        let next = encode_datagram(DatagramKind::DesktopPointer, 5, &[1]);
+        assert!(r.push(&next).unwrap().is_some());
+        assert_eq!(r.buffered_bytes(), 0);
+    }
+
+    #[test]
+    fn fec_v2_corrupted_parity_is_rejected_not_recovered() {
+        // Lose the shorter last chunk; flip a byte inside the parity's padding
+        // region — the length/zero-pad validation must reject the recovery.
+        let payload: Vec<u8> = vec![0u8; 111];
+        let (chunks, stripes) = chunk_with_fec_v2(6, &payload, DATAGRAM_HEADER_LEN + 30);
+        let mut corrupted = stripes[0][0].clone();
+        corrupted[FEC_V2_HEADER_LEN + 30] ^= 0xFF;
+        let mut r = DatagramReassembler::new();
+        for chunk in &chunks[..3] {
+            assert!(r.push(chunk).unwrap().is_none());
+        }
+        assert!(r.push(&corrupted).unwrap().is_none(), "corrupt parity must not recover");
+        assert!(r.push(&stripes[0][1]).unwrap().is_none(), "still one loss but parity 0 is corrupt");
+        assert_eq!(r.stats().fec_recoveries, 0);
+        assert_eq!(r.stats().frames_out, 0);
+    }
+
+    #[test]
+    fn fec_v2_coexists_with_xor_v1_parity() {
+        // A sender mixing 0x15 and 0x18 for the same stripe: the V2 path takes
+        // over when the XOR parity alone cannot cover two losses.
+        let payload: Vec<u8> = (0..120u8).map(|v| v.wrapping_mul(5)).collect();
+        let chunks = chunk_payload(DatagramKind::DesktopFrameChunk, 8, &payload, DATAGRAM_HEADER_LEN + 30).unwrap();
+        let total = chunks.len() as u16;
+        let payloads: Vec<&[u8]> = chunks.iter().map(|c| &c[DATAGRAM_HEADER_LEN..]).collect();
+        let xor = encode_fec_stripe(8, 0, total, &payloads);
+        let v2 = encode_fec_v2_stripe(8, 0, total, &payloads);
+        let mut r = DatagramReassembler::new();
+        assert!(r.push(&chunks[0]).unwrap().is_none());
+        assert!(r.push(&chunks[3]).unwrap().is_none());
+        assert!(r.push(&xor).unwrap().is_none(), "XOR alone cannot cover 2 losses");
+        assert_eq!(r.stats().fec_recoveries, 0);
+        let frame = r.push(&v2[0]).unwrap();
+        assert!(frame.is_none(), "one V2 parity alone is not enough either");
+        let frame = r.push(&v2[1]).unwrap().expect("second V2 parity completes the frame");
+        assert_eq!(&frame.payload[..], &payload[..]);
+        assert_eq!(r.stats().fec_recoveries, 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // Sliding window (interleaved frames)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn interleaved_frames_both_reassemble_and_older_never_overwrites_newer() {
+        // Frame 10 is missing its last chunk while frame 11 completes first.
+        // Delivering 11 must drop the incomplete older frame, and frame 10's
+        // straggler chunk arriving afterwards must be ignored — never assembled
+        // over the newer picture.
+        let a: Vec<u8> = (0..120u8).collect();
+        let b: Vec<u8> = (200u16..320).map(|v| (v % 256) as u8).collect();
+        let ca = chunk_payload(DatagramKind::DesktopFrameChunk, 10, &a, DATAGRAM_HEADER_LEN + 30).unwrap();
+        let cb = chunk_payload(DatagramKind::DesktopFrameChunk, 11, &b, DATAGRAM_HEADER_LEN + 30).unwrap();
+        assert_eq!(ca.len(), 4);
+        assert_eq!(cb.len(), 4);
+        let mut r = DatagramReassembler::new();
+        // Frame 10 is 3/4 complete when frame 11 starts arriving.
+        for chunk in &ca[..3] {
+            assert!(r.push(chunk).unwrap().is_none());
+        }
+        let mut delivered = Vec::new();
+        for chunk in &cb {
+            if let Some(f) = r.push(chunk).unwrap() {
+                delivered.push(f.seq);
+            }
+        }
+        assert_eq!(delivered, vec![11], "newer frame delivers first");
+        assert_eq!(r.inflight_len(), 0, "older incomplete frame dropped once newer delivered");
+        assert_eq!(r.stats().dropped_older, 1);
+        // The straggler of frame 10 arrives and is ignored, never resurrected.
+        assert!(r.push(&ca[3]).unwrap().is_none());
+        assert_eq!(r.inflight_len(), 0);
+        assert_eq!(r.stats().chunks_ignored_older, 1);
+    }
+
+    #[test]
+    fn sliding_window_keeps_three_frames_alive_and_evicts_the_fourth_oldest() {
+        let payload = vec![0x11u8; 150];
+        let frame = |seq: u32| {
+            chunk_payload(DatagramKind::DesktopFrameChunk, seq, &payload, DATAGRAM_HEADER_LEN + 50)
+                .unwrap()
+        };
+        let f1 = frame(1);
+        let f2 = frame(2);
+        let f3 = frame(3);
+        let f4 = frame(4);
+        let mut r = DatagramReassembler::new();
+        // First chunk of three different frames: all three stay in flight.
+        for chunk in [&f1[0], &f2[0], &f3[0]] {
+            assert!(r.push(chunk).unwrap().is_none());
+        }
+        assert_eq!(r.inflight_len(), MAX_CONCURRENT_FRAMES, "three frames alive at once");
+        // A fourth frame's chunk evicts the oldest (seq 1) but keeps 2 and 3.
+        assert!(r.push(&f4[0]).unwrap().is_none());
+        assert_eq!(r.inflight_len(), MAX_CONCURRENT_FRAMES);
+        assert_eq!(r.stats().dropped_older, 1, "oldest frame evicted by the window cap");
+        // Late chunks of the evicted frame are ignored, never resurrected.
+        assert!(r.push(&f1[1]).unwrap().is_none());
+        assert_eq!(r.inflight_len(), MAX_CONCURRENT_FRAMES);
+        assert_eq!(r.stats().chunks_ignored_older, 1);
+        // Frames 2 and 3 are still completable.
+        for chunk in &f2[1..] {
+            let _ = r.push(chunk).unwrap();
+        }
+        for chunk in &f3[1..] {
+            let out = r.push(chunk).unwrap();
+            if out.is_some() {
+                assert_eq!(out.unwrap().seq, 3);
+            }
+        }
+    }
+
+    #[test]
+    fn fec_v1_parity_delayed_one_frame_still_recovers_with_window() {
+        // The parity of frame 10 arrives after frame 11's first chunk: with the
+        // sliding window frame 10 is still alive, so the delayed parity recovers
+        // its lost chunk and frame 10 is delivered before 11 completes.
+        let payload: Vec<u8> = (0..90u8).collect();
+        let (chunks10, parities10) = chunk_with_fec(10, &payload, DATAGRAM_HEADER_LEN + 30);
+        let payload11: Vec<u8> = vec![0x77; 60];
+        let chunks11 = chunk_payload(DatagramKind::DesktopFrameChunk, 11, &payload11, DATAGRAM_HEADER_LEN + 30).unwrap();
+        assert_eq!(chunks11.len(), 2);
+        let mut r = DatagramReassembler::new();
+        assert!(r.push(&chunks10[0]).unwrap().is_none());
+        // chunk 1 of frame 10 lost; chunk 2 arrives.
+        assert!(r.push(&chunks10[2]).unwrap().is_none());
+        // Frame 11 starts arriving before frame 10's parity.
+        assert!(r.push(&chunks11[0]).unwrap().is_none());
+        assert_eq!(r.inflight_len(), 2, "both frames alive");
+        // Delayed parity completes frame 10.
+        let f = r.push(&parities10[0]).unwrap().expect("delayed parity still recovers");
+        assert_eq!(f.seq, 10);
+        assert_eq!(&f.payload[..], &payload[..]);
+        assert_eq!(r.inflight_len(), 1, "frame 11 survives frame 10's delivery");
+        let f11 = r.push(&chunks11[1]).unwrap().expect("frame 11 completes afterwards");
+        assert_eq!(f11.seq, 11);
+        assert_eq!(&f11.payload[..], &payload11[..]);
     }
 
     #[test]

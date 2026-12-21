@@ -768,6 +768,11 @@ struct DatagramForwardStats {
     /// Larger than the receiving leg's `max_datagram_size` (sender mis-sized).
     too_large: u64,
     send_errors: u64,
+    /// `0x10` desktop video chunks forwarded (one per frame chunk).
+    video_chunks: u64,
+    /// `0x15` / `0x18` FEC parity packets forwarded, so the journal shows
+    /// whether redundancy is actually reaching the far leg.
+    fec_parity: u64,
     since: Option<std::time::Instant>,
 }
 
@@ -785,6 +790,8 @@ impl DatagramForwardStats {
                 direction,
                 client_id,
                 forwarded = self.forwarded,
+                video_chunks = self.video_chunks,
+                fec_parity = self.fec_parity,
                 dropped_full = self.dropped_full,
                 too_large = self.too_large,
                 send_errors = self.send_errors,
@@ -796,9 +803,27 @@ impl DatagramForwardStats {
             ..Self::default()
         };
     }
+
+    /// Classify an unwrapped host→client datagram by its leading kind byte so
+    /// the periodic log separates video chunks from FEC parity. The relay
+    /// never parses past this byte; `0x10`/`0x15`/`0x18` and everything else
+    /// (including unknown future kinds) are forwarded unchanged.
+    fn classify(&mut self, inner: &[u8]) {
+        match inner.first().copied() {
+            Some(0x10) => self.video_chunks += 1,
+            Some(0x15 | 0x18) => self.fec_parity += 1,
+            _ => {}
+        }
+    }
 }
 
 /// Forward one datagram without letting quinn evict older queued datagrams.
+///
+/// The relay forwards desktop datagrams as opaque payloads: `0x10` chunks and
+/// `0x15`/`0x18` FEC parity pass through byte-for-byte, so the FEC V2 dual
+/// redundancy survives the relay unchanged and the client reconstructs frames
+/// with up to two losses per stripe. `DATAGRAM_SEND_BUFFER_SIZE` (1 MiB) is
+/// shared with the host, so a 60–120 fps burst no longer evicts queued chunks.
 fn forward_datagram(conn: &Connection, payload: Bytes, stats: &mut DatagramForwardStats) {
     if conn.datagram_send_buffer_space() < payload.len() {
         stats.dropped_full += 1;
@@ -956,6 +981,7 @@ async fn host_datagram_loop(state: Arc<RelayState>, conn: Connection) {
             Ok(datagram) => {
                 if let Some((client_id, inner)) = decode_relay_datagram(datagram.as_ref()) {
                     if let Some(client) = state.client(client_id).await {
+                        stats.classify(inner);
                         forward_datagram(&client, Bytes::copy_from_slice(inner), &mut stats);
                         stats.note("host_to_client", client_id);
                     } else {

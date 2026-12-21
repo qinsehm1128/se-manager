@@ -1232,7 +1232,16 @@ fn offered_caps(
             && discover_wake_target().is_some(),
         path_stats: true,
         visibility_pause: true,
-        ..Default::default()
+        // `unlock` is never offered; the intersection forces it false anyway.
+        unlock: false,
+        // GF(2^8) dual-redundancy FEC V2 and relay-path video datagrams are
+        // offered to every client; the intersection only keeps them when the
+        // client also declares them, so legacy clients are unaffected.
+        fec_modes: vec![
+            desktop_caps::FEC_MODE_XOR_V1.into(),
+            desktop_caps::FEC_MODE_RS_V2.into(),
+        ],
+        relay_video_datagram: true,
     }
 }
 
@@ -1982,6 +1991,11 @@ async fn run_with_input(
                         } else {
                             let offered = offered_caps(&service,&authority,p,carrier.as_ref());
                             caps = capabilities.intersection(offered, carrier.as_ref().is_some_and(DesktopCarrierContext::datagrams_available));
+                            // Publish the negotiated video datagram modes to the
+                            // QUIC pump so the very next frame obeys them.
+                            if let Some(carrier) = carrier.as_ref() {
+                                carrier.negotiate_desktop_video(caps.fec_rs_v2(), caps.relay_video_datagram());
+                            }
                             let response = json!({"type":"desktop_capabilities_ok","requestId":request_id,"version":desktop_caps::VERSION,"capabilities":&caps});
                             if !send_json(&tx,response) { break; }
                             negotiated = true;
@@ -2256,7 +2270,12 @@ async fn run_with_input(
                                 Ok(settings) => match screen::list_displays_async().await {
                                     Err(e) => Err(e.code()),
                                     Ok(displays) => {
-                                        if let Some(start_kbps) = initial_bitrate_cap_for_path(is_relayed, settings.bitrate_kbps)
+                                        // Only a first start or a *changed* target
+                                        // bitrate applies the initial cap; an
+                                        // fps/quality-only reconfigure must not
+                                        // reset a rate the ABR already climbed to.
+                                        let previous_target = live.meta["bitrate"].as_u64().map(|v| v as u32);
+                                        if let Some(start_kbps) = reconfigure_bitrate_cap(settings.bitrate_kbps, previous_target, is_relayed)
                                             .filter(|_| live.session.codec().is_video())
                                         {
                                             live.session.cap_effective_bitrate(start_kbps);
@@ -2585,13 +2604,36 @@ fn should_probe_input_wake(
 /// or reconfigured stream does not immediately saturate a 5G/relay link with
 /// 4 Mbps before ABR measures the path. The user's configured target ceiling
 /// stays intact so ABR ramps up once the link proves clean.
-const RELAY_INITIAL_BITRATE_KBPS: u32 = 1_500;
+///
+/// Raised from 1.5 Mbps: with the reliable relay stream + VideoBacklog the
+/// 1.5 Mbps start landed in a low-bitrate trap the ABR rarely climbed out of
+/// at 60–120 fps. 2.4 Mbps still leaves headroom on a relay while starting
+/// sharp enough for interactive text.
+const RELAY_INITIAL_BITRATE_KBPS: u32 = 2_400;
 
 /// Returns the initial bitrate cap (kbps) to apply for a desktop stream on this
 /// transport path. Direct connections start at the full target; relayed paths
 /// start capped at [`RELAY_INITIAL_BITRATE_KBPS`].
 fn initial_bitrate_cap_for_path(is_relayed: bool, target_bitrate_kbps: u32) -> Option<u32> {
     is_relayed.then(|| target_bitrate_kbps.min(RELAY_INITIAL_BITRATE_KBPS))
+}
+
+/// Cap for the `reconfigure` path.
+///
+/// Only the first start (`previous_target == None`) or a *changed* target
+/// bitrate (a higher one is re-capped conservatively, a lower one is
+/// respected as-is) applies the relayed initial cap. An unchanged target must
+/// return `None` so an ABR rate that already climbed back up is never reset to
+/// the initial value by an fps/quality-only reconfigure.
+fn reconfigure_bitrate_cap(
+    target_bitrate_kbps: u32,
+    previous_target_kbps: Option<u32>,
+    is_relayed: bool,
+) -> Option<u32> {
+    if previous_target_kbps == Some(target_bitrate_kbps) {
+        return None;
+    }
+    initial_bitrate_cap_for_path(is_relayed, target_bitrate_kbps)
 }
 
 fn decode_binary_json_frame(bytes: &[u8]) -> Result<String, &'static str> {
@@ -2817,8 +2859,40 @@ mod tests {
         );
         assert_eq!(initial_bitrate_cap_for_path(true, 1_000), Some(1_000));
         assert!(
-            (1_200..=1_500).contains(&RELAY_INITIAL_BITRATE_KBPS),
-            "relayed initial cap must stay within 1200..=1500 kbps"
+            (2_400..=2_400).contains(&RELAY_INITIAL_BITRATE_KBPS),
+            "relayed initial cap must be 2400 kbps"
+        );
+    }
+
+    /// The `reconfigure` path must only apply the relayed initial cap when the
+    /// target bitrate actually changes or on first start; an unchanged target
+    /// must never reset an ABR rate that already climbed back up.
+    #[test]
+    fn reconfigure_cap_applies_only_when_target_bitrate_changes() {
+        assert_eq!(
+            reconfigure_bitrate_cap(4_000, Some(4_000), true),
+            None,
+            "unchanged target keeps the climbed effective bitrate"
+        );
+        assert_eq!(
+            reconfigure_bitrate_cap(2_400, None, true),
+            Some(RELAY_INITIAL_BITRATE_KBPS),
+            "first start on a relayed path is capped"
+        );
+        assert_eq!(
+            reconfigure_bitrate_cap(8_000, Some(4_000), true),
+            Some(RELAY_INITIAL_BITRATE_KBPS),
+            "a higher target on a relay is re-capped conservatively"
+        );
+        assert_eq!(
+            reconfigure_bitrate_cap(1_000, Some(4_000), true),
+            Some(1_000),
+            "a lower target is respected as-is"
+        );
+        assert_eq!(
+            reconfigure_bitrate_cap(8_000, None, false),
+            None,
+            "direct paths are never capped"
         );
     }
 

@@ -107,17 +107,41 @@ fn reliable_frames(
     })
 }
 
+/// FEC redundancy applied to one desktop frame's datagrams.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FecMode {
+    /// No parity.
+    Off,
+    /// Legacy single XOR parity (`0x15`) per stripe: recovers one lost chunk.
+    XorV1,
+    /// GF(2^8) dual-redundancy FEC V2 (`0x18`): two parity packets per stripe,
+    /// recovers any two lost chunks (including a consecutive burst) with 0 RTT.
+    RsV2,
+}
+
 /// Build the unreliable datagrams for one desktop delta frame.
 ///
-/// Always emits `0x10` chunk datagrams. When `fec_enabled` and the frame has
+/// Always emits `0x10` chunk datagrams. With [`FecMode::XorV1`] and
 /// `chunk_total >= 2`, also emits one `0x15` striped-XOR parity packet per
-/// stripe of up to [`FEC_STRIPE_SIZE`] chunks (2+-chunk stripes only: a
-/// 1-chunk stripe has no recoverable member). The chunk budget is trimmed by 4
-/// bytes when FEC is on so an encoded parity packet (11-byte header + a 2-byte
-/// length prefix per chunk) still fits the negotiated datagram size.
-fn desktop_frame_datagrams(seq: u32, payload: &[u8], max: usize, fec_enabled: bool) -> Vec<Bytes> {
+/// stripe of up to [`FEC_STRIPE_SIZE`] chunks; with [`FecMode::RsV2`] it emits
+/// the two `0x18` parity packets per stripe instead (2+-chunk stripes only:
+/// a 1-chunk stripe has no recoverable member). The chunk budget is trimmed by
+/// the FEC header's headroom when FEC is on so an encoded parity packet (11-byte
+/// 0x15 / 12-byte 0x18 header + a 2-byte length prefix per chunk) still fits the
+/// negotiated datagram size.
+fn desktop_frame_datagrams(seq: u32, payload: &[u8], max: usize, fec: FecMode) -> Vec<Bytes> {
+    let fec_enabled = fec != FecMode::Off;
+    // A parity packet is `header + [len: u16][chunk]` zero-padded to the
+    // widest chunk in its stripe, i.e. `header + chunk_len + 2`. Chunks are
+    // `DATAGRAM_HEADER_LEN + chunk_data`, so for the parity to fit `max` the
+    // chunk data must leave `fec_header + 2 - DATAGRAM_HEADER_LEN` bytes of
+    // headroom (5 for the 12-byte 0x18 header, 4 for the 11-byte 0x15 one).
     let budget = if fec_enabled {
-        max.saturating_sub(4)
+        let fec_header = match fec {
+            FecMode::RsV2 => se_transport::FEC_V2_HEADER_LEN,
+            _ => se_transport::FEC_HEADER_LEN,
+        };
+        max.saturating_sub(fec_header + 2 - DATAGRAM_HEADER_LEN)
     } else {
         max
     };
@@ -128,19 +152,33 @@ fn desktop_frame_datagrams(seq: u32, payload: &[u8], max: usize, fec_enabled: bo
         return chunks;
     }
     let total = chunks.len() as u16;
-    let mut out =
-        Vec::with_capacity(chunks.len() + chunks.len().div_ceil(FEC_STRIPE_SIZE as usize));
+    let parities_per_stripe = match fec {
+        FecMode::RsV2 => se_transport::FEC_V2_PARITY_COUNT as usize,
+        _ => 1,
+    };
+    let mut out = Vec::with_capacity(
+        chunks.len() + chunks.len().div_ceil(FEC_STRIPE_SIZE as usize) * parities_per_stripe,
+    );
     let mut group_start = 0u16;
     for stripe in chunks.chunks(FEC_STRIPE_SIZE as usize) {
         out.extend(stripe.iter().cloned());
         if stripe.len() >= 2 {
             let payloads: Vec<&[u8]> = stripe.iter().map(|c| &c[DATAGRAM_HEADER_LEN..]).collect();
-            out.push(Bytes::from(encode_fec_stripe(
-                seq,
-                group_start,
-                total,
-                &payloads,
-            )));
+            match fec {
+                FecMode::RsV2 => {
+                    for parity in se_transport::encode_fec_v2_stripe(seq, group_start, total, &payloads) {
+                        out.push(Bytes::from(parity));
+                    }
+                }
+                _ => {
+                    out.push(Bytes::from(encode_fec_stripe(
+                        seq,
+                        group_start,
+                        total,
+                        &payloads,
+                    )));
+                }
+            }
         }
         group_start += stripe.len() as u16;
     }
@@ -214,6 +252,70 @@ impl DatagramSink {
             }
         }
     }
+}
+
+/// Datagrams sent without pacing: small frames go out in one synchronous
+/// burst so the common (and test) path is unchanged.
+const PACER_INLINE_CHUNKS: usize = 4;
+/// Datagrams per paced batch.
+const PACER_BATCH: usize = 3;
+/// Delay between paced batches. With 12–22 chunks per frame this spreads a
+/// frame over ~2–4 ms, which is below the 8–16 ms frame interval at 60–120 fps
+/// (total span <= 4 ms) yet smooths the burst enough that quinn's send buffer
+/// and the relay's forward queue never see a whole frame at once.
+const PACER_BATCH_INTERVAL: Duration = Duration::from_micros(600);
+
+impl DatagramSink {
+    /// Send one desktop delta frame as datagrams, all-or-nothing, pacing the
+    /// remainder in the background when the frame spans more than
+    /// [`PACER_INLINE_CHUNKS`] datagrams.
+    ///
+    /// quinn evicts the *oldest* queued datagram when its send buffer is full,
+    /// which used to shred the frame in flight and kept the queue (and every
+    /// ping behind it) permanently saturated. If the whole frame does not fit
+    /// in the remaining buffer it is skipped instead: the phone sees the
+    /// sequence gap, requests a keyframe, and its loss report steps ABR down.
+    /// Returns `None` when the frame was dropped for backpressure, otherwise
+    /// the pacing task for the unsent remainder (`Some` only when paced).
+    fn send_desktop_frame_paced(
+        &self,
+        seq: u32,
+        payload: &[u8],
+        fec: FecMode,
+        budget_cap: usize,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let Some(max) = self.max_size().map(|max| max.min(budget_cap)) else {
+            return Some(tokio::spawn(async {}));
+        };
+        let datagrams = desktop_frame_datagrams(seq, payload, max, fec);
+        let envelope = match self {
+            Self::Direct(_) => 0,
+            Self::Relay { .. } => se_transport::RELAY_ENVELOPE_HEADER_LEN,
+        };
+        let needed: usize = datagrams
+            .iter()
+            .map(|datagram| datagram.len() + envelope)
+            .sum();
+        if !frame_fits_send_buffer(needed, self.connection().datagram_send_buffer_space()) {
+            return None;
+        }
+        if datagrams.len() <= PACER_INLINE_CHUNKS {
+            self.send_datagrams_now(&datagrams);
+            return Some(tokio::spawn(async {}));
+        }
+        // First batch leaves immediately; the rest is spaced out so the burst
+        // does not saturate quinn's send buffer or the relay forward queue.
+        let (head, tail) = datagrams.split_at(PACER_BATCH.min(datagrams.len()));
+        self.send_datagrams_now(head);
+        let tail: Vec<Bytes> = tail.to_vec();
+        let sink = self.clone();
+        Some(tokio::spawn(async move {
+            for batch in tail.chunks(PACER_BATCH) {
+                tokio::time::sleep(PACER_BATCH_INTERVAL).await;
+                sink.send_datagrams_now(batch);
+            }
+        }))
+    }
 
     /// Send one desktop delta frame as datagrams, all-or-nothing.
     ///
@@ -223,17 +325,18 @@ impl DatagramSink {
     /// in the remaining buffer it is skipped instead: the phone sees the
     /// sequence gap, requests a keyframe, and its loss report steps ABR down.
     /// Returns `false` when the frame was dropped for backpressure.
+    #[cfg_attr(not(test), allow(dead_code, reason = "synchronous burst send kept for small frames and unit tests; production uses send_desktop_frame_paced"))]
     fn send_desktop_frame(
         &self,
         seq: u32,
         payload: &[u8],
-        fec_enabled: bool,
+        fec: FecMode,
         budget_cap: usize,
     ) -> bool {
         let Some(max) = self.max_size().map(|max| max.min(budget_cap)) else {
             return true;
         };
-        let datagrams = desktop_frame_datagrams(seq, payload, max, fec_enabled);
+        let datagrams = desktop_frame_datagrams(seq, payload, max, fec);
         let envelope = match self {
             Self::Direct(_) => 0,
             Self::Relay { .. } => se_transport::RELAY_ENVELOPE_HEADER_LEN,
@@ -245,28 +348,42 @@ impl DatagramSink {
         if !frame_fits_send_buffer(needed, self.connection().datagram_send_buffer_space()) {
             return false;
         }
+        self.send_datagrams_now(&datagrams);
+        true
+    }
+
+    /// Hand already-built datagrams to the connection (opaque to kind: `0x10`
+    /// chunks and `0x15`/`0x18` parity ride the same envelope).
+    fn send_datagrams_now(&self, datagrams: &[Bytes]) {
         match self {
             Self::Direct(conn) => {
                 for datagram in datagrams {
-                    let _ = conn.send_datagram(datagram);
+                    let _ = conn.send_datagram(datagram.clone());
                 }
             }
             Self::Relay {
                 conn, client_id, ..
             } => {
-                // `0x15` parity packets ride the same opaque relay envelope, so
-                // `se-relay` forwards them with zero extra logic.
+                // `0x15`/`0x18` parity packets ride the same opaque relay
+                // envelope, so `se-relay` forwards them with zero extra logic.
                 for datagram in datagrams {
-                    let _ = conn.send_datagram(encode_relay_datagram(*client_id, &datagram));
+                    let _ = conn.send_datagram(encode_relay_datagram(*client_id, datagram));
                 }
             }
         }
-        true
     }
 
     /// Whether desktop delta frames should ride unreliable datagrams.
-    fn prefers_video_datagrams(&self) -> bool {
-        video_datagrams_preferred(matches!(self, Self::Relay { .. }), self.max_size())
+    ///
+    /// `relay_video_datagram` is the negotiated `relayVideoDatagram` capability
+    /// of this session; it lets the relay path use FEC datagrams too. Legacy
+    /// clients never negotiate it and keep relayed deltas on the reliable stream.
+    fn prefers_video_datagrams(&self, relay_video_datagram: bool) -> bool {
+        video_datagrams_preferred(
+            matches!(self, Self::Relay { .. }),
+            self.max_size(),
+            relay_video_datagram,
+        )
     }
 
     /// The QUIC connection this sink writes to (direct client or relay tunnel).
@@ -329,24 +446,35 @@ impl DatagramSink {
 /// Whether delta video frames should use unreliable datagrams on this path.
 ///
 /// Relayed links cross the public internet to a phone network: even after
-/// reorder-tolerant loss detection they lose 1-2% of packets. A video frame
-/// spans many datagrams, so one lost chunk breaks decoder ancestry until the
-/// next keyframe; on the relay that left the phone at ~3 fps with blurry
-/// keyframes. Relayed deltas therefore use the reliable desktop stream, where
-/// QUIC retransmits a lost packet within one RTT. Direct paths keep datagrams.
-fn video_datagrams_preferred(relayed: bool, datagram_max: Option<usize>) -> bool {
-    !relayed && datagram_max.is_some()
+/// reorder-tolerant loss detection they lose 1-2% of packets. With the legacy
+/// single-XOR FEC a frame spanning many datagrams loses decoder ancestry on a
+/// second lost chunk until the next keyframe; on the relay that left the phone
+/// at ~3 fps with blurry keyframes, so relayed deltas default to the reliable
+/// desktop stream where QUIC retransmits a lost packet within one RTT.
+///
+/// A client that negotiated `relayVideoDatagram` (and so also `rsV2`, i.e.
+/// GF(2^8) dual-redundancy parity) takes datagrams on the relay as well: two
+/// losses per stripe are recovered locally with 0 RTT, which beats a reliable
+/// retransmission round trip. Direct paths always keep datagrams.
+fn video_datagrams_preferred(
+    relayed: bool,
+    datagram_max: Option<usize>,
+    relay_video_datagram: bool,
+) -> bool {
+    datagram_max.is_some() && (!relayed || relay_video_datagram)
 }
 
 /// Route for one desktop frame: datagram paths split keyframes onto a uni-stream
 /// and deltas onto datagrams; every other path keeps all frames in order on
 /// the reliable Desktop stream.
+#[cfg_attr(not(test), allow(dead_code, reason = "pure routing rule kept unit-testable; the pump applies the same prefers_video_datagrams check inline"))]
 fn desktop_video_route(
     relayed: bool,
     datagram_max: Option<usize>,
     payload: &[u8],
+    relay_video_datagram: bool,
 ) -> DesktopFrameRoute {
-    if video_datagrams_preferred(relayed, datagram_max) {
+    if video_datagrams_preferred(relayed, datagram_max, relay_video_datagram) {
         desktop_frame_route(payload, true)
     } else {
         DesktopFrameRoute::Reliable
@@ -655,6 +783,23 @@ struct StreamCtx {
     /// Active path metrics (updated by `path_switch`) driving MTU/FEC choices.
     path_stats: RwLock<PathStats>,
     desktop_rtt: RwLock<DirectRttEvidence>,
+    /// Negotiated desktop video FEC/datagram modes, set from the Desktop
+    /// capability negotiation (`fecModes` / `relayVideoDatagram`). Both
+    /// default to off so a client that never negotiates keeps the exact
+    /// legacy single-XOR + reliable-relay behaviour.
+    desktop_video: DesktopVideoNegotiation,
+}
+
+/// Per-session desktop video datagram options selected by capability
+/// negotiation. Lock-free: the pump reads them on every frame.
+#[derive(Default)]
+struct DesktopVideoNegotiation {
+    /// Client decodes GF(2^8) dual-redundancy FEC V2 (`0x18`, two parity
+    /// packets per stripe, recovers any two lost chunks with 0 RTT).
+    fec_rs_v2: std::sync::atomic::AtomicBool,
+    /// Client accepts desktop video datagrams on the relay path (chunked
+    /// `0x10` + FEC). Off keeps relayed deltas on the reliable stream.
+    relay_video_datagram: std::sync::atomic::AtomicBool,
 }
 
 impl StreamCtx {
@@ -668,6 +813,26 @@ impl StreamCtx {
 
     fn desktop_input_tx(&self) -> Option<mpsc::Sender<Bytes>> {
         self.desktop_input.read().clone()
+    }
+
+    /// Record the negotiated desktop video datagram modes for this session.
+    fn negotiate_desktop_video(&self, fec_rs_v2: bool, relay_video_datagram: bool) {
+        self.desktop_video
+            .fec_rs_v2
+            .store(fec_rs_v2, Ordering::Relaxed);
+        self.desktop_video
+            .relay_video_datagram
+            .store(relay_video_datagram, Ordering::Relaxed);
+    }
+
+    fn fec_rs_v2(&self) -> bool {
+        self.desktop_video.fec_rs_v2.load(Ordering::Relaxed)
+    }
+
+    fn relay_video_datagram(&self) -> bool {
+        self.desktop_video
+            .relay_video_datagram
+            .load(Ordering::Relaxed)
     }
 
     /// Snapshot of the active path metrics.
@@ -879,6 +1044,14 @@ impl DesktopCarrierContext {
         max.is_some_and(|size| {
             size >= se_transport::DESKTOP_AUDIO_HEADER_LEN + se_transport::MAX_DESKTOP_OPUS_BYTES
         })
+    }
+
+    /// Publish the negotiated desktop video datagram modes for this session
+    /// (`rsV2` FEC and `relayVideoDatagram`). Called by the Desktop capability
+    /// negotiation once the client's `desktop_capabilities` intersected; the
+    /// pump reads them on every frame, so the very next frame already obeys.
+    pub(crate) fn negotiate_desktop_video(&self, fec_rs_v2: bool, relay_video_datagram: bool) {
+        self.ctx.negotiate_desktop_video(fec_rs_v2, relay_video_datagram);
     }
 
     /// Sends one Desktop media datagram (0x16 audio / 0x17 cursor) on the
@@ -1338,6 +1511,7 @@ async fn serve_se_wire_connection_at(
         desktop_input: RwLock::new(None),
         path_stats: RwLock::new(PathStats::relay()),
         desktop_rtt: RwLock::default(),
+        desktop_video: DesktopVideoNegotiation::default(),
         conn: conn.clone(),
     });
     spawn_direct_datagram_loop(Arc::clone(&ctx));
@@ -1875,12 +2049,14 @@ async fn pump_ws_quic(
     // Only the newest IDR may be in flight: a newer keyframe aborts the older
     // uni-stream task so a slow frame can never delay its replacement.
     let mut keyframe_task: Option<tokio::task::JoinHandle<()>> = None;
+    // Background Micro-Pacer for the remainder of the current large frame.
+    let mut pacer_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut backlog = VideoBacklog::default();
     let mut next_observation_at = Instant::now();
     if is_desktop {
         info!(
             target: "se_manager::web::quic_bridge",
-            delta_route = if ctx.datagram_sink.prefers_video_datagrams() { "datagram" } else { "reliable" },
+            delta_route = if ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) { "datagram" } else { "reliable" },
             "desktop video route selected"
         );
     }
@@ -1891,7 +2067,7 @@ async fn pump_ws_quic(
                 match frame.frame_type {
                     FrameType::Text => {
                         let mut text = String::from_utf8_lossy(&frame.payload).into_owned();
-                        if is_desktop && !ctx.datagram_sink.prefers_video_datagrams() {
+                        if is_desktop && !ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) {
                             if let Some((acked, client_rtt_ms)) = desktop_stats_fields(&text) {
                                 let was = backlog.is_congested();
                                 let delay = backlog.note_acked(acked, std::time::Instant::now());
@@ -1977,7 +2153,11 @@ async fn pump_ws_quic(
                         // a keyframe on its own lower-priority uni-stream was
                         // overtaken by the next delta, and the phone's decoder
                         // read that as a gap and asked for yet another key.
-                        let route = if is_desktop && ctx.datagram_sink.prefers_video_datagrams() {
+                        let route = if is_desktop
+                            && ctx
+                                .datagram_sink
+                                .prefers_video_datagrams(ctx.relay_video_datagram())
+                        {
                             desktop_frame_route(&binary, true)
                         } else {
                             DesktopFrameRoute::Reliable
@@ -1999,6 +2179,12 @@ async fn pump_ws_quic(
                                 }));
                             }
                             DesktopFrameRoute::Datagram => {
+                                // A newer frame supersedes any still-paced
+                                // remainder of the previous one: never let
+                                // stale chunks arrive late and pile up.
+                                if let Some(previous) = pacer_task.take() {
+                                    previous.abort();
+                                }
                                 datagram_seq = datagram_seq.wrapping_add(1);
                                 // Direct paths use a larger MTU; every path
                                 // uses loss-triggered FEC. A frame that does
@@ -2009,13 +2195,24 @@ async fn pump_ws_quic(
                                     super::remote_desktop::current_loss_permille(),
                                     &mut fec_policy,
                                 );
-                                let sent = ctx.datagram_sink.send_desktop_frame(
+                                // A client that negotiated `rsV2` gets the GF(2^8)
+                                // dual-redundancy parity (two per stripe) instead of
+                                // the legacy single XOR; legacy clients keep 0x15.
+                                let fec = if !fec_enabled {
+                                    FecMode::Off
+                                } else if ctx.fec_rs_v2() {
+                                    FecMode::RsV2
+                                } else {
+                                    FecMode::XorV1
+                                };
+                                let sent = ctx.datagram_sink.send_desktop_frame_paced(
                                     datagram_seq,
                                     &binary,
-                                    fec_enabled,
+                                    fec,
                                     stats.recommended_mtu as usize,
                                 );
-                                if !sent {
+                                pacer_task = sent;
+                                if pacer_task.is_none() {
                                     backpressure_drops = backpressure_drops.wrapping_add(1);
                                     if backpressure_drops == 1 || backpressure_drops % 60 == 0 {
                                         info!(
@@ -2638,6 +2835,7 @@ async fn dispatch_relay_stream(
                                 desktop_input: RwLock::new(None),
                                 path_stats: RwLock::new(PathStats::relay()),
                                 desktop_rtt: RwLock::default(),
+                                desktop_video: DesktopVideoNegotiation::default(),
                             }),
                             active_streams: std::sync::atomic::AtomicUsize::new(0),
                         })
@@ -3138,6 +3336,7 @@ mod tests {
                     desktop_input: RwLock::new(None),
                     path_stats: RwLock::new(PathStats::relay()),
                     desktop_rtt: RwLock::default(),
+                    desktop_video: DesktopVideoNegotiation::default(),
                 }),
                 active_streams: std::sync::atomic::AtomicUsize::new(0),
             })
@@ -3314,7 +3513,7 @@ mod tests {
         // 3000 bytes at max 1200 → 3 chunks. FEC off must add no datagrams and
         // must not trim the chunk budget.
         let payload: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
-        let datagrams = desktop_frame_datagrams(77, &payload, 1200, false);
+        let datagrams = desktop_frame_datagrams(77, &payload, 1200, FecMode::Off);
         assert_eq!(datagrams.len(), 3, "no parity when FEC is disabled");
         assert!(datagram_kinds(&datagrams).iter().all(|kind| *kind == 0x10));
         assert!(!datagram_kinds(&datagrams).contains(&0x15));
@@ -3329,7 +3528,7 @@ mod tests {
     fn desktop_fec_enabled_emits_one_parity_per_multi_chunk_stripe() {
         // 8 chunks = 2 full stripes → exactly 2 parity packets.
         let payload: Vec<u8> = (0..8 * 1187u32).map(|i| (i % 7) as u8).collect();
-        let datagrams = desktop_frame_datagrams(9, &payload, 1200, true);
+        let datagrams = desktop_frame_datagrams(9, &payload, 1200, FecMode::XorV1);
         let kinds = datagram_kinds(&datagrams);
         assert_eq!(kinds.iter().filter(|k| **k == 0x10).count(), 8);
         assert_eq!(
@@ -3362,7 +3561,7 @@ mod tests {
     #[test]
     fn desktop_fec_single_chunk_frame_gets_no_parity() {
         let payload = vec![0x42u8; 100];
-        let datagrams = desktop_frame_datagrams(3, &payload, 1200, true);
+        let datagrams = desktop_frame_datagrams(3, &payload, 1200, FecMode::XorV1);
         assert_eq!(
             datagrams.len(),
             1,
@@ -3372,11 +3571,61 @@ mod tests {
     }
 
     #[test]
+    fn desktop_fec_rs_v2_emits_two_parity_per_multi_chunk_stripe_and_recovers_two_losses() {
+        // Two full stripes of 4 chunks -> exactly 4 parity packets (2 per
+        // stripe), all kind 0x18, every datagram within the negotiated size.
+        // The payload is sized from the actual chunk count so the 5-byte V2
+        // budget trim (12-byte header) cannot change the stripe layout.
+        let probe = desktop_frame_datagrams(9, &vec![0u8; 8 * 1187], 1200, FecMode::RsV2);
+        let chunk_len = probe[0].len() - DATAGRAM_HEADER_LEN;
+        let payload: Vec<u8> = (0..8 * chunk_len as u32).map(|i| (i % 7) as u8).collect();
+        let datagrams = desktop_frame_datagrams(9, &payload, 1200, FecMode::RsV2);
+        let kinds = datagram_kinds(&datagrams);
+        assert_eq!(kinds.iter().filter(|k| **k == 0x10).count(), 8, "two full stripes of 4");
+        assert_eq!(kinds.iter().filter(|k| **k == 0x15).count(), 0, "no legacy parity in V2 mode");
+        assert_eq!(kinds.iter().filter(|k| **k == 0x18).count(), 4, "two parity per stripe");
+        for datagram in &datagrams {
+            assert!(datagram.len() <= 1200, "datagram {} exceeds max", datagram.len());
+        }
+        // Lose two consecutive chunks of the SECOND stripe; V2 parity recovers both.
+        let mut r = se_transport::DatagramReassembler::new();
+        let mut completed = None;
+        for datagram in &datagrams {
+            let lost = datagram[0] == 0x10
+                && se_transport::decode_datagram(datagram).is_ok_and(|d| d.chunk_index == 5 || d.chunk_index == 6);
+            if lost {
+                continue;
+            }
+            if let Some(frame) = r.push(datagram).expect("push") {
+                completed = Some(frame);
+            }
+        }
+        let frame = completed.expect("two losses in one stripe recover with V2");
+        assert_eq!(&frame.payload[..], &payload[..]);
+        // Parity is emitted before its stripe's chunks, so it may also
+        // reconstruct a merely-late chunk (exact; the later duplicate is
+        // ignored). The contract is that the two dropped chunks are covered.
+        assert!(
+            r.stats().fec_recoveries >= 2,
+            "two dropped chunks must be recovered by 0x18 parity, got {}",
+            r.stats().fec_recoveries
+        );
+    }
+
+    #[test]
+    fn desktop_fec_rs_v2_single_chunk_frame_gets_no_parity() {
+        let payload = vec![0x42u8; 100];
+        let datagrams = desktop_frame_datagrams(3, &payload, 1200, FecMode::RsV2);
+        assert_eq!(datagrams.len(), 1, "one chunk has no recoverable stripe member");
+        assert_eq!(datagrams[0][0], 0x10);
+    }
+
+    #[test]
     fn desktop_fec_parity_recovers_a_lost_chunk_end_to_end() {
         // 3 chunks in a single stripe; lose chunk 1 — the emitted parity packet
         // must reconstruct it byte-exactly at the receiver.
         let payload: Vec<u8> = (0..3000u32).map(|i| ((i * 13) % 251) as u8).collect();
-        let datagrams = desktop_frame_datagrams(21, &payload, 1200, true);
+        let datagrams = desktop_frame_datagrams(21, &payload, 1200, FecMode::XorV1);
         let kinds = datagram_kinds(&datagrams);
         assert_eq!(kinds.iter().filter(|k| **k == 0x10).count(), 3);
         assert_eq!(kinds.iter().filter(|k| **k == 0x15).count(), 1);
@@ -3998,7 +4247,7 @@ mod tests {
         assert!(!frame_fits_send_buffer(1, 0));
         // Budget linkage: a relay frame needs at least its payload plus headers.
         let payload = vec![0x5Au8; 10_000];
-        let chunks = desktop_frame_datagrams(1, &payload, 1_200, false);
+        let chunks = desktop_frame_datagrams(1, &payload, 1_200, FecMode::Off);
         let needed: usize = chunks
             .iter()
             .map(|chunk| chunk.len() + se_transport::RELAY_ENVELOPE_HEADER_LEN)
@@ -4138,15 +4387,48 @@ mod tests {
 
     #[test]
     fn relayed_video_uses_the_reliable_stream() {
-        assert!(!video_datagrams_preferred(true, Some(1150)));
-        assert!(video_datagrams_preferred(false, Some(1400)));
-        assert!(!video_datagrams_preferred(false, None));
+        // Legacy default: a client that never negotiated `relayVideoDatagram`
+        // keeps relayed deltas on the reliable stream.
+        assert!(!video_datagrams_preferred(true, Some(1150), false));
+        assert!(video_datagrams_preferred(false, Some(1400), false));
+        assert!(!video_datagrams_preferred(false, None, false));
         assert_eq!(
             desktop_frame_route(b"delta", false),
             DesktopFrameRoute::Reliable
         );
         assert_eq!(
-            desktop_video_route(true, Some(1150), b"delta"),
+            desktop_video_route(true, Some(1150), b"delta", false),
+            DesktopFrameRoute::Reliable
+        );
+    }
+
+    /// Once `relayVideoDatagram` (with `rsV2`) is negotiated, the relay path
+    /// takes datagrams for deltas too — the GF(2^8) dual-redundancy parity
+    /// recovers two losses per stripe locally, beating a reliable round trip.
+    /// IDRs still take the dedicated uni-stream; a missing datagram MTU keeps
+    /// the reliable stream even when negotiated.
+    #[test]
+    fn negotiated_relay_video_datagram_routes_deltas_to_fec_v2_datagrams() {
+        assert!(video_datagrams_preferred(true, Some(1150), true));
+        assert!(!video_datagrams_preferred(true, None, true), "no MTU → reliable");
+        assert!(video_datagrams_preferred(false, Some(1400), true));
+        let delta = desktop_packet(r#"{"type":"h264","key":false,"seq":7}"#, b"d");
+        let idr = desktop_packet(r#"{"type":"h264","key":true,"seq":8}"#, b"k");
+        assert_eq!(
+            desktop_video_route(true, Some(1150), &delta, true),
+            DesktopFrameRoute::Datagram
+        );
+        assert_eq!(
+            desktop_video_route(true, Some(1150), &idr, true),
+            DesktopFrameRoute::KeyframeUni(8)
+        );
+        // The legacy relay path is untouched for the same frames.
+        assert_eq!(
+            desktop_video_route(true, Some(1150), &delta, false),
+            DesktopFrameRoute::Reliable
+        );
+        assert_eq!(
+            desktop_video_route(true, Some(1150), &idr, false),
             DesktopFrameRoute::Reliable
         );
     }
@@ -4198,9 +4480,9 @@ mod tests {
         // 4300 B = 4 relay chunks (1391 B each) but 3 P2P chunks (1443 B each).
         let payload = vec![0x7Au8; 4300];
         let relay_chunks =
-            desktop_frame_datagrams(1, &payload, relay.recommended_mtu as usize, false).len();
+            desktop_frame_datagrams(1, &payload, relay.recommended_mtu as usize, FecMode::Off).len();
         let p2p_chunks =
-            desktop_frame_datagrams(1, &payload, p2p.recommended_mtu as usize, false).len();
+            desktop_frame_datagrams(1, &payload, p2p.recommended_mtu as usize, FecMode::Off).len();
         assert!(
             relay_chunks > p2p_chunks,
             "relay budget must produce more chunks ({relay_chunks}) than P2P ({p2p_chunks})"
@@ -4235,11 +4517,11 @@ mod tests {
         let client_leg = 1159usize;
         let budget = relay_inner_datagram_budget(Some(1400), Some(client_leg as u32)).unwrap();
         let payload = vec![0x5Au8; 10_000];
-        for fec in [false, true] {
+        for fec in [FecMode::Off, FecMode::XorV1, FecMode::RsV2] {
             for datagram in desktop_frame_datagrams(7, &payload, budget, fec) {
                 assert!(
                     datagram.len() <= client_leg,
-                    "chunk {} B exceeds the {client_leg} B relay→client limit (fec={fec})",
+                    "chunk {} B exceeds the {client_leg} B relay→client limit (fec={fec:?})",
                     datagram.len()
                 );
             }

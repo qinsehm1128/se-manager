@@ -32,11 +32,15 @@ pub const DATAGRAM_RECEIVE_BUFFER_SIZE: usize = 2 * 1024 * 1024;
 /// Send buffer for unreliable datagrams.
 ///
 /// quinn writes queued DATAGRAM frames into each packet *before* STREAM
-/// frames, so every queued video chunk delays control pings and input. A
-/// 2 MiB queue held ~2 s of 8 Mbps video ahead of them; 256 KiB caps that at
-/// ~250 ms. When full, quinn drops the oldest datagram and the phone recovers
-/// with a keyframe request, which beats stale frames for a live desktop.
-pub const DATAGRAM_SEND_BUFFER_SIZE: usize = 256 * 1024;
+/// frames, so every queued video chunk delays control pings and input. The
+/// host's `frame_fits_send_buffer` guard admits a frame only when it fits
+/// whole, and the Micro-Pacer cancels the remainder of a superseded frame, so
+/// the queue never holds more than a few frames. At 60–120 fps and 8 Mbps a
+/// 256 KiB queue was smaller than a single burst (12–22 chunks per frame,
+/// 3–4 frames in flight), so quinn evicted freshly queued chunks and the
+/// receiver asked for keyframes continuously; 1 MiB holds ~1 s of 8 Mbps video
+/// while the whole-frame guard and pacer keep the *latency* bounded.
+pub const DATAGRAM_SEND_BUFFER_SIZE: usize = 1024 * 1024;
 /// Maximum concurrent bidirectional streams we allow the peer to open.
 pub const MAX_CONCURRENT_BIDI_STREAMS: u32 = 256;
 /// Maximum concurrent unidirectional streams we allow the peer to open.
@@ -312,6 +316,10 @@ mod tests {
         let s = build_server_config(&id, &[crate::wire::ALPN_SE_WIRE]).unwrap();
         let c = build_pinned_client_config(&id.spki_sha256, &[crate::wire::ALPN_SE_WIRE]).unwrap();
         let _ = (s, c);
+        // 60–120 fps bursts (12–22 chunks per frame, 3–4 frames in flight)
+        // must not be evicted by quinn's datagram send buffer.
+        assert_eq!(DATAGRAM_SEND_BUFFER_SIZE, 1024 * 1024);
+        assert!(DATAGRAM_RECEIVE_BUFFER_SIZE >= DATAGRAM_SEND_BUFFER_SIZE);
     }
 
     #[test]
