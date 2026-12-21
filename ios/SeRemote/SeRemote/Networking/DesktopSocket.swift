@@ -156,7 +156,20 @@ final class DesktopSocket {
     private(set) var displays: [DesktopDisplay] = []
     private(set) var selectedDisplay: String?
     /// Latest rendered frame: zero-copy video sample buffer or JPEG composite.
+    /// Only synced on the stream's shape changes (first frame, resolution,
+    /// JPEG tile, clear); the live picture itself travels via `DesktopFrameSink`.
     private(set) var frame: DesktopRenderedFrame?
+    /// The truly newest frame, updated on *every* delivery (video included).
+    /// `frame` above is deliberately frozen between shape changes, so it must
+    /// never be used to capture the screen: `snapshotImage()` reads this one.
+    /// Not observable on purpose: nobody should re-render from it.
+    @ObservationIgnored private(set) var latestRenderedFrame: DesktopRenderedFrame?
+    /// Strictly monotonic delivery counter for `DesktopFrameSink`. Host `seq`
+    /// restarts at 1 on reconnect or codec fallback (`meta`) without clearing
+    /// the visible picture; using a client-side counter guarantees a restarted
+    /// stream's frames are never rejected as stale while still blocking any
+    /// out-of-order replay.
+    @ObservationIgnored private var nextVideoDeliverySequence: UInt64 = 0
     /// Pixel size of the displayed desktop (video or JPEG), for the viewfinder.
     private(set) var frameSize: CGSize = .zero
     /// JPEG composite only; nil while a video codec is streaming.
@@ -340,6 +353,7 @@ final class DesktopSocket {
         // stale video frame could outlive `socket.frame == nil` on the canvas.
         if frame == nil { DesktopFrameSinkRegistry.shared.deliver(.clear) }
         self.frame = frame
+        latestRenderedFrame = frame
         image = frame?.cgImage
         frameSize = frame?.size ?? .zero
         imageUpdatedAt = frame == nil ? nil : Date()
@@ -384,10 +398,12 @@ final class DesktopSocket {
         return true
     }
 
-    /// One-shot bitmap of the current frame (video frames pay one CPU copy)
-    /// for the viewfinder crop and share flows.
+    /// One-shot bitmap of the newest frame (video frames pay one CPU copy)
+    /// for the viewfinder crop and share flows. Reads `latestRenderedFrame`,
+    /// never the frozen observable `frame`, so a capture never shows the
+    /// stream's first picture while live video is on screen.
     func snapshotImage() -> CGImage? {
-        frame?.snapshotCGImage()
+        latestRenderedFrame?.snapshotCGImage()
     }
 
     /// Requests a fresh keyframe, e.g. after the video layer failed or the app
@@ -419,7 +435,7 @@ final class DesktopSocket {
                         }
                         self.enqueue(DesktopSocket.recoveryMessage(recovery))
                     } else if let frame = update.frame {
-                        self.deliver(frame: frame)
+                        self.deliver(frame: frame, sequence: update.sequence)
                         self.state = .streaming
                     }
                 }
@@ -443,10 +459,17 @@ final class DesktopSocket {
     /// canvases (`DesktopFrameSink`), bypassing `@Observable`; JPEG tiles keep
     /// the legacy publish. FPS telemetry fires on both paths so the chrome
     /// counter stays accurate.
-    private func deliver(frame: DesktopRenderedFrame) {
+    /// `sequence` is the host's monotonic frame number for video frames; it
+    /// travels into the sink so no canvas (or late SwiftUI pass) can ever show
+    /// an older frame over a newer one.
+    private func deliver(frame: DesktopRenderedFrame, sequence: UInt64? = nil) {
+        latestRenderedFrame = frame
         switch frame {
         case .sampleBuffer(let sampleBuffer, let size):
-            DesktopFrameSinkRegistry.shared.deliver(.video(sampleBuffer, size: size))
+            nextVideoDeliverySequence &+= 1
+            if nextVideoDeliverySequence == 0 { nextVideoDeliverySequence = 1 }
+            let deliverySequence = nextVideoDeliverySequence
+            DesktopFrameSinkRegistry.shared.deliver(.video(sampleBuffer, size: size, sequence: deliverySequence))
             syncObservableFrame(for: frame, isVideo: true)
         case .image(let image):
             DesktopFrameSinkRegistry.shared.deliver(.image(image))

@@ -97,7 +97,9 @@ struct DesktopCoreTests {
             #expect(!update.needsKeyframe && update.frame != nil)
             if let sequence = update.sequence { sequences.append(sequence) }
             if update.sequence == 1 {
-                #expect(!worker.submit(second, generation: 1))
+                // `submit` returns true when a packet is admitted; the newest
+                // JPEG tile displaces the older one (sequences end up [1, 4]).
+                #expect(worker.submit(second, generation: 1))
                 #expect(worker.submit(third, generation: 1))
                 #expect(worker.submit(fourth, generation: 1))
                 worker.finish()

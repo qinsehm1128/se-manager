@@ -84,7 +84,10 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var cursorSampledAt: TimeInterval?
     private var enqueuedPixelBuffer: CVPixelBuffer?
     private var displayID: String?
-    private var imageSize = CGSize.zero
+    /// Size of what is actually on screen. While video is displayed this is
+    /// owned by the live frame (`enqueueDirectFrame`), not by the socket's
+    /// frozen observable frame; readable by tests asserting no regression.
+    private(set) var imageSize = CGSize.zero
     private var cursorHidden = false
     private var displays: [DesktopDisplay] = []
     private var edgeTracker = DesktopEdgeSwitchTracker()
@@ -92,6 +95,16 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// Identity of the last enqueued sample buffer, so unrelated SwiftUI
     /// updates never enqueue the same frame twice.
     private var enqueuedBufferKey: UnsafeMutableRawPointer?
+    /// Host sequence of the newest video frame this layer has shown. Every
+    /// later direct frame must be strictly greater; nothing (least of all a
+    /// SwiftUI pass) may move it backwards. Reset whenever the layer is flushed.
+    private(set) var lastEnqueuedVideoSequence: UInt64?
+    /// Test telemetry: how many sample buffers actually reached the display
+    /// layer. A stale SwiftUI `configure(frame:)` must never move it.
+    private(set) var videoEnqueueCount = 0
+    /// Pixel buffer currently on the display layer (tests assert a stale
+    /// configure never swapped it for the frozen first frame).
+    var displayedPixelBuffer: CVPixelBuffer? { enqueuedPixelBuffer }
     private var mode: DesktopInteractionMode = .trackpad
     private var acceptsInput = false
     private var allowsNavigation = true
@@ -248,7 +261,12 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// No `@Observable` write, no `updateUIView`, no `setNeedsLayout()`: the
     /// layer keeps its last computed frame and only the pixel buffer changes.
     /// The retained `enqueuedPixelBuffer` keeps the CALayer loupe working.
-    func enqueueDirectFrame(_ sampleBuffer: CMSampleBuffer, size: CGSize) {
+    ///
+    /// `sequence` is the host's monotonic frame number. A frame at or below the
+    /// one already shown is ignored outright, so an old frame can never
+    /// overwrite a newer one or drag the presentation timestamps backwards.
+    func enqueueDirectFrame(_ sampleBuffer: CMSampleBuffer, size: CGSize, sequence: UInt64? = nil) {
+        if let sequence, let last = lastEnqueuedVideoSequence, sequence <= last { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         if displayLayer.status == .failed {
             // Failed layers must be rebuilt before accepting new frames.
@@ -256,7 +274,12 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
             onNeedsKeyframe?()
         }
         let key = UnsafeMutableRawPointer(Unmanaged.passUnretained(pixelBuffer).toOpaque())
-        guard enqueuedBufferKey != key else { return }
+        if enqueuedBufferKey == key {
+            // Same buffer already on screen; still advance the watermark so a
+            // replayed older sequence keeps being rejected.
+            if let sequence { lastEnqueuedVideoSequence = sequence }
+            return
+        }
         enqueuedBufferKey = key
         enqueuedPixelBuffer = pixelBuffer
         CATransaction.begin()
@@ -269,6 +292,8 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         displayLayer.enqueue(sampleBuffer)
         CATransaction.commit()
         videoDisplayed = true
+        videoEnqueueCount += 1
+        if let sequence { lastEnqueuedVideoSequence = sequence }
         // A resolution change re-lays out the surface once (cheap, rare).
         if size != imageSize, size != .zero {
             imageSize = size
@@ -363,7 +388,12 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // The socket retains the last frame on reconnect and supplies only the
         // selected display's preview (or nil) when switching displays.
         render(frame)
-        imageSize = frameSize
+        // While video is on screen the live frame owns the surface size, not
+        // the socket's observable frame: that one is frozen at the first frame
+        // and must never drag the layout back to the old resolution.
+        if !videoDisplayed {
+            imageSize = frameSize
+        }
         // Feed the shared pointer controller so a relative move from the inset
         // trackpad scales exactly like one on the feed.
         if displayID != nil, bounds.width > 0, bounds.height > 0 {
@@ -394,11 +424,25 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Routes a frame to the zero-copy video layer or the JPEG-backed CALayer.
+    ///
+    /// SwiftUI runs this on every pass (cursor at 15–60 Hz, HUD stats,
+    /// interaction) with the socket's *observable* frame, which is frozen at the
+    /// stream's first frame. So while video is on screen this never touches
+    /// `displayLayer`: the shared sink is the single video render source.
     private func render(_ frame: DesktopRenderedFrame?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         switch frame {
-        case .sampleBuffer(let sampleBuffer, _):
+        case .sampleBuffer(let sampleBuffer, let size):
+            guard !videoDisplayed else { break }
+            // Freshly mounted or just cleared: prefer the sink's newest frame
+            // over the observable one, which may be tens of seconds old.
+            if let latest = DesktopFrameSinkRegistry.shared.latestVideo {
+                enqueueDirectFrame(latest.sampleBuffer, size: latest.size, sequence: latest.sequence)
+                break
+            }
+            // No sink frame yet (DEBUG preview, or a canvas re-mounted while the
+            // socket still holds a frame): first paint only, same dedup guard.
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
                 fallthroughToImage(nil)
                 break
@@ -413,10 +457,17 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 enqueuedBufferKey = key
                 enqueuedPixelBuffer = pixelBuffer
                 displayLayer.enqueue(sampleBuffer)
+                videoEnqueueCount += 1
             }
             frameLayer.contents = nil
             displayLayer.isHidden = false
             videoDisplayed = true
+            // This path owns the first paint, so it also owns the layout size
+            // (configure skips its size sync once video is on screen).
+            if size != imageSize, size != .zero {
+                imageSize = size
+                setNeedsLayout()
+            }
         case .image(let image):
             flushVideoLayer()
             frameLayer.contents = image
@@ -445,6 +496,9 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         enqueuedBufferKey = nil
         enqueuedPixelBuffer = nil
         videoDisplayed = false
+        // A flushed surface shows nothing, so the next stream may restart its
+        // sequence from zero; keeping the watermark would reject every frame.
+        lastEnqueuedVideoSequence = nil
     }
 
     @objc private func handleForegroundReturn() {

@@ -78,14 +78,14 @@ impl ClientStats {
 ///
 /// * Frame-rate-first: loss > 2%, RTT > 180 ms, or a host queue drop multiply
 ///   bitrate by 0.75 (floor 500 kbps). FPS is only stepped down when the
-///   bitrate is near the floor (<= 900 kbps) or under sustained congestion /
+///   bitrate is near the floor (<= 550 kbps) or under sustained congestion /
 ///   heavy loss (> 10%) with a starved per-frame bit budget. Weak links keep
 ///   their frame rate and lower the bitrate; the still-screen refine restores
 ///   sharp text once the screen settles.
 /// * clean link (no loss, RTT < 120 ms, jitter < 40 ms): add 10% (minimum
 ///   300 kbps) per interval up to the ceiling and recover FPS one ladder step
 ///   (120 <-> 90 <-> 60 <-> 45 <-> 30 <-> 15 <-> 10 <-> min_fps) once the
-///   bitrate reaches 1000 kbps or the target ceiling.
+///   bitrate reaches 650 kbps or the target ceiling.
 #[derive(Debug, Clone)]
 pub struct AbrController {
     target_bitrate_kbps: u32,
@@ -131,13 +131,20 @@ const FAST_RECOVERY_CEILING_KBPS: u32 = 2_000;
 /// Frame-rate-first weak-network threshold: FPS is only stepped down once the
 /// effective bitrate is near the floor. Weak links keep 60 fps and lower the
 /// bitrate instead (the still-screen refine restores sharp text once idle).
-const FPS_DROP_BITRATE_KBPS: u32 = 900;
+///
+/// 550 kbps: a relay link measured at 554–981 kbps must not be pushed to
+/// 15 fps when HEVC desktop content still fits that budget at 60 fps.
+const FPS_DROP_BITRATE_KBPS: u32 = 550;
 /// Per-frame bit budget (kbps per frame) below which sustained congestion or
 /// heavy loss (> 10%) may lower FPS.
-const FPS_MIN_KBPS_PER_FRAME: u32 = 15;
+/// 10 kbps/frame: 600 kbps at 60 fps still carries a HEVC desktop stream.
+const FPS_MIN_KBPS_PER_FRAME: u32 = 10;
 /// Minimum bitrate required before stepping FPS back up on recovery; also
 /// bypassed automatically once the effective bitrate reaches the target cap.
-const FPS_RECOVERY_MIN_BITRATE_KBPS: u32 = 1_000;
+///
+/// 650 kbps: a clean 700–980 kbps relay link climbs 15 -> 30 -> 45 -> 60 fps
+/// instead of sitting at 15 fps below the former 1000 kbps gate.
+const FPS_RECOVERY_MIN_BITRATE_KBPS: u32 = 650;
 /// Cooldown window for coalescing burst host queue drops into one ABR step-down.
 const QUEUE_DROP_COOLDOWN: Duration = Duration::from_millis(500);
 
@@ -3911,7 +3918,10 @@ mod tests {
             abr.on_stats(loss_report(90, 10));
             guard += 1;
         }
-        assert!(abr.effective_bitrate_kbps() <= codec::MIN_BITRATE_KBPS.saturating_mul(2));
+        assert!(
+            abr.effective_bitrate_kbps() <= FPS_DROP_BITRATE_KBPS,
+            "FPS yields only at the frame-rate-first floor"
+        );
         assert_eq!(abr.effective_fps(), 45);
         abr.on_stats(loss_report(90, 10));
         assert_eq!(abr.effective_fps(), 30);
@@ -3929,17 +3939,12 @@ mod tests {
         }
         assert_eq!(abr.effective_bitrate_kbps(), codec::MIN_BITRATE_KBPS);
         assert_eq!(abr.effective_fps(), 15);
-        // Clean reports ramp bitrate by >=300 kbps; FPS only recovers once the
-        // bitrate is healthy again (>= 1000 kbps), one ladder step at a time.
+        // Clean reports ramp bitrate by >=300 kbps; FPS recovers one ladder
+        // step at a time once the bitrate is healthy again (>= 650 kbps), so
+        // the first clean report (500 -> 800 kbps) already lifts 15 -> 30.
         abr.on_stats(ClientStats::default());
-        assert!(abr.effective_bitrate_kbps() > codec::MIN_BITRATE_KBPS);
-        assert_eq!(
-            abr.effective_fps(),
-            15,
-            "800 kbps is still below the recovery gate"
-        );
-        abr.on_stats(ClientStats::default());
-        assert_eq!(abr.effective_fps(), 30);
+        assert_eq!(abr.effective_bitrate_kbps(), 800);
+        assert_eq!(abr.effective_fps(), 30, "800 kbps clears the 650 kbps gate");
         abr.on_stats(ClientStats::default());
         assert_eq!(abr.effective_fps(), 45);
         abr.on_stats(ClientStats::default());
@@ -4479,7 +4484,7 @@ mod tests {
         assert_eq!(
             abr.effective_fps(),
             30,
-            "frame-rate-first keeps FPS while bitrate is above the 900 kbps floor"
+            "frame-rate-first keeps FPS while bitrate is above the 550 kbps floor"
         );
 
         // Two overuse reports (> 180 ms) with no-op set_targets in between also cut.
@@ -4631,7 +4636,7 @@ mod tests {
         assert_eq!(
             abr.effective_fps(),
             30,
-            "1716 kbps keeps 30 fps; only near the 900 kbps floor does FPS yield"
+            "1716 kbps keeps 30 fps; only near the 550 kbps floor does FPS yield"
         );
 
         // Drive to the 500 kbps / 6 fps floor, then recover under 55 ms relay queue.
@@ -4642,7 +4647,7 @@ mod tests {
         assert_eq!(abr.effective_fps(), 6);
 
         // Recovery climbs back through the ladder once bitrate reaches the
-        // 1000 kbps recovery gate.
+        // 650 kbps recovery gate.
         let mut seen = vec![abr.effective_fps()];
         for _ in 0..40 {
             abr.on_stats(delay_report(55, 0));
@@ -4652,8 +4657,8 @@ mod tests {
         }
         assert_eq!(seen, vec![6, 10, 15, 30]);
 
-        // If the user explicitly configured a low ceiling (< 1000 kbps), FPS still
-        // recovers once bitrate reaches that ceiling.
+        // A user-configured 1200 kbps ceiling still recovers the ladder to
+        // 30 fps (every step clears the 650 kbps gate).
         let mut low_ceiling = AbrController::new(1_200, 30, 6);
         for _ in 0..10 {
             low_ceiling.on_stats(delay_report(550, 20));
@@ -4689,10 +4694,88 @@ mod tests {
             60,
             "mild congestion at 1500 kbps relay start must never drop 60 fps"
         );
-        // One severe spike takes it below 900 kbps; only then does FPS yield.
+        // A severe spike to 844 kbps keeps 60 fps (frame-rate-first: above the
+        // 550 kbps floor HEVC desktop still fits 60 fps), and so does a second
+        // one to 658 kbps; only the third (513 kbps) yields to 45 fps.
+        abr.on_stats(delay_report(550, 0));
+        assert_eq!(abr.effective_bitrate_kbps(), 844);
+        assert_eq!(abr.effective_fps(), 60, "844 kbps keeps 60 fps");
+        abr.on_stats(delay_report(550, 0));
+        assert_eq!(abr.effective_bitrate_kbps(), 658);
+        assert_eq!(abr.effective_fps(), 60, "658 kbps keeps 60 fps");
         abr.on_stats(delay_report(550, 0));
         assert!(abr.effective_bitrate_kbps() <= FPS_DROP_BITRATE_KBPS);
         assert_eq!(abr.effective_fps(), 45);
+    }
+
+    /// Regression (v0.19.22 relay logs): a relay link at 554–981 kbps with
+    /// 7–11% loss sank to `fps=15` and then sat there at `bitrate=981 fps=15
+    /// queue_ms=23 loss=0` because FPS could only recover above 1000 kbps.
+    /// With the 650 kbps recovery gate and the 10 kbps/frame budget, clean
+    /// relay windows (0 loss, 20 ms queue) climb 15 -> 30 -> 45 -> 60 fps
+    /// while the bitrate is still in the 750–1400 kbps band.
+    #[test]
+    fn abr_relay_clean_windows_lift_fps_from_15_to_60_below_1000_kbps() {
+        // Delay-driven (delayAbr) relay reports, relay start capped at 1500.
+        let mut abr = AbrController::new_with_initial_bitrate(4_000, 1_500, 60, 15);
+        // A loss storm like the field log (> 10% windows): every report cuts
+        // the bitrate (the loss backstop) and FPS steps down the ladder only
+        // once the bitrate is at or under the 550 kbps floor.
+        for _ in 0..10 {
+            abr.on_stats(ClientStats {
+                lost_frames: 12,
+                received_frames: 88,
+                queue_ms: Some(60),
+                trend_ms: Some(4),
+                ..ClientStats::default()
+            });
+        }
+        assert_eq!(abr.effective_bitrate_kbps(), codec::MIN_BITRATE_KBPS);
+        assert_eq!(abr.effective_fps(), 15);
+        // Clean relay windows (20 ms queue, 0 loss): the +300 kbps ramp from
+        // the floor crosses the 650 kbps gate on the first step, so FPS climbs
+        // one ladder step per report after the post-backoff hold.
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            abr.on_stats(delay_report(20, 0));
+            let step = (abr.effective_bitrate_kbps(), abr.effective_fps());
+            if seen.last() != Some(&step) {
+                seen.push(step);
+            }
+        }
+        assert_eq!(
+            &seen[..4],
+            &[(500, 15), (800, 30), (1_100, 45), (1_400, 60)],
+            "FPS leaves 15 at 800 kbps and reaches 60 at 1400 kbps"
+        );
+        assert_eq!(abr.effective_fps(), 60, "never stuck at 15 fps, saw {seen:?}");
+        assert!(
+            seen.iter().any(|&(bitrate, fps)| bitrate < 1_000 && fps == 30),
+            "30 fps must be reached below the old 1000 kbps gate"
+        );
+
+        // Legacy (no delay fields) reports behave the same way.
+        let mut legacy = AbrController::new(4_000, 60, 15);
+        for _ in 0..10 {
+            legacy.on_stats(loss_report(12, 88));
+        }
+        assert_eq!(legacy.effective_fps(), 15);
+        assert_eq!(legacy.effective_bitrate_kbps(), codec::MIN_BITRATE_KBPS);
+        let mut legacy_seen = Vec::new();
+        for _ in 0..8 {
+            legacy.on_stats(ClientStats {
+                rtt_ms: 50,
+                jitter_ms: 5,
+                ..ClientStats::default()
+            });
+            legacy_seen.push((legacy.effective_bitrate_kbps(), legacy.effective_fps()));
+        }
+        assert_eq!(
+            &legacy_seen[..3],
+            &[(800, 30), (1_100, 45), (1_400, 60)],
+            "legacy path climbs the ladder below 1000 kbps too"
+        );
+        assert_eq!(legacy.effective_fps(), 60);
     }
 
     #[test]

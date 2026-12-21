@@ -17,12 +17,21 @@ import Foundation
 final class DesktopFrameSink {
     /// What a registered canvas wants to receive.
     enum Delivery: Equatable {
-        /// A decoded video sample buffer (zero-copy, NV12 IOSurface-backed).
-        case video(CMSampleBuffer, size: CGSize)
+        /// A decoded video sample buffer (zero-copy, NV12 IOSurface-backed)
+        /// with its monotonic host sequence. The sequence is what every
+        /// consumer keys its "never go backwards" guard on.
+        case video(CMSampleBuffer, size: CGSize, sequence: UInt64)
         /// A JPEG composite, still low-frequency (3–5 fps tile stream).
         case image(CGImage)
         /// Clear the surface (display switch, disconnect, revoke).
         case clear
+    }
+
+    /// The newest video frame this sink has handed out.
+    struct VideoFrame {
+        let sampleBuffer: CMSampleBuffer
+        let size: CGSize
+        let sequence: UInt64
     }
 
     /// Weak registry entry; `id` keeps duplicate registrations distinct.
@@ -32,6 +41,12 @@ final class DesktopFrameSink {
     }
 
     private var entries: [Entry] = []
+    /// Newest video frame delivered so far. Kept so a canvas that mounts
+    /// mid-stream (fullscreen overlay, re-created SwiftUI view) is seeded with
+    /// the live picture instead of the socket's frozen observable frame, and
+    /// so a stale sequence can never be re-delivered. Reset by `.image` and
+    /// `.clear` so a new stream may restart its sequence from zero.
+    private(set) var latestVideo: VideoFrame?
     /// Number of frames delivered since the last `resetCounters()`; tests use
     /// this to prove the direct path is the one carrying video frames.
     private(set) var deliveredVideoFrames = 0
@@ -51,6 +66,13 @@ final class DesktopFrameSink {
         let id = UUID()
         target.preferredDisplayRate = preferredDisplayRate
         entries.append(Entry(id: id, target: target))
+        // A canvas mounting mid-stream starts from the live picture, never
+        // from the socket's observable first frame (which is deliberately
+        // frozen and may be tens of seconds old).
+        if let latestVideo {
+            target.enqueueDirectFrame(latestVideo.sampleBuffer, size: latestVideo.size,
+                                      sequence: latestVideo.sequence)
+        }
         return id
     }
 
@@ -72,12 +94,18 @@ final class DesktopFrameSink {
     /// that actually received it.
     @discardableResult
     func deliver(_ delivery: Delivery) -> Int {
+        // The sink owns "what is on screen": a sequence at or below the one
+        // already handed out is stale by definition and must not travel.
+        if case .video(_, _, let sequence) = delivery,
+           let latestVideo, sequence <= latestVideo.sequence {
+            return 0
+        }
         var delivered = 0
         for entry in entries {
             guard let target = entry.target else { continue }
             switch delivery {
-            case .video(let sampleBuffer, let size):
-                target.enqueueDirectFrame(sampleBuffer, size: size)
+            case .video(let sampleBuffer, let size, let sequence):
+                target.enqueueDirectFrame(sampleBuffer, size: size, sequence: sequence)
                 deliveredVideoFrames += 1
             case .image(let image):
                 target.enqueueDirectImage(image)
@@ -87,6 +115,14 @@ final class DesktopFrameSink {
             delivered += 1
         }
         entries.removeAll { $0.target == nil }
+        // Tracked even with zero live canvases, so the next mount is seeded
+        // with the newest frame rather than nothing.
+        switch delivery {
+        case .video(let sampleBuffer, let size, let sequence):
+            latestVideo = VideoFrame(sampleBuffer: sampleBuffer, size: size, sequence: sequence)
+        case .image, .clear:
+            latestVideo = nil
+        }
         return delivered
     }
 

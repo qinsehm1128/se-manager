@@ -410,8 +410,8 @@ struct DesktopFrameSinkTests {
         sink.register(b)
         #expect(sink.liveTargetCount == 2)
         let sb = try sampleBuffer(width: 32, height: 24)
-        #expect(sink.deliver(.video(sb, size: CGSize(width: 32, height: 24))) == 2)
-        #expect(sink.deliver(.video(sb, size: CGSize(width: 32, height: 24))) == 2)
+        #expect(sink.deliver(.video(sb, size: CGSize(width: 32, height: 24), sequence: 1)) == 2)
+        #expect(sink.deliver(.video(sb, size: CGSize(width: 32, height: 24), sequence: 2)) == 2)
         #expect(sink.deliveredVideoFrames == 4)
         // A dead weak reference is pruned on the next delivery.
         weak var weakB = b
@@ -429,6 +429,102 @@ struct DesktopFrameSinkTests {
         #expect(sink.deliver(.clear) == 1)
         #expect(sink.deliveredVideoFrames == 0)
         #expect(canvas.directFrameIsEmpty)
+    }
+
+    /// The flicker root cause: SwiftUI re-runs `configure(frame:)` on every pass
+    /// (cursor ticks, HUD stats, interaction) with the socket's observable
+    /// frame, which is frozen at the stream's first frame. Once the sink has
+    /// painted a newer frame, those passes must never hand the old buffer back
+    /// to the display layer, nor drag the layout back to the old size.
+    @Test func staleSwiftUIConfigureNeverReplaysAnOlderVideoFrame() throws {
+        // Every canvas also registers on the shared sink; keep it out of this pass.
+        DesktopFrameSinkRegistry.shared.deliver(.clear)
+        let sink = DesktopFrameSink()
+        let canvas = DesktopCanvasUIView()
+        sink.register(canvas)
+        let stale = try sampleBuffer(width: 32, height: 24)
+        let staleFrame = DesktopRenderedFrame.sampleBuffer(stale, size: CGSize(width: 32, height: 24))
+        canvas.configure(frame: staleFrame, displayID: "display-1", mode: .trackpad, acceptsInput: false)
+        #expect(canvas.videoEnqueueCount == 1)
+        #expect(canvas.imageSize == CGSize(width: 32, height: 24))
+        let live = try sampleBuffer(width: 64, height: 48)
+        #expect(sink.deliver(.video(live, size: CGSize(width: 64, height: 48), sequence: 100)) == 1)
+        for _ in 0..<5 {
+            canvas.configure(frame: staleFrame, displayID: "display-1", mode: .trackpad, acceptsInput: false)
+        }
+        #expect(canvas.videoEnqueueCount == 2)
+        #expect(canvas.lastEnqueuedVideoSequence == 100)
+        #expect(canvas.displayedPixelBuffer === CMSampleBufferGetImageBuffer(live))
+        // The live frame owns the layout size; the stale one must not regress it.
+        #expect(canvas.imageSize == CGSize(width: 64, height: 48))
+    }
+
+    @Test func enqueueDirectFrameRejectsNonIncreasingSequences() throws {
+        let canvas = DesktopCanvasUIView()
+        let fifth = try sampleBuffer(width: 32, height: 24)
+        let sixth = try sampleBuffer(width: 32, height: 24)
+        let size = CGSize(width: 32, height: 24)
+        canvas.enqueueDirectFrame(fifth, size: size, sequence: 5)
+        #expect(canvas.videoEnqueueCount == 1)
+        #expect(canvas.lastEnqueuedVideoSequence == 5)
+        canvas.enqueueDirectFrame(sixth, size: size, sequence: 5)
+        canvas.enqueueDirectFrame(sixth, size: size, sequence: 4)
+        #expect(canvas.videoEnqueueCount == 1)
+        #expect(canvas.displayedPixelBuffer === CMSampleBufferGetImageBuffer(fifth))
+        canvas.enqueueDirectFrame(sixth, size: size, sequence: 6)
+        #expect(canvas.videoEnqueueCount == 2)
+        #expect(canvas.lastEnqueuedVideoSequence == 6)
+        #expect(canvas.displayedPixelBuffer === CMSampleBufferGetImageBuffer(sixth))
+    }
+
+    /// Fullscreen overlay mounting mid-stream starts from the live frame, not
+    /// from the socket's frozen first one.
+    @Test func lateRegisteredCanvasIsSeededWithTheNewestFrameNotTheFirst() throws {
+        DesktopFrameSinkRegistry.shared.deliver(.clear)
+        let sink = DesktopFrameSink()
+        let first = try sampleBuffer(width: 32, height: 24)
+        let live = try sampleBuffer(width: 32, height: 24)
+        let size = CGSize(width: 32, height: 24)
+        // No canvas mounted yet: the sink still tracks the newest frame.
+        #expect(sink.deliver(.video(first, size: size, sequence: 1)) == 0)
+        #expect(sink.deliver(.video(live, size: size, sequence: 2)) == 0)
+        #expect(sink.latestVideo?.sequence == 2)
+        let overlay = DesktopCanvasUIView()
+        sink.register(overlay)
+        #expect(overlay.videoEnqueueCount == 1)
+        #expect(overlay.lastEnqueuedVideoSequence == 2)
+        #expect(overlay.displayedPixelBuffer === CMSampleBufferGetImageBuffer(live))
+    }
+
+    @Test func sinkRejectsStaleSequenceDelivery() throws {
+        let sink = DesktopFrameSink()
+        let canvas = DesktopCanvasUIView()
+        sink.register(canvas)
+        let sb = try sampleBuffer(width: 32, height: 24)
+        let size = CGSize(width: 32, height: 24)
+        #expect(sink.deliver(.video(sb, size: size, sequence: 10)) == 1)
+        #expect(sink.deliver(.video(sb, size: size, sequence: 10)) == 0)
+        #expect(sink.deliver(.video(sb, size: size, sequence: 9)) == 0)
+        #expect(sink.deliveredVideoFrames == 1)
+        #expect(canvas.lastEnqueuedVideoSequence == 10)
+        #expect(sink.deliver(.video(sb, size: size, sequence: 11)) == 1)
+        #expect(canvas.lastEnqueuedVideoSequence == 11)
+    }
+
+    /// A cleared surface shows nothing, so the next stream may restart its
+    /// sequence from zero: the watermark must not survive the flush.
+    @Test func clearResetsTheSequenceWatermarkForTheNextStream() throws {
+        let sink = DesktopFrameSink()
+        let canvas = DesktopCanvasUIView()
+        sink.register(canvas)
+        let sb = try sampleBuffer(width: 32, height: 24)
+        let size = CGSize(width: 32, height: 24)
+        #expect(sink.deliver(.video(sb, size: size, sequence: 9)) == 1)
+        #expect(sink.deliver(.clear) == 1)
+        #expect(sink.latestVideo == nil)
+        #expect(canvas.lastEnqueuedVideoSequence == nil)
+        #expect(sink.deliver(.video(sb, size: size, sequence: 1)) == 1)
+        #expect(canvas.lastEnqueuedVideoSequence == 1)
     }
 
     @Test func weakRegistrationDoesNotRetainTheCanvas() {

@@ -382,10 +382,13 @@ struct DesktopFrameWorkerVisibilityTests {
         await worker.acknowledge("display-1", generation: 1)
         #expect(worker.submit(try keyframe(), generation: 1))
         worker.setVisible(false)
+        // End the stream up front: nothing is published while hidden, so a
+        // finish() from inside the callback would never run and run() would
+        // wait for a wake-up that never comes.
+        worker.finish()
         var published = 0
         await worker.run { _ in
             published += 1
-            worker.finish()
         }
         #expect(published == 0)
     }

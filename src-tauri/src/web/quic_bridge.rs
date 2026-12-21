@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -254,8 +254,8 @@ impl DatagramSink {
     }
 }
 
-/// Datagrams sent without pacing: small frames go out in one synchronous
-/// burst so the common (and test) path is unchanged.
+/// Datagrams sent without pacing while the pacer is idle: small frames go out
+/// in one synchronous burst so the common (and test) path stays unchanged.
 const PACER_INLINE_CHUNKS: usize = 4;
 /// Datagrams per paced batch.
 const PACER_BATCH: usize = 3;
@@ -264,67 +264,189 @@ const PACER_BATCH: usize = 3;
 /// (total span <= 4 ms) yet smooths the burst enough that quinn's send buffer
 /// and the relay's forward queue never see a whole frame at once.
 const PACER_BATCH_INTERVAL: Duration = Duration::from_micros(600);
+/// Whole frames the serial pacer may hold *behind* the one it is sending.
+/// Two frames of slack (~16–33 ms) absorb an encoder burst in order; beyond
+/// that a new frame is shed whole, before its first chunk leaves.
+const PACER_QUEUE_FRAMES: usize = 2;
 
 /// Result of sending one desktop delta frame through the datagram micro-pacer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PacedSend {
-    /// Skipped whole because the send buffer could not accommodate the frame.
+    /// Skipped whole because neither the send buffer nor the pacer queue could
+    /// take the complete frame. Nothing of it left the host.
     Dropped,
-    /// Small frame sent inline synchronously with zero background task.
+    /// Small frame sent inline while the pacer was idle: zero queueing, and
+    /// still strictly behind everything already handed to the transport.
     Inline,
-    /// Large frame: first batch sent immediately, remainder paced by this task.
-    Paced(tokio::task::JoinHandle<()>),
+    /// Queued behind the frames before it; the pacer sends it completely.
+    Queued,
 }
 
-impl DatagramSink {
-    /// Send one desktop delta frame as datagrams, all-or-nothing, pacing the
-    /// remainder in the background when the frame spans more than
-    /// [`PACER_INLINE_CHUNKS`] datagrams.
-    ///
-    /// quinn evicts the *oldest* queued datagram when its send buffer is full,
-    /// which used to shred the frame in flight and kept the queue (and every
-    /// ping behind it) permanently saturated. If the whole frame does not fit
-    /// in the remaining buffer it is skipped instead: the phone sees the
-    /// sequence gap, requests a keyframe, and its loss report steps ABR down.
-    fn send_desktop_frame_paced(
-        &self,
+/// Where the Micro-Pacer hands built datagrams: the QUIC [`DatagramSink`] in
+/// production, a recorder in unit tests.
+trait PacerSink: Send + Sync + 'static {
+    /// Hand already-built datagrams to the transport, in order.
+    fn send_datagrams(&self, datagrams: &[Bytes]);
+    /// Remaining datagram send-buffer space in bytes.
+    fn buffer_space(&self) -> usize;
+    /// Envelope bytes every datagram additionally occupies on the wire (the
+    /// `se-relay/1` header; 0 on a direct connection).
+    fn envelope_len(&self) -> usize;
+}
+
+impl PacerSink for DatagramSink {
+    fn send_datagrams(&self, datagrams: &[Bytes]) {
+        self.send_datagrams_now(datagrams);
+    }
+
+    fn buffer_space(&self) -> usize {
+        self.connection().datagram_send_buffer_space()
+    }
+
+    fn envelope_len(&self) -> usize {
+        match self {
+            Self::Direct(_) => 0,
+            Self::Relay { .. } => se_transport::RELAY_ENVELOPE_HEADER_LEN,
+        }
+    }
+}
+
+/// One desktop delta frame's complete datagram set (chunks + FEC parity).
+struct PacerFrame {
+    datagrams: Vec<Bytes>,
+    /// Send-buffer bytes the whole frame occupies, envelopes included.
+    needed_bytes: usize,
+}
+
+/// Send one whole frame: the first batch leaves immediately, the rest is
+/// spaced out so the burst does not saturate quinn's send buffer or the relay
+/// forward queue.
+async fn pace_frame<S: PacerSink>(sink: &S, frame: &PacerFrame) {
+    let (head, tail) = frame
+        .datagrams
+        .split_at(PACER_BATCH.min(frame.datagrams.len()));
+    sink.send_datagrams(head);
+    for batch in tail.chunks(PACER_BATCH) {
+        tokio::time::sleep(PACER_BATCH_INTERVAL).await;
+        sink.send_datagrams(batch);
+    }
+}
+
+/// Bounded *serial* Micro-Pacer for desktop delta datagrams.
+///
+/// One background task drains a FIFO of whole frames and paces each one's
+/// chunks in order. The previous design spawned a task per frame and aborted
+/// it when the next frame arrived, which cut the frame in flight after its
+/// first batches: the half that had already left could never be FEC-repaired
+/// (its missing half was never sent), the decoder lost its reference chain
+/// and asked for a keyframe — the `desktop_recover` storm. Here a frame once
+/// admitted is always sent completely; backpressure sheds a *new* frame whole
+/// before its first chunk leaves and the pump counts it in
+/// `backpressure_drops`.
+///
+/// Ordering: a small (<= [`PACER_INLINE_CHUNKS`]) frame may go inline only
+/// while the pacer is idle, so it can never overtake the paced tail of a
+/// large frame and reach the phone with a later `seq` first.
+struct DatagramPacer<S: PacerSink> {
+    tx: mpsc::Sender<Arc<PacerFrame>>,
+    /// Frames accepted but not yet fully handed to the transport (queued plus
+    /// the one being paced). Zero means the pacer is idle.
+    pending: Arc<AtomicUsize>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    /// Set by [`shutdown`](Self::shutdown): nothing more is admitted.
+    closed: bool,
+    sink: Arc<S>,
+}
+
+impl<S: PacerSink> DatagramPacer<S> {
+    fn new(sink: Arc<S>) -> Self {
+        // +1 slot for the frame the task is currently pacing.
+        let (tx, mut rx) = mpsc::channel::<Arc<PacerFrame>>(PACER_QUEUE_FRAMES + 1);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let task_sink = Arc::clone(&sink);
+        let task_pending = Arc::clone(&pending);
+        let task = tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                pace_frame(task_sink.as_ref(), &frame).await;
+                task_pending.fetch_sub(1, Ordering::AcqRel);
+            }
+        });
+        Self {
+            tx,
+            pending,
+            task: Some(task),
+            closed: false,
+            sink,
+        }
+    }
+
+    /// Chunk one delta frame and admit it whole (`max_datagram` already capped
+    /// by the path MTU budget). Without a datagram MTU nothing is sent, as
+    /// before.
+    fn send_desktop_frame(
+        &mut self,
+        max_datagram: Option<usize>,
         seq: u32,
         payload: &[u8],
         fec: FecMode,
         budget_cap: usize,
     ) -> PacedSend {
-        let Some(max) = self.max_size().map(|max| max.min(budget_cap)) else {
+        let Some(max) = max_datagram.map(|max| max.min(budget_cap)) else {
             return PacedSend::Inline;
         };
         let datagrams = desktop_frame_datagrams(seq, payload, max, fec);
-        let envelope = match self {
-            Self::Direct(_) => 0,
-            Self::Relay { .. } => se_transport::RELAY_ENVELOPE_HEADER_LEN,
-        };
-        let needed: usize = datagrams
+        let envelope = self.sink.envelope_len();
+        let needed_bytes = datagrams
             .iter()
             .map(|datagram| datagram.len() + envelope)
             .sum();
-        if !frame_fits_send_buffer(needed, self.connection().datagram_send_buffer_space()) {
-            return PacedSend::Dropped;
-        }
-        if datagrams.len() <= PACER_INLINE_CHUNKS {
-            self.send_datagrams_now(&datagrams);
-            return PacedSend::Inline;
-        }
-        // First batch leaves immediately; the rest is spaced out so the burst
-        // does not saturate quinn's send buffer or the relay forward queue.
-        let (head, tail) = datagrams.split_at(PACER_BATCH.min(datagrams.len()));
-        self.send_datagrams_now(head);
-        let tail: Vec<Bytes> = tail.to_vec();
-        let sink = self.clone();
-        PacedSend::Paced(tokio::spawn(async move {
-            for batch in tail.chunks(PACER_BATCH) {
-                tokio::time::sleep(PACER_BATCH_INTERVAL).await;
-                sink.send_datagrams_now(batch);
-            }
-        }))
+        self.admit(PacerFrame {
+            datagrams,
+            needed_bytes,
+        })
     }
 
+    /// Admit one whole frame or none of it.
+    ///
+    /// quinn evicts the *oldest* queued datagram when its send buffer is
+    /// full, which would shred a frame already in flight; a frame that does
+    /// not fit the remaining buffer is therefore skipped whole (the phone sees
+    /// the sequence gap and its loss report steps ABR down), and so is a frame
+    /// that finds the pacer queue full.
+    fn admit(&mut self, frame: PacerFrame) -> PacedSend {
+        if self.closed || !frame_fits_send_buffer(frame.needed_bytes, self.sink.buffer_space()) {
+            return PacedSend::Dropped;
+        }
+        if self.pending.load(Ordering::Acquire) == 0
+            && frame.datagrams.len() <= PACER_INLINE_CHUNKS
+        {
+            self.sink.send_datagrams(&frame.datagrams);
+            return PacedSend::Inline;
+        }
+        // Count the frame before `try_send` so the idle check above can never
+        // race a frame the task has taken but not yet finished pacing.
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        match self.tx.try_send(Arc::new(frame)) {
+            Ok(()) => PacedSend::Queued,
+            Err(_) => {
+                self.pending.fetch_sub(1, Ordering::AcqRel);
+                PacedSend::Dropped
+            }
+        }
+    }
+
+    /// Stop the pacer when its channel ends. Datagrams already handed to the
+    /// transport are unaffected; a frame still in the queue dies with the
+    /// stream instead of being sent half-way into a torn-down connection.
+    fn shutdown(&mut self) {
+        self.closed = true;
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl DatagramSink {
     /// Send one desktop delta frame as datagrams, all-or-nothing.
     ///
     /// quinn evicts the *oldest* queued datagram when its send buffer is full,
@@ -395,6 +517,11 @@ impl DatagramSink {
             self.max_size(),
             relay_video_datagram,
         )
+    }
+
+    /// Whether this sink is the reverse `se-relay` tunnel.
+    fn is_relayed(&self) -> bool {
+        matches!(self, Self::Relay { .. })
     }
 
     /// The QUIC connection this sink writes to (direct client or relay tunnel).
@@ -477,8 +604,11 @@ fn video_datagrams_preferred(
 
 /// Route for one desktop frame: datagram paths split keyframes onto a uni-stream
 /// and deltas onto datagrams; every other path keeps all frames in order on
-/// the reliable Desktop stream.
-#[cfg_attr(not(test), allow(dead_code, reason = "pure routing rule kept unit-testable; the pump applies the same prefers_video_datagrams check inline"))]
+/// the reliable Desktop stream. The pump decides the datagram leg with
+/// [`StreamCtx::delta_datagrams_enabled`], so a relayed session held on the
+/// reliable stream by [`RelayDatagramGate`] keeps its keyframes in order with
+/// the deltas on that stream too.
+#[cfg_attr(not(test), allow(dead_code, reason = "pure routing rule kept unit-testable; the pump applies the same delta_datagrams_enabled check inline"))]
 fn desktop_video_route(
     relayed: bool,
     datagram_max: Option<usize>,
@@ -489,6 +619,133 @@ fn desktop_video_route(
         desktop_frame_route(payload, true)
     } else {
         DesktopFrameRoute::Reliable
+    }
+}
+
+/// Clean `stats` windows (~500 ms each) a relayed link must show before it is
+/// promoted from the reliable stream to datagrams: ~3 s of proof.
+const RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS: u32 = 6;
+/// A clean window: loss at or below 0.5%, queue under 80 ms and no reliable
+/// stream backlog congestion.
+const RELAY_DATAGRAM_CLEAN_LOSS_PERMILLE: u32 = 5;
+const RELAY_DATAGRAM_CLEAN_QUEUE_MS: u32 = 80;
+/// Loss above 2% in any datagram-mode window falls back to the reliable
+/// stream at once: RsV2 parity only covers bursts well under that.
+const RELAY_DATAGRAM_DOWNGRADE_LOSS_PERMILLE: u32 = 20;
+/// Consecutive windows with any loss that also fall back: sustained mild
+/// loss erodes the reference chain one chunk at a time.
+const RELAY_DATAGRAM_DOWNGRADE_LOSS_WINDOWS: u32 = 3;
+/// Windows to wait after a fallback before datagrams may be promoted again
+/// (~10 s), so a flapping link cannot ping-pong the route.
+const RELAY_DATAGRAM_COOLDOWN_WINDOWS: u32 = 20;
+
+/// Transport relayed delta frames currently take.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum RelayDeltaRoute {
+    #[default]
+    Reliable,
+    Datagram,
+}
+
+impl RelayDeltaRoute {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Reliable => "reliable",
+            Self::Datagram => "datagram",
+        }
+    }
+}
+
+/// A route change reported by [`RelayDatagramGate::observe`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RelayRouteSwitch {
+    route: RelayDeltaRoute,
+    reason: &'static str,
+}
+
+/// Adaptive route for desktop delta frames on the relay path.
+///
+/// Relayed links cross the public internet to a phone network; a measured
+/// 7–11% loss with 44–65 ms RTT cost most datagram frames and 19 `recover`
+/// storms in 30 s. So a relayed session starts on the QUIC reliable stream
+/// (one-RTT retransmit, zero reference-chain breaks, zero FEC tax) and is
+/// promoted to datagrams only after a run of super-clean windows; loss above
+/// 2% (or sustained mild loss) drops it back at once, with a cooldown before
+/// the next promotion. Direct connections are not gated.
+#[derive(Debug, Default)]
+struct RelayDatagramGate {
+    route: RelayDeltaRoute,
+    clean_windows: u32,
+    loss_windows: u32,
+    cooldown_windows: u32,
+}
+
+impl RelayDatagramGate {
+    fn use_datagrams(&self) -> bool {
+        self.route == RelayDeltaRoute::Datagram
+    }
+
+    /// Apply one client `stats` window. `queue_ms` is the client's (or the
+    /// host-measured reliable) queuing estimate and `congested` the reliable
+    /// stream's `VideoBacklog` state. Returns the new route when it changed.
+    fn observe(
+        &mut self,
+        loss_permille: u32,
+        queue_ms: Option<u32>,
+        congested: bool,
+    ) -> Option<RelayRouteSwitch> {
+        match self.route {
+            RelayDeltaRoute::Reliable => {
+                if self.cooldown_windows > 0 {
+                    self.cooldown_windows -= 1;
+                    self.clean_windows = 0;
+                    return None;
+                }
+                let clean = loss_permille <= RELAY_DATAGRAM_CLEAN_LOSS_PERMILLE
+                    && queue_ms.is_none_or(|queue| queue < RELAY_DATAGRAM_CLEAN_QUEUE_MS)
+                    && !congested;
+                self.clean_windows = if clean {
+                    self.clean_windows.saturating_add(1)
+                } else {
+                    0
+                };
+                if self.clean_windows < RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS {
+                    return None;
+                }
+                self.route = RelayDeltaRoute::Datagram;
+                self.clean_windows = 0;
+                self.loss_windows = 0;
+                Some(RelayRouteSwitch {
+                    route: self.route,
+                    reason: "clean_windows",
+                })
+            }
+            RelayDeltaRoute::Datagram => {
+                if loss_permille > RELAY_DATAGRAM_DOWNGRADE_LOSS_PERMILLE {
+                    return Some(self.fallback("loss_spike"));
+                }
+                if loss_permille > 0 {
+                    self.loss_windows = self.loss_windows.saturating_add(1);
+                    if self.loss_windows >= RELAY_DATAGRAM_DOWNGRADE_LOSS_WINDOWS {
+                        return Some(self.fallback("sustained_loss"));
+                    }
+                } else {
+                    self.loss_windows = 0;
+                }
+                None
+            }
+        }
+    }
+
+    fn fallback(&mut self, reason: &'static str) -> RelayRouteSwitch {
+        self.route = RelayDeltaRoute::Reliable;
+        self.clean_windows = 0;
+        self.loss_windows = 0;
+        self.cooldown_windows = RELAY_DATAGRAM_COOLDOWN_WINDOWS;
+        RelayRouteSwitch {
+            route: self.route,
+            reason,
+        }
     }
 }
 
@@ -686,8 +943,29 @@ fn desktop_frame_header(bytes: &[u8]) -> Option<(u64, bool)> {
     Some((probe.seq, is_desktop_keyframe_packet(bytes).is_some()))
 }
 
-/// `(ackedSeq, rttMs)` of a phone `{"type":"stats",...}` report.
-fn desktop_stats_fields(text: &str) -> Option<(u64, Option<u64>)> {
+/// Per-window figures of a phone `{"type":"stats",...}` report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DesktopStatsReport {
+    acked_seq: u64,
+    rtt_ms: Option<u64>,
+    /// Loss over this reporting window in permille, from the client's own
+    /// `lostFrames`/`receivedFrames` counters (per session, unlike the
+    /// host-wide `current_loss_permille`).
+    loss_permille: u32,
+    /// Client queuing-delay estimate (`delayAbr` only).
+    queue_ms: Option<u32>,
+}
+
+/// Loss in permille of one window's lost/received frame counts.
+fn stats_loss_permille(lost: u64, received: u64) -> u32 {
+    let total = lost.saturating_add(received);
+    lost.saturating_mul(1000)
+        .checked_div(total)
+        .map_or(0, |permille| permille.min(1000) as u32)
+}
+
+/// Parse a phone `{"type":"stats",...}` report; `None` for anything else.
+fn desktop_stats_report(text: &str) -> Option<DesktopStatsReport> {
     if !text.contains("\"stats\"") {
         return None;
     }
@@ -695,15 +973,84 @@ fn desktop_stats_fields(text: &str) -> Option<(u64, Option<u64>)> {
     if value.get("type")?.as_str()? != "stats" {
         return None;
     }
-    let acked_seq = value.get("ackedSeq")?.as_u64()?;
-    let rtt_ms = value.get("rttMs").and_then(serde_json::Value::as_u64);
-    Some((acked_seq, rtt_ms))
+    let counter = |key: &str| value.get(key).and_then(serde_json::Value::as_u64);
+    let acked_seq = counter("ackedSeq")?;
+    let lost = counter("lostFrames").unwrap_or(0);
+    let received = counter("receivedFrames").unwrap_or(0);
+    Some(DesktopStatsReport {
+        acked_seq,
+        rtt_ms: counter("rttMs"),
+        loss_permille: stats_loss_permille(lost, received),
+        queue_ms: counter("queueMs").map(|queue| queue.min(u64::from(u32::MAX)) as u32),
+    })
 }
 
 /// `ackedSeq` of a phone `{"type":"stats",...}` report.
 #[cfg(test)]
 fn desktop_stats_acked_seq(text: &str) -> Option<u64> {
-    desktop_stats_fields(text).map(|(acked, _)| acked)
+    desktop_stats_report(text).map(|report| report.acked_seq)
+}
+
+/// Apply one client `stats` report to the reliable-stream backlog and the
+/// relay route gate, returning the text with the host-measured reliable
+/// queuing delay injected while deltas ride the reliable stream.
+///
+/// Datagram mode has no reliable queue to measure, so the backlog is only
+/// updated (and the client ABR's queue fed) on the reliable route; the gate
+/// observes every report either way, judging the larger of the client's
+/// queue estimate and the host-measured reliable queue.
+fn apply_desktop_stats(
+    mut text: String,
+    ctx: &StreamCtx,
+    relay_gate: &mut RelayDatagramGate,
+    backlog: &mut VideoBacklog,
+) -> String {
+    let Some(report) = desktop_stats_report(&text) else {
+        return text;
+    };
+    let mut queue_ms = report.queue_ms;
+    if !ctx.delta_datagrams_enabled(relay_gate) {
+        let was = backlog.is_congested();
+        let delay = backlog.note_acked(report.acked_seq, std::time::Instant::now());
+        if let Some(delay) = delay {
+            let measured_queue_ms = if report.acked_seq > 0 {
+                let q = backlog.estimate_queue_delay_ms(report.acked_seq, delay, report.rtt_ms);
+                text = inject_reliable_queue_ms(&text, q);
+                queue_ms = Some(queue_ms.map_or(q, |client| client.max(q)));
+                Some(q)
+            } else {
+                None
+            };
+            if was != backlog.is_congested() {
+                info!(
+                    target: "se_manager::web::quic_bridge",
+                    congested = backlog.is_congested(),
+                    delay_ms = delay.as_millis() as u64,
+                    measured_queue_ms = measured_queue_ms.unwrap_or(0),
+                    skipped = backlog.skipped,
+                    "desktop video backlog state changed"
+                );
+            }
+        }
+    }
+    // The gate only matters once the client negotiated relay datagrams.
+    if ctx.datagram_sink.is_relayed()
+        && ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram())
+    {
+        if let Some(switch) =
+            relay_gate.observe(report.loss_permille, queue_ms, backlog.is_congested())
+        {
+            info!(
+                target: "se_manager::web::quic_bridge",
+                delta_route = switch.route.as_str(),
+                reason = switch.reason,
+                loss_permille = report.loss_permille,
+                queue_ms = ?queue_ms,
+                "desktop video route switched"
+            );
+        }
+    }
+    text
 }
 
 /// Injects reliable-stream measured queuing delay into a client `stats` JSON
@@ -849,6 +1196,16 @@ impl StreamCtx {
         self.desktop_video
             .relay_video_datagram
             .load(Ordering::Relaxed)
+    }
+
+    /// Whether delta frames currently ride datagrams: the negotiated
+    /// capability on direct paths, and on the relay path additionally the
+    /// adaptive [`RelayDatagramGate`] (reliable stream by default).
+    fn delta_datagrams_enabled(&self, relay_gate: &RelayDatagramGate) -> bool {
+        let negotiated = self
+            .datagram_sink
+            .prefers_video_datagrams(self.relay_video_datagram());
+        negotiated && (!self.datagram_sink.is_relayed() || relay_gate.use_datagrams())
     }
 
     /// Snapshot of the active path metrics.
@@ -2144,12 +2501,17 @@ async fn pump_desktop_direct_quic(
     let mut backpressure_drops: u64 = 0;
     let (fallback_tx, mut fallback_rx) = mpsc::channel::<Bytes>(8);
     let mut keyframe_task: Option<tokio::task::JoinHandle<()>> = None;
-    let mut pacer_task: Option<tokio::task::JoinHandle<()>> = None;
+    // Serial Micro-Pacer: every admitted delta frame is sent completely and
+    // in order; never aborted mid-frame by the next frame.
+    let mut pacer = DatagramPacer::new(Arc::new(ctx.datagram_sink.clone()));
     let mut backlog = VideoBacklog::default();
+    // Relay paths start on the reliable stream and only take datagrams after
+    // super-clean windows; direct paths always prefer datagrams.
+    let mut relay_gate = RelayDatagramGate::default();
     let mut next_observation_at = Instant::now();
     info!(
         target: "se_manager::web::quic_bridge",
-        delta_route = if ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) { "datagram" } else { "reliable" },
+        delta_route = if ctx.delta_datagrams_enabled(&relay_gate) { "datagram" } else { "reliable" },
         bridge = "in_process",
         "desktop video route selected"
     );
@@ -2159,36 +2521,8 @@ async fn pump_desktop_direct_quic(
                 let Some(Ok(frame)) = frame else { break };
                 match frame.frame_type {
                     FrameType::Text => {
-                        let mut text = String::from_utf8_lossy(&frame.payload).into_owned();
-                        if !ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) {
-                            if let Some((acked, client_rtt_ms)) = desktop_stats_fields(&text) {
-                                let was = backlog.is_congested();
-                                let delay = backlog.note_acked(acked, std::time::Instant::now());
-                                if let Some(delay) = delay {
-                                    let measured_queue_ms = if acked > 0 {
-                                        let q = backlog.estimate_queue_delay_ms(
-                                            acked,
-                                            delay,
-                                            client_rtt_ms,
-                                        );
-                                        text = inject_reliable_queue_ms(&text, q);
-                                        Some(q)
-                                    } else {
-                                        None
-                                    };
-                                    if was != backlog.is_congested() {
-                                        info!(
-                                            target: "se_manager::web::quic_bridge",
-                                            congested = backlog.is_congested(),
-                                            delay_ms = delay.as_millis() as u64,
-                                            measured_queue_ms = measured_queue_ms.unwrap_or(0),
-                                            skipped = backlog.skipped,
-                                            "desktop video backlog state changed"
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        let text = String::from_utf8_lossy(&frame.payload).into_owned();
+                        let text = apply_desktop_stats(text, ctx.as_ref(), &mut relay_gate, &mut backlog);
                         if bridge.inbound_tx.send(AxumMessage::Text(text.into())).await.is_err() {
                             break;
                         }
@@ -2226,10 +2560,7 @@ async fn pump_desktop_direct_quic(
                             activity.refresh();
                             next_observation_at = now + Duration::from_secs(1);
                         }
-                        let route = if ctx
-                            .datagram_sink
-                            .prefers_video_datagrams(ctx.relay_video_datagram())
-                        {
+                        let route = if ctx.delta_datagrams_enabled(&relay_gate) {
                             desktop_frame_route(&binary, true)
                         } else {
                             DesktopFrameRoute::Reliable
@@ -2248,9 +2579,6 @@ async fn pump_desktop_direct_quic(
                                 }));
                             }
                             DesktopFrameRoute::Datagram => {
-                                if let Some(previous) = pacer_task.take() {
-                                    previous.abort();
-                                }
                                 datagram_seq = datagram_seq.wrapping_add(1);
                                 let stats = ctx.path_stats();
                                 let fec_enabled = fec_for_frame(
@@ -2265,23 +2593,21 @@ async fn pump_desktop_direct_quic(
                                 } else {
                                     FecMode::XorV1
                                 };
-                                match ctx.datagram_sink.send_desktop_frame_paced(
+                                match pacer.send_desktop_frame(
+                                    ctx.datagram_sink.max_size(),
                                     datagram_seq,
                                     &binary,
                                     fec,
                                     stats.recommended_mtu as usize,
                                 ) {
-                                    PacedSend::Paced(task) => {
-                                        pacer_task = Some(task);
-                                    }
-                                    PacedSend::Inline => {}
+                                    PacedSend::Queued | PacedSend::Inline => {}
                                     PacedSend::Dropped => {
                                         backpressure_drops = backpressure_drops.wrapping_add(1);
                                         if backpressure_drops == 1 || backpressure_drops % 60 == 0 {
                                             info!(
                                                 drops = backpressure_drops,
                                                 bytes = binary.len(),
-                                                "desktop frame skipped: QUIC datagram send buffer full"
+                                                "desktop frame skipped whole: QUIC datagram send buffer or pacer queue full"
                                             );
                                         }
                                     }
@@ -2351,9 +2677,7 @@ async fn pump_desktop_direct_quic(
     if let Some(task) = keyframe_task.take() {
         task.abort();
     }
-    if let Some(task) = pacer_task.take() {
-        task.abort();
-    }
+    pacer.shutdown();
     Ok(())
 }
 
@@ -2407,14 +2731,18 @@ async fn pump_ws_quic(
     // Only the newest IDR may be in flight: a newer keyframe aborts the older
     // uni-stream task so a slow frame can never delay its replacement.
     let mut keyframe_task: Option<tokio::task::JoinHandle<()>> = None;
-    // Background Micro-Pacer for the remainder of the current large frame.
-    let mut pacer_task: Option<tokio::task::JoinHandle<()>> = None;
+    // Serial Micro-Pacer (idle for ACP/Terminal streams, which never route
+    // datagrams): every admitted delta frame is sent completely and in order.
+    let mut pacer = DatagramPacer::new(Arc::new(ctx.datagram_sink.clone()));
     let mut backlog = VideoBacklog::default();
+    // Relay paths start on the reliable stream and only take datagrams after
+    // super-clean windows; direct paths always prefer datagrams.
+    let mut relay_gate = RelayDatagramGate::default();
     let mut next_observation_at = Instant::now();
     if is_desktop {
         info!(
             target: "se_manager::web::quic_bridge",
-            delta_route = if ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) { "datagram" } else { "reliable" },
+            delta_route = if ctx.delta_datagrams_enabled(&relay_gate) { "datagram" } else { "reliable" },
             "desktop video route selected"
         );
     }
@@ -2424,36 +2752,12 @@ async fn pump_ws_quic(
                 let Some(Ok(frame)) = frame else { break };
                 match frame.frame_type {
                     FrameType::Text => {
-                        let mut text = String::from_utf8_lossy(&frame.payload).into_owned();
-                        if is_desktop && !ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) {
-                            if let Some((acked, client_rtt_ms)) = desktop_stats_fields(&text) {
-                                let was = backlog.is_congested();
-                                let delay = backlog.note_acked(acked, std::time::Instant::now());
-                                if let Some(delay) = delay {
-                                    let measured_queue_ms = if acked > 0 {
-                                        let q = backlog.estimate_queue_delay_ms(
-                                            acked,
-                                            delay,
-                                            client_rtt_ms,
-                                        );
-                                        text = inject_reliable_queue_ms(&text, q);
-                                        Some(q)
-                                    } else {
-                                        None
-                                    };
-                                    if was != backlog.is_congested() {
-                                        info!(
-                                            target: "se_manager::web::quic_bridge",
-                                            congested = backlog.is_congested(),
-                                            delay_ms = delay.as_millis() as u64,
-                                            measured_queue_ms = measured_queue_ms.unwrap_or(0),
-                                            skipped = backlog.skipped,
-                                            "desktop video backlog state changed"
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        let text = String::from_utf8_lossy(&frame.payload).into_owned();
+                        let text = if is_desktop {
+                            apply_desktop_stats(text, ctx.as_ref(), &mut relay_gate, &mut backlog)
+                        } else {
+                            text
+                        };
                         if ws_stream.send(Message::Text(text.into())).await.is_err() {
                             break;
                         }
@@ -2503,7 +2807,9 @@ async fn pump_ws_quic(
                         // Desktop binary frames: IDR keyframes take a dedicated
                         // priority-0 uni-stream (no head-of-line queue); delta
                         // frames prefer unreliable 0x10 datagrams when the path
-                        // negotiated them, else the reliable Desktop stream.
+                        // negotiated them (a relayed session only once the
+                        // adaptive gate promotes it), else the reliable Desktop
+                        // stream.
                         // ACP/Terminal binary frames always stay on the
                         // reliable channel.
                         // Without video datagrams every frame, keyframes
@@ -2511,11 +2817,7 @@ async fn pump_ws_quic(
                         // a keyframe on its own lower-priority uni-stream was
                         // overtaken by the next delta, and the phone's decoder
                         // read that as a gap and asked for yet another key.
-                        let route = if is_desktop
-                            && ctx
-                                .datagram_sink
-                                .prefers_video_datagrams(ctx.relay_video_datagram())
-                        {
+                        let route = if is_desktop && ctx.delta_datagrams_enabled(&relay_gate) {
                             desktop_frame_route(&binary, true)
                         } else {
                             DesktopFrameRoute::Reliable
@@ -2537,16 +2839,11 @@ async fn pump_ws_quic(
                                 }));
                             }
                             DesktopFrameRoute::Datagram => {
-                                // A newer frame supersedes any still-paced
-                                // remainder of the previous one: never let
-                                // stale chunks arrive late and pile up.
-                                if let Some(previous) = pacer_task.take() {
-                                    previous.abort();
-                                }
                                 datagram_seq = datagram_seq.wrapping_add(1);
                                 // Direct paths use a larger MTU; every path
-                                // uses loss-triggered FEC. A frame that does
-                                // not fit the send buffer is skipped whole.
+                                // uses loss-triggered FEC. A frame that fits
+                                // neither the send buffer nor the pacer queue
+                                // is skipped whole.
                                 let stats = ctx.path_stats();
                                 let fec_enabled = fec_for_frame(
                                     &stats,
@@ -2563,23 +2860,21 @@ async fn pump_ws_quic(
                                 } else {
                                     FecMode::XorV1
                                 };
-                                match ctx.datagram_sink.send_desktop_frame_paced(
+                                match pacer.send_desktop_frame(
+                                    ctx.datagram_sink.max_size(),
                                     datagram_seq,
                                     &binary,
                                     fec,
                                     stats.recommended_mtu as usize,
                                 ) {
-                                    PacedSend::Paced(task) => {
-                                        pacer_task = Some(task);
-                                    }
-                                    PacedSend::Inline => {}
+                                    PacedSend::Queued | PacedSend::Inline => {}
                                     PacedSend::Dropped => {
                                         backpressure_drops = backpressure_drops.wrapping_add(1);
                                         if backpressure_drops == 1 || backpressure_drops % 60 == 0 {
                                             info!(
                                                 drops = backpressure_drops,
                                                 bytes = binary.len(),
-                                                "desktop frame skipped: QUIC datagram send buffer full"
+                                                "desktop frame skipped whole: QUIC datagram send buffer or pacer queue full"
                                             );
                                         }
                                     }
@@ -2657,9 +2952,7 @@ async fn pump_ws_quic(
     if let Some(task) = keyframe_task.take() {
         task.abort();
     }
-    if let Some(task) = pacer_task.take() {
-        task.abort();
-    }
+    pacer.shutdown();
     Ok(())
 }
 
@@ -4799,6 +5092,293 @@ mod tests {
             desktop_video_route(true, Some(1150), &idr, false),
             DesktopFrameRoute::Reliable
         );
+    }
+
+    /// Run out the cooldown, then a full clean run, ending on datagrams.
+    fn promote_after_cooldown(gate: &mut RelayDatagramGate) {
+        for _ in 0..RELAY_DATAGRAM_COOLDOWN_WINDOWS {
+            assert!(
+                gate.observe(0, None, false).is_none(),
+                "no promotion during the cooldown"
+            );
+        }
+        for _ in 0..RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS - 1 {
+            assert!(gate.observe(0, None, false).is_none());
+        }
+        assert_eq!(
+            gate.observe(0, None, false).map(|switch| switch.route),
+            Some(RelayDeltaRoute::Datagram),
+            "promotion after cooldown + a full clean run"
+        );
+    }
+
+    /// Relay deltas start on the reliable stream, are promoted only after a
+    /// run of clean windows, fall back on the first lossy window, and stay
+    /// off during the cooldown. The capability check itself is unchanged.
+    #[test]
+    fn relay_datagram_gate_promotes_on_clean_windows_and_falls_back_on_loss() {
+        assert!(video_datagrams_preferred(true, Some(1150), true));
+        let mut gate = RelayDatagramGate::default();
+        assert!(
+            !gate.use_datagrams(),
+            "a relayed session defaults to the reliable stream"
+        );
+
+        // Neither 2% loss, a 100 ms queue nor a congested backlog is clean.
+        for _ in 0..RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS {
+            assert!(gate.observe(20, Some(20), false).is_none());
+        }
+        assert!(!gate.use_datagrams(), "2% loss is not a clean window");
+        for _ in 0..RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS {
+            assert!(gate.observe(0, Some(100), false).is_none());
+        }
+        assert!(!gate.use_datagrams(), "100 ms queue is not a clean window");
+        for _ in 0..RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS {
+            assert!(gate.observe(0, Some(20), true).is_none());
+        }
+        assert!(!gate.use_datagrams(), "a congested backlog is not a clean window");
+
+        // A dirty window mid-run restarts the count.
+        for _ in 0..RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS - 1 {
+            assert!(gate.observe(0, None, false).is_none());
+        }
+        assert!(
+            gate.observe(6, None, false).is_none(),
+            "6 permille exceeds the clean bound"
+        );
+        assert!(
+            !gate.use_datagrams(),
+            "the dirty window restarted the clean run"
+        );
+        assert!(
+            gate.observe(0, None, false).is_none(),
+            "one clean window after a reset is not enough"
+        );
+        for _ in 0..RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS - 2 {
+            assert!(gate.observe(0, None, false).is_none());
+        }
+        assert_eq!(
+            gate.observe(0, None, false),
+            Some(RelayRouteSwitch {
+                route: RelayDeltaRoute::Datagram,
+                reason: "clean_windows",
+            }),
+            "promotion after a full clean run"
+        );
+        assert!(gate.use_datagrams());
+
+        // Mild loss is tolerated for two windows, but three in a row fall back.
+        assert!(gate.observe(10, None, false).is_none());
+        assert!(gate.observe(1, None, false).is_none());
+        assert!(
+            gate.use_datagrams(),
+            "two mild-loss windows keep datagrams"
+        );
+        assert!(
+            gate.observe(0, None, false).is_none(),
+            "a clean window resets the mild-loss run"
+        );
+        assert!(gate.observe(10, None, false).is_none());
+        assert!(gate.observe(10, None, false).is_none());
+        assert_eq!(
+            gate.observe(10, None, false),
+            Some(RelayRouteSwitch {
+                route: RelayDeltaRoute::Reliable,
+                reason: "sustained_loss",
+            }),
+            "three consecutive lossy windows fall back"
+        );
+        assert!(!gate.use_datagrams());
+
+        // Re-promotion needs the full cooldown plus a clean run...
+        promote_after_cooldown(&mut gate);
+        assert!(gate.use_datagrams());
+        // ...and a single window above 2% loss falls back at once.
+        assert_eq!(
+            gate.observe(21, None, false),
+            Some(RelayRouteSwitch {
+                route: RelayDeltaRoute::Reliable,
+                reason: "loss_spike",
+            }),
+            "one window above 20 permille falls back immediately"
+        );
+        assert!(!gate.use_datagrams());
+        // Twenty perfect windows during the cooldown never promote (asserted
+        // inside the helper); promotion follows only after a full clean run.
+        promote_after_cooldown(&mut gate);
+        assert!(
+            gate.use_datagrams(),
+            "promotes again after cooldown + clean run"
+        );
+    }
+
+    /// Records every batch handed to the sink in order as `(frame, chunk)`
+    /// tags; the send-buffer space is settable for the whole-frame check.
+    struct RecordingSink {
+        batches: std::sync::Mutex<Vec<Vec<(u8, u16)>>>,
+        buffer_space: AtomicUsize,
+    }
+
+    impl RecordingSink {
+        fn new(buffer_space: usize) -> Self {
+            Self {
+                batches: std::sync::Mutex::new(Vec::new()),
+                buffer_space: AtomicUsize::new(buffer_space),
+            }
+        }
+
+        fn flattened(&self) -> Vec<(u8, u16)> {
+            self.batches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .flatten()
+                .copied()
+                .collect()
+        }
+    }
+
+    impl PacerSink for RecordingSink {
+        fn send_datagrams(&self, datagrams: &[Bytes]) {
+            let batch = datagrams
+                .iter()
+                .map(|datagram| (datagram[0], u16::from_be_bytes([datagram[1], datagram[2]])))
+                .collect();
+            self.batches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(batch);
+        }
+
+        fn buffer_space(&self) -> usize {
+            self.buffer_space.load(Ordering::Relaxed)
+        }
+
+        fn envelope_len(&self) -> usize {
+            0
+        }
+    }
+
+    /// A frame of `chunks` datagrams tagged `(frame, chunk)`, 3 bytes each.
+    fn tagged_frame(chunks: usize, frame: u8) -> PacerFrame {
+        let datagrams: Vec<Bytes> = (0..chunks)
+            .map(|chunk| {
+                let mut datagram = vec![frame];
+                datagram.extend_from_slice(&(chunk as u16).to_be_bytes());
+                Bytes::from(datagram)
+            })
+            .collect();
+        PacerFrame {
+            needed_bytes: datagrams.iter().map(Bytes::len).sum(),
+            datagrams,
+        }
+    }
+
+    /// Wait until the pacer has handed every admitted frame to the sink.
+    async fn settle<S: PacerSink>(pacer: &DatagramPacer<S>) {
+        while pacer.pending.load(Ordering::Acquire) != 0 {
+            tokio::time::sleep(Duration::from_micros(100)).await;
+        }
+    }
+
+    /// A frame once admitted is sent completely even when more frames follow
+    /// at once. The old per-frame task was aborted by the next frame, which
+    /// left a half-sent frame whose remainder could never be FEC-repaired.
+    #[tokio::test(start_paused = true)]
+    async fn serial_pacer_sends_every_admitted_frame_completely_and_in_order() {
+        let sink = Arc::new(RecordingSink::new(usize::MAX));
+        let mut pacer = DatagramPacer::new(Arc::clone(&sink));
+        // A burst far denser than the pacing interval: 12 chunks = 4 batches.
+        assert_eq!(pacer.admit(tagged_frame(12, 1)), PacedSend::Queued);
+        assert_eq!(pacer.admit(tagged_frame(12, 2)), PacedSend::Queued);
+        assert_eq!(pacer.admit(tagged_frame(12, 3)), PacedSend::Queued);
+        // One pacing + PACER_QUEUE_FRAMES queued: the next frame is shed whole.
+        assert_eq!(pacer.admit(tagged_frame(12, 4)), PacedSend::Dropped);
+        settle(&pacer).await;
+        let expected: Vec<(u8, u16)> = (1u8..=3)
+            .flat_map(|frame| (0..12u16).map(move |chunk| (frame, chunk)))
+            .collect();
+        assert_eq!(
+            sink.flattened(),
+            expected,
+            "three whole frames, strictly ordered; the shed frame left nothing"
+        );
+        pacer.shutdown();
+    }
+
+    /// A small frame arriving while a large one is still pacing must queue
+    /// behind it instead of going inline: jumping ahead would deliver a later
+    /// `seq` first and the phone would read the large frame as a gap.
+    #[tokio::test(start_paused = true)]
+    async fn serial_pacer_keeps_small_frames_behind_a_paced_large_frame() {
+        let sink = Arc::new(RecordingSink::new(usize::MAX));
+        let mut pacer = DatagramPacer::new(Arc::clone(&sink));
+        assert_eq!(pacer.admit(tagged_frame(8, 1)), PacedSend::Queued);
+        assert_eq!(
+            pacer.admit(tagged_frame(2, 2)),
+            PacedSend::Queued,
+            "small frame queues behind the paced one"
+        );
+        settle(&pacer).await;
+        let sent = sink.flattened();
+        assert_eq!(sent.len(), 10);
+        assert!(
+            sent[..8].iter().all(|(frame, _)| *frame == 1),
+            "the large frame is fully sent first"
+        );
+        assert_eq!(sent[8..], vec![(2, 0), (2, 1)]);
+        // Idle again: a small frame goes inline with zero queueing.
+        assert_eq!(pacer.admit(tagged_frame(2, 3)), PacedSend::Inline);
+        assert_eq!(sink.flattened()[10..], vec![(3, 0), (3, 1)]);
+        pacer.shutdown();
+    }
+
+    /// Backpressure is all-or-nothing: a frame that does not fit the send
+    /// buffer leaves nothing behind, so quinn never evicts older chunks of a
+    /// frame already in flight; after shutdown nothing is accepted.
+    #[tokio::test(start_paused = true)]
+    async fn serial_pacer_sheds_a_frame_whole_under_backpressure() {
+        let sink = Arc::new(RecordingSink::new(6));
+        let mut pacer = DatagramPacer::new(Arc::clone(&sink));
+        assert_eq!(
+            pacer.admit(tagged_frame(2, 1)),
+            PacedSend::Inline,
+            "6 bytes fit the buffer exactly"
+        );
+        sink.buffer_space.store(5, Ordering::Relaxed);
+        assert_eq!(pacer.admit(tagged_frame(2, 2)), PacedSend::Dropped);
+        assert_eq!(
+            sink.flattened(),
+            vec![(1, 0), (1, 1)],
+            "the dropped frame left nothing behind"
+        );
+        sink.buffer_space.store(usize::MAX, Ordering::Relaxed);
+        assert_eq!(pacer.admit(tagged_frame(8, 3)), PacedSend::Queued);
+        pacer.shutdown();
+        assert_eq!(
+            pacer.admit(tagged_frame(2, 4)),
+            PacedSend::Dropped,
+            "the queue is closed after shutdown"
+        );
+        assert_eq!(sink.flattened(), vec![(1, 0), (1, 1)]);
+    }
+
+    #[test]
+    fn desktop_stats_report_exposes_window_loss_and_queue() {
+        let report = desktop_stats_report(
+            r#"{"type":"stats","ackedSeq":42,"rttMs":55,"lostFrames":3,"receivedFrames":97,"queueMs":23}"#,
+        )
+        .unwrap();
+        assert_eq!((report.acked_seq, report.rtt_ms), (42, Some(55)));
+        assert_eq!(report.loss_permille, 30, "3 of 100 frames lost");
+        assert_eq!(report.queue_ms, Some(23));
+        // A legacy client without counters reports no loss and no queue.
+        let bare = desktop_stats_report(r#"{"type":"stats","ackedSeq":7}"#).unwrap();
+        assert_eq!((bare.loss_permille, bare.queue_ms), (0, None));
+        assert!(desktop_stats_report(r#"{"type":"keyframe"}"#).is_none());
+        assert_eq!(stats_loss_permille(0, 0), 0);
+        assert_eq!(stats_loss_permille(107, 893), 107);
+        assert_eq!(stats_loss_permille(5, 0), 1000, "saturates at 1000");
     }
 
     #[test]

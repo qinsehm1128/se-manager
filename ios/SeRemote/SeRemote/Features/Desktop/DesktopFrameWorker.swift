@@ -152,10 +152,142 @@ nonisolated final class DesktopReceiveStatsBox: @unchecked Sendable {
     }
 }
 
-/// One serial compositor and one pending *raw* packet, not an unbounded Task per
-/// frame. Replacing a delta may break ancestry: the compositor then requests a
-/// keyframe instead of ever drawing an incomplete desktop. A keyframe replaces
-/// any pending work and establishes a new sequence baseline.
+/// Bounded, lock-guarded packet queue between the transport receive sites and
+/// the frame worker's actor.
+///
+/// Replaces `AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))`,
+/// which kept exactly one pending packet of any kind: a 60 fps burst of two
+/// or three frames therefore discarded the P-frames in the middle, and
+/// `DesktopH264Continuity` saw a sequence gap and asked the host for a
+/// recovery frame — packet loss manufactured on the phone itself.
+///
+/// Policy:
+///   * Video (H.264 / HEVC): strict FIFO up to `videoCapacity`, so a normal
+///     burst (2–10 frames) is decoded in order with zero loss. Only a true
+///     overflow (the consumer stalled for 16 frames) evicts, and it evicts
+///     the frames made obsolete by the newest keyframe/recovery frame still
+///     queued (they would be re-anchored by it anyway). An all-delta queue
+///     loses its oldest batch and counts the overflow: the decoder then sees
+///     a single gap and asks for one recovery instead of a storm.
+///   * JPEG tiles: newest wins, capacity 1 — unchanged semantics (the
+///     composite is a delta on the last key; queueing several only adds lag).
+///   * Anything else (unknown type, malformed header): treated like JPEG so a
+///     bad packet can never fill the video FIFO.
+nonisolated final class DesktopPacketQueue: @unchecked Sendable {
+    enum Kind: Sendable {
+        /// H.264 / HEVC NAL unit: order matters, never coalesce.
+        case video
+        /// Self-contained or newest-wins payload (JPEG key/tiles, unknown).
+        case standalone
+    }
+
+    struct Entry: Sendable {
+        let job: DesktopFrameWorker.Job
+        let kind: Kind
+        /// Keyframe or LTR recovery frame: a decode ancestry root.
+        let anchors: Bool
+    }
+
+    static let videoCapacity = 16
+    /// Delta frames an all-delta overflow evicts at once, for headroom.
+    static let overflowBatch = 4
+
+    private let lock = NSLock()
+    private var video: [Entry] = []
+    private var standalone: Entry?
+    private var finished = false
+    private var overflowDrops = 0
+
+    var isFinished: Bool { lock.withLock { finished } }
+    var pendingCount: Int { lock.withLock { video.count + (standalone == nil ? 0 : 1) } }
+    /// Frames evicted by a hard-cap overflow since creation; zero in normal flow.
+    var overflowDropCount: Int { lock.withLock { overflowDrops } }
+
+    /// `false` once finished; otherwise the entry is queued (`true`).
+    func enqueue(_ entry: Entry) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return false }
+        switch entry.kind {
+        case .standalone:
+            standalone = entry
+        case .video:
+            if video.count >= Self.videoCapacity { evictForOverflow() }
+            video.append(entry)
+        }
+        return true
+    }
+
+    /// Removes and returns everything queued: the standalone slot first (it
+    /// is the newest complete state), then the video FIFO in arrival order.
+    func takeAll() -> [Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        var entries: [Entry] = []
+        if let standalone { entries.append(standalone); self.standalone = nil }
+        entries.append(contentsOf: video)
+        video.removeAll(keepingCapacity: true)
+        return entries
+    }
+
+    /// Marks the queue terminal; already queued packets stay drainable.
+    func finish() {
+        lock.lock()
+        defer { lock.unlock() }
+        finished = true
+    }
+
+    /// Hard-cap overflow. Prefers the frames made obsolete by the newest
+    /// keyframe/recovery frame still queued; an all-delta queue loses its
+    /// oldest batch so the decoder sees one gap (one recovery request) and
+    /// the queue gains headroom before the next overflow.
+    private func evictForOverflow() {
+        if let anchor = video.lastIndex(where: \.anchors), anchor > 0 {
+            overflowDrops += anchor
+            video.removeFirst(anchor)
+            return
+        }
+        let batch = min(Self.overflowBatch, video.count)
+        overflowDrops += batch
+        video.removeFirst(batch)
+    }
+
+    // MARK: Header-only classification
+
+    private struct Header: Decodable {
+        let type: String
+        let key: Bool?
+        let recovery: Bool?
+    }
+
+    /// Classifies a wire packet from its JSON header alone (no payload copy):
+    /// a video packet carries `type` = codec tag, everything else is standalone.
+    static func probe(_ data: Data, generation: Int) -> Entry {
+        let job = DesktopFrameWorker.Job(data: data, generation: generation)
+        guard let header = decodeHeader(data),
+              let codec = DesktopCodec(rawValue: header.type), codec != .jpeg else {
+            return Entry(job: job, kind: .standalone, anchors: false)
+        }
+        return Entry(job: job, kind: .video, anchors: header.key == true || header.recovery == true)
+    }
+
+    private static func decodeHeader(_ data: Data) -> Header? {
+        guard data.count >= 4, data.count <= DesktopPacket.maxPacketBytes else { return nil }
+        let bytes = [UInt8](data.prefix(4))
+        let length = UInt32(bytes[0]) << 24 | UInt32(bytes[1]) << 16
+            | UInt32(bytes[2]) << 8 | UInt32(bytes[3])
+        guard length > 0, length <= DesktopPacket.maxHeaderBytes,
+              Int(length) <= data.count - 4 else { return nil }
+        let headerData = Data(data.dropFirst(4).prefix(Int(length)))
+        return try? JSONDecoder().decode(Header.self, from: headerData)
+    }
+}
+
+/// One serial compositor and a bounded FIFO of raw packets (video in order,
+/// JPEG newest wins), not an unbounded Task per frame. Replacing a JPEG delta
+/// may break ancestry: the compositor then requests a keyframe instead of ever
+/// drawing an incomplete desktop. A keyframe replaces any pending work and
+/// establishes a new sequence baseline.
 actor DesktopFrameWorker {
     nonisolated struct Job: Sendable {
         let data: Data
@@ -230,8 +362,12 @@ actor DesktopFrameWorker {
     }
 
     private nonisolated let admission = Admission()
-    private let packets: AsyncStream<Job>
-    private nonisolated let continuation: AsyncStream<Job>.Continuation
+    /// Bounded packet queue (video FIFO, JPEG newest-wins) plus one wake-up
+    /// signal per batch. Replaces `AsyncStream(bufferingNewest(1))`, whose
+    /// single slot discarded the middle P-frames of every 60 fps burst.
+    private nonisolated let packets = DesktopPacketQueue()
+    private nonisolated let wakeContinuation: AsyncStream<Void>.Continuation
+    private let wake: AsyncStream<Void>
     private let compositor: DesktopFrameCompositor
     private var decoders: [DesktopCodec: DesktopH264Decoder] = [:]
     /// Whether the host advertised `ltr`; latched here so a decoder created
@@ -245,8 +381,9 @@ actor DesktopFrameWorker {
     }
     private nonisolated let stats = DesktopReceiveStatsBox()
     /// Queueing-delay estimator fed at transport receive (RV-005), never from
-    /// this actor: `bufferingNewest(1)` would drop the slowest frames first and
-    /// bias the estimate low exactly when the controller should react.
+    /// this actor: sampling after the bounded queue would only see the frames
+    /// that survived it and bias the estimate low exactly when the controller
+    /// should react.
     nonisolated let delayEstimator = DesktopDelayEstimatorBox()
     private var generation = 0
     private var selectedDisplay: String?
@@ -258,7 +395,7 @@ actor DesktopFrameWorker {
     private var running = false
 
     init(imageByteBudget: Int = 96 * 1024 * 1024) {
-        (packets, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        (wake, wakeContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         compositor = DesktopFrameCompositor(imageByteBudget: imageByteBudget)
     }
 
@@ -295,16 +432,27 @@ actor DesktopFrameWorker {
     /// packet (one per packet, under the lock).
     nonisolated func setRecoveryAllowed(_ allowed: Bool) { recoveryFlag.set(allowed) }
 
-    /// Nonisolated, bounded enqueue only. Decoding, JPEG work and CG snapshots
-    /// happen exclusively inside run(), on this actor's executor. A hidden
-    /// owner (RV-004) admits nothing: the packet is dropped here, before any
-    /// decode, and the host is separately asked to pause via `set_visibility`.
+    /// Nonisolated, bounded enqueue only. Returns `true` when the packet was
+    /// admitted to the queue (an older packet may have been evicted to make
+    /// room — see `DesktopPacketQueue`), `false` when admission rejected it
+    /// (hidden owner, stale generation, stream not acknowledged) or the worker
+    /// finished. Decoding, JPEG work and CG snapshots happen exclusively
+    /// inside run(), on this actor's executor. A hidden owner (RV-004) admits
+    /// nothing: the packet is dropped here, before any decode, and the host is
+    /// separately asked to pause via `set_visibility`.
     @discardableResult
     nonisolated func submit(_ data: Data, generation: Int) -> Bool {
         guard admission.accepts(generation) else { return false }
-        if case .dropped = continuation.yield(Job(data: data, generation: generation)) { return true }
-        return false
+        guard packets.enqueue(DesktopPacketQueue.probe(data, generation: generation)) else { return false }
+        wakeContinuation.yield(())
+        return true
     }
+
+    /// Packets waiting in the queue right now (video FIFO + JPEG slot).
+    nonisolated var pendingPacketCount: Int { packets.pendingCount }
+
+    /// Frames evicted by a hard-cap queue overflow; zero under normal bursts.
+    nonisolated var overflowDropCount: Int { packets.overflowDropCount }
 
     /// Gate frame admission and publication on whether the owner is showing
     /// this stream (RV-003 / RV-004). Never touches the generation, the decoders
@@ -315,7 +463,10 @@ actor DesktopFrameWorker {
     /// Whether the worker currently admits and publishes frames.
     nonisolated var isVisible: Bool { admission.isVisible }
 
-    nonisolated func finish() { continuation.finish() }
+    nonisolated func finish() {
+        packets.finish()
+        wakeContinuation.finish()
+    }
 
     /// Tokens also change on display selection and transport invalidation, so a
     /// queued old packet cannot seed a new stream even when sequence numbers reset.
@@ -367,29 +518,50 @@ actor DesktopFrameWorker {
         guard !running else { return }
         running = true
         defer { running = false }
-        for await job in packets {
-            guard !Task.isCancelled else { return }
+        // One wake-up per batch, then drain the queue in full: draining is
+        // what keeps a burst of P-frames intact, because the queue is never
+        // asked to coalesce while this actor publishes the previous frame.
+        for await _ in wake {
+            guard await drain(publish: publish) else { return }
+        }
+        // The stream ended (finish()): packets enqueued during the last drain
+        // (or before run() started) may still be queued — buffered wake-ups are
+        // delivered first, and this final drain catches any that were not.
+        _ = await drain(publish: publish)
+    }
+
+    /// Decodes and publishes every queued packet in arrival order. Returns
+    /// `false` when the task was cancelled mid-drain.
+    private func drain(publish: @escaping @MainActor @Sendable (Update) -> Void) async -> Bool {
+        for entry in packets.takeAll() {
+            guard !Task.isCancelled else { return false }
             // Visibility may have flipped while this job was queued: the gate is
             // re-read on the actor so a frame buffered before hide is not decoded.
             guard admission.isVisible else { continue }
-            guard job.generation == generation, let display = selectedDisplay else { continue }
+            guard entry.job.generation == generation, let display = selectedDisplay else { continue }
             let nowMs = ProcessInfo.processInfo.systemUptime * 1000
-            let update: Update
-            if let packet = try? DesktopPacket.decode(job.data) {
-                stats.recordArrival(seq: packet.seq, atMs: nowMs)
-                update = applyJPEG(packet, display: display)
-            } else if let packet = try? DesktopH264Packet.decode(job.data) {
-                stats.recordArrival(seq: packet.seq, atMs: nowMs)
-                update = applyVideo(packet, display: display)
-            } else {
-                update = Update(generation: generation, display: display, sequence: nil,
-                                frame: nil, needsKeyframe: true)
-            }
+            let update = process(entry.job.data, display: display, nowMs: nowMs)
             // This is the only executor hop for a frame. The receiver must also
             // compare the token: selection may change while this hop is queued.
             if let token = update.ltrToken { stats.recordLTRAck(token) }
             await publish(update)
         }
+        return true
+    }
+
+    /// Decodes one raw packet on the actor. A stream never mixes both codecs;
+    /// JPEG is tried first as before so a non-JPEG header fails fast on `type`.
+    private func process(_ data: Data, display: String, nowMs: Double) -> Update {
+        if let packet = try? DesktopPacket.decode(data) {
+            stats.recordArrival(seq: packet.seq, atMs: nowMs)
+            return applyJPEG(packet, display: display)
+        }
+        if let packet = try? DesktopH264Packet.decode(data) {
+            stats.recordArrival(seq: packet.seq, atMs: nowMs)
+            return applyVideo(packet, display: display)
+        }
+        return Update(generation: generation, display: display, sequence: nil,
+                      frame: nil, needsKeyframe: true)
     }
 
     private func applyJPEG(_ packet: DesktopPacket, display: String) -> Update {
