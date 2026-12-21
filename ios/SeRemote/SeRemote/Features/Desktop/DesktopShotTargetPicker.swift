@@ -620,7 +620,7 @@ struct DesktopShotTargetPicker: View {
     }
 
     private func run(_ op: @escaping @MainActor (DesktopShotDeliveryEngine, DesktopShotPNGEncoder.Output) async -> DesktopShotDelivery) {
-        guard let selected, !busy else { return }
+        guard selected != nil, !busy else { return }
         busy = true
         failure = nil
         let engine = DesktopShotDeliveryEngine(session: session, socket: socket)

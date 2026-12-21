@@ -94,6 +94,14 @@ struct DesktopLTRTests {
         #expect(backoff.request(.keyframe, now: 10) == .keyframe)
         #expect(backoff.request(.keyframe, now: 11) == nil)
         #expect(backoff.request(.keyframe, now: 11.5) == .keyframe)
+        // Consecutive unanswered keyframes back off (3.0 s -> 6.0 s) so a large
+        // in-flight IDR on a slow relay is never aborted at 1.5 s forever.
+        #expect(backoff.request(.keyframe, now: 13.0) == nil)
+        #expect(backoff.request(.keyframe, now: 14.5) == .keyframe)
+        #expect(backoff.request(.keyframe, now: 18.0) == nil)
+        #expect(backoff.request(.keyframe, now: 20.5) == .keyframe)
+        backoff.clear()
+        #expect(backoff.request(.keyframe, now: 21.0) == .keyframe)
     }
 
     @Test func recoveryMessageWireShape() throws {

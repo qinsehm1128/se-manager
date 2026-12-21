@@ -414,9 +414,11 @@ struct DesktopFrameSinkTests {
         #expect(sink.deliver(.video(sb, size: CGSize(width: 32, height: 24), sequence: 2)) == 2)
         #expect(sink.deliveredVideoFrames == 4)
         // A dead weak reference is pruned on the next delivery.
-        weak var weakB = b
-        _ = weakB
-        #expect(weakB != nil)
+        var ephemeral: DesktopCanvasUIView? = DesktopCanvasUIView()
+        sink.register(ephemeral!)
+        #expect(sink.liveTargetCount == 3)
+        ephemeral = nil
+        #expect(sink.liveTargetCount == 2)
     }
 
     @Test func clearAndImageAreDeliveredWithoutCountingVideoFrames() throws {

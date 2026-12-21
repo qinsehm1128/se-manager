@@ -56,9 +56,13 @@ nonisolated enum DesktopH264Continuity {
 
 /// Rate limit shared by `recover` and `keyframe` while the stream is broken.
 /// One request per interval; a `recover` that is not answered within the same
-/// interval escalates to `keyframe` on the next call.
+/// interval escalates to `keyframe` on the next call. Consecutive unanswered
+/// `keyframe` requests back off exponentially (1.5 s -> 3.0 s -> 6.0 s) so a
+/// large IDR in flight over a congested relay is never aborted at 75% every
+/// 1.5 s forever.
 nonisolated struct DesktopRecoveryBackoff {
     nonisolated static let interval: TimeInterval = DesktopH264Decoder.keyframeRetryInterval
+    nonisolated static let maxKeyframeInterval: TimeInterval = 6.0
 
     nonisolated enum Request: Equatable {
         case recover(fromSeq: UInt64)
@@ -67,10 +71,18 @@ nonisolated struct DesktopRecoveryBackoff {
 
     private(set) var lastRequestAt: TimeInterval?
     private(set) var pendingRecovery: (fromSeq: UInt64, at: TimeInterval)?
+    private(set) var consecutiveKeyframeRequests = 0
+
+    /// Active wait window before the next request may leave.
+    private var activeInterval: TimeInterval {
+        guard consecutiveKeyframeRequests >= 2 else { return Self.interval }
+        let exponent = min(consecutiveKeyframeRequests - 1, 3)
+        return min(Self.maxKeyframeInterval, Self.interval * Double(1 << exponent))
+    }
 
     /// Returns the request to send now, or nil when still inside the interval.
     mutating func request(_ step: DesktopH264Continuity.Step, now: TimeInterval) -> Request? {
-        if let lastRequestAt, now - lastRequestAt < Self.interval {
+        if let lastRequestAt, now - lastRequestAt < activeInterval {
             // Still waiting on the previous request: nothing new to send.
             return nil
         }
@@ -78,10 +90,12 @@ nonisolated struct DesktopRecoveryBackoff {
         case .recover(let fromSeq):
             lastRequestAt = now
             pendingRecovery = (fromSeq, now)
+            consecutiveKeyframeRequests = 0
             return .recover(fromSeq: fromSeq)
         case .keyframe:
             lastRequestAt = now
             pendingRecovery = nil
+            consecutiveKeyframeRequests += 1
             return .keyframe
         case .decode, .drop:
             return nil
@@ -99,6 +113,7 @@ nonisolated struct DesktopRecoveryBackoff {
     mutating func clear() {
         lastRequestAt = nil
         pendingRecovery = nil
+        consecutiveKeyframeRequests = 0
     }
 }
 

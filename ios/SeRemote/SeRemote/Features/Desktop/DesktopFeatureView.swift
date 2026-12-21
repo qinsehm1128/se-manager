@@ -1017,7 +1017,7 @@ struct DesktopFeatureView: View {
                     .accessibilityLabel(Text("Fit or fill"))
                     DesktopVirtualDisplayControls(
                         socket: socket,
-                        viewportSize: UIScreen.main.bounds.size,
+                        viewportSize: activeWindowScreenSize,
                         enabled: acceptsInput && !hostBlocksInput
                     )
                     Divider().overlay(theme.hairline)
@@ -1117,6 +1117,12 @@ struct DesktopFeatureView: View {
         .accessibilityIdentifier("desktop.qualityPicker")
     }
 
+    private var activeWindowScreenSize: CGSize {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return active?.screen.bounds.size ?? CGSize(width: 390, height: 844)
+    }
+
     @ViewBuilder private func moreRow(_ item: DesktopSessionToolbar.Item) -> some View {
         let enabled = toolbarAvailable(item)
         Button {
@@ -1214,7 +1220,7 @@ struct DesktopFeatureView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!acceptsInput || hostBlocksInput)
                     .accessibilityIdentifier("desktop.dictation.send")
-                case let .denied(microphone, speech):
+                case let .denied(microphone, _):
                     ContentUnavailableView {
                         Label("无法使用听写", systemImage: "mic.slash")
                     } description: {

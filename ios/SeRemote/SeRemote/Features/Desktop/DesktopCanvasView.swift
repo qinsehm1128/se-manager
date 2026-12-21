@@ -240,6 +240,13 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleForegroundReturn),
             name: UIApplication.didBecomeActiveNotification, object: nil)
+        // iOS 18+ AVSampleBufferVideoRenderer can flip `requiresFlushToResumeDecoding`
+        // while `status` remains `.rendering` (e.g. GPU preemption, notification
+        // banner, focus transition); flush immediately so enqueues never freeze silently.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleRendererRequiresFlush),
+            name: AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification,
+            object: displayLayer.sampleBufferRenderer)
         // Direct frame delivery: the worker's MainActor hop lands here without
         // going through SwiftUI. Weakly held, so dismantle needs no bookkeeping.
         frameSinkToken = DesktopFrameSinkRegistry.shared.register(self)
@@ -248,6 +255,7 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         // UIView is MainActor-isolated; deinit is nonisolated in Swift 6.
         MainActor.assumeIsolated {
             stopMomentum()
@@ -268,11 +276,7 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     func enqueueDirectFrame(_ sampleBuffer: CMSampleBuffer, size: CGSize, sequence: UInt64? = nil) {
         if let sequence, let last = lastEnqueuedVideoSequence, sequence <= last { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        if displayLayer.status == .failed {
-            // Failed layers must be rebuilt before accepting new frames.
-            displayLayer.flush()
-            onNeedsKeyframe?()
-        }
+        prepareVideoRendererForEnqueue()
         let key = UnsafeMutableRawPointer(Unmanaged.passUnretained(pixelBuffer).toOpaque())
         if enqueuedBufferKey == key {
             // Same buffer already on screen; still advance the watermark so a
@@ -289,7 +293,7 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
             frameLayer.contents = nil
             displayLayer.isHidden = false
         }
-        displayLayer.enqueue(sampleBuffer)
+        displayLayer.sampleBufferRenderer.enqueue(sampleBuffer)
         CATransaction.commit()
         videoDisplayed = true
         videoEnqueueCount += 1
@@ -447,16 +451,12 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 fallthroughToImage(nil)
                 break
             }
-            if displayLayer.status == .failed {
-                // Failed layers must be rebuilt before accepting new frames.
-                displayLayer.flush()
-                onNeedsKeyframe?()
-            }
+            prepareVideoRendererForEnqueue()
             let key = UnsafeMutableRawPointer(Unmanaged.passUnretained(pixelBuffer).toOpaque())
             if enqueuedBufferKey != key {
                 enqueuedBufferKey = key
                 enqueuedPixelBuffer = pixelBuffer
-                displayLayer.enqueue(sampleBuffer)
+                displayLayer.sampleBufferRenderer.enqueue(sampleBuffer)
                 videoEnqueueCount += 1
             }
             frameLayer.contents = nil
@@ -486,11 +486,27 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         videoDisplayed = false
     }
 
+    /// Ensures `AVSampleBufferVideoRenderer` is healthy and ready before
+    /// enqueueing a new frame. On iOS 18–27, `requiresFlushToResumeDecoding`
+    /// can flip while `status` stays `.rendering`, silently freezing video
+    /// until flushed; likewise, if the renderer's internal queue ever saturates
+    /// (`!isReadyForMoreMediaData`), flushing drops stale queued buffers so
+    /// the live frame is shown immediately.
+    private func prepareVideoRendererForEnqueue() {
+        let renderer = displayLayer.sampleBufferRenderer
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush()
+            onNeedsKeyframe?()
+        } else if !renderer.isReadyForMoreMediaData {
+            renderer.flush()
+        }
+    }
+
     /// Empties the video surface when switching to JPEG tiles, a new display or
     /// a failed layer. No-op when video was never displayed.
     private func flushVideoLayer() {
         if videoDisplayed || enqueuedBufferKey != nil {
-            displayLayer.flushAndRemoveImage()
+            displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
             displayLayer.isHidden = true
         }
         enqueuedBufferKey = nil
@@ -499,6 +515,14 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // A flushed surface shows nothing, so the next stream may restart its
         // sequence from zero; keeping the watermark would reject every frame.
         lastEnqueuedVideoSequence = nil
+    }
+
+    @objc private func handleRendererRequiresFlush() {
+        let renderer = displayLayer.sampleBufferRenderer
+        if renderer.requiresFlushToResumeDecoding || renderer.status == .failed {
+            renderer.flush()
+            onNeedsKeyframe?()
+        }
     }
 
     @objc private func handleForegroundReturn() {

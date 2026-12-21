@@ -204,7 +204,7 @@ actor DesktopAudioPlaybackEngine {
             buffer = jitter
             resetConverter()
         }
-        guard let newEpoch else {
+        guard newEpoch != nil else {
             await stop()
             return
         }
@@ -283,10 +283,7 @@ actor DesktopAudioPlaybackEngine {
         switch buffer.pull(nowMs: nowMs) {
         case .packet(let packet):
             if let pcm = decode(packet) {
-                player.scheduleBuffer(pcm, at: nil, options: []) {
-                    // Played; nothing to ack on the wire (datagrams are unacked).
-                }
-                if !player.isPlaying { player.play() }
+                scheduleBuffer(pcm, on: player)
             } else {
                 scheduleSilence(player)
             }
@@ -295,6 +292,11 @@ actor DesktopAudioPlaybackEngine {
         case .waiting, .idle:
             break
         }
+    }
+
+    private func scheduleBuffer(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
+        player.scheduleBuffer(buffer, at: nil, options: [])
+        if !player.isPlaying { player.play() }
     }
 
     private func scheduleSilence(_ player: AVAudioPlayerNode, milliseconds: Int = Int(DesktopAudioJitterBuffer.frameMilliseconds)) {
