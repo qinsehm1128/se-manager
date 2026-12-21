@@ -764,6 +764,10 @@ impl State {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    /// Async wakeup notified whenever a video frame, audio packet, error, or
+    /// stream closure lands so async transports drain immediately instead of
+    /// polling on a 15 ms timer.
+    ready: Arc<tokio::sync::Notify>,
     capacity: usize,
     /// Minimum spacing between accepted keyframe requests: one frame interval,
     /// never less than 250 ms.
@@ -889,6 +893,7 @@ impl Shared {
         }
         state.closed = true;
         self.changed.notify_all();
+        self.ready.notify_one();
     }
 
     /// Drains encoded audio for one transport tick.
@@ -942,6 +947,7 @@ impl Shared {
             state.audio_dropped = state.audio_dropped.saturating_add(1);
         }
         state.audio_queue.push_back(packet);
+        self.ready.notify_one();
     }
 }
 
@@ -952,6 +958,12 @@ pub struct StreamReceiver {
 }
 
 impl StreamReceiver {
+    /// Async notifier signaled whenever a frame, audio packet, error, or close
+    /// is published to this receiver.
+    pub fn ready_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.shared.ready)
+    }
+
     pub fn try_recv(&self) -> Result<StreamEvent, TryRecvError> {
         let mut state = self.shared.lock();
         if let Some(event) = state.queue.pop_front() {
@@ -1207,6 +1219,7 @@ impl StreamSession {
                 audio_dropped: 0,
             }),
             changed: Condvar::new(),
+            ready: Arc::new(tokio::sync::Notify::new()),
             capacity: config.queue_capacity.clamp(1, 4),
             keyframe_coalesce_window: Duration::from_secs_f64(1.0 / f64::from(config.fps.max(1)))
                 .max(Duration::from_millis(250)),
@@ -1230,6 +1243,7 @@ impl StreamSession {
                 }
                 thread_shared.lock().closed = true;
                 thread_shared.changed.notify_all();
+                thread_shared.ready.notify_one();
             })
             .map_err(capture_error)?;
         Ok((
@@ -2103,6 +2117,7 @@ fn capture_loop(shared: &Shared, config: &StreamConfig, mut source: CaptureSourc
             state.queue.push_back(StreamEvent::Error(error));
             state.closed = true;
             shared.changed.notify_all();
+            shared.ready.notify_one();
             return;
         }
     }
@@ -2140,6 +2155,7 @@ fn publish_frame(
     if state.admits(stamp) {
         state.queue.push_back(StreamEvent::Frame(packet));
         shared.changed.notify_all();
+        shared.ready.notify_one();
     }
     Ok(())
 }
@@ -2310,6 +2326,7 @@ fn publish_h264_packet(
     }
     state.queue.push_back(StreamEvent::Frame(packet));
     shared.changed.notify_all();
+    shared.ready.notify_one();
     Ok(H264Publish::Sent)
 }
 
@@ -3199,6 +3216,7 @@ mod tests {
                 audio_dropped: 0,
             }),
             changed: Condvar::new(),
+            ready: Arc::new(tokio::sync::Notify::new()),
             capacity,
             keyframe_coalesce_window: Duration::from_millis(250),
         }

@@ -18,7 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{pin::Pin, task::Poll};
@@ -1560,8 +1560,168 @@ fn send_clipboard_sync(tx: &mpsc::Sender<Outbound>, text: &str) -> bool {
     }
 }
 
+/// Bidirectional in-process channel replacing the 127.0.0.1 loopback WebSocket
+/// between `quic_bridge` and `remote_desktop`.
+pub(crate) struct DirectDesktopBridge {
+    pub(crate) outbound_rx: mpsc::Receiver<Message>,
+    pub(crate) inbound_tx: mpsc::Sender<Message>,
+}
+
+/// Sink adapter over a bounded `mpsc::Sender<Message>` with reserve-on-ready
+/// backpressure so `FrameFence::send` honors the exact same fence semantics as
+/// an Axum WebSocket without TCP/WS framing.
+struct ChannelSink {
+    tx: mpsc::Sender<Message>,
+    pending: Option<Pin<Box<dyn std::future::Future<Output = Result<mpsc::OwnedPermit<Message>, mpsc::error::SendError<()>>> + Send>>>,
+    permit: Option<mpsc::OwnedPermit<Message>>,
+}
+
+impl ChannelSink {
+    fn new(tx: mpsc::Sender<Message>) -> Self {
+        Self {
+            tx,
+            pending: None,
+            permit: None,
+        }
+    }
+}
+
+impl Sink<Message> for ChannelSink {
+    type Error = ();
+
+    fn poll_ready(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        if self.permit.is_some() {
+            return Poll::Ready(Ok(()));
+        }
+        if self.pending.is_none() {
+            let tx = self.tx.clone();
+            self.pending = Some(Box::pin(async move { tx.reserve_owned().await }));
+        }
+        let fut = self.pending.as_mut().expect("pending initialized above");
+        match fut.as_mut().poll(cx) {
+            Poll::Ready(Ok(permit)) => {
+                self.pending = None;
+                self.permit = Some(permit);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(_)) => {
+                self.pending = None;
+                Poll::Ready(Err(()))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+        if let Some(permit) = self.permit.take() {
+            permit.send(item);
+            Ok(())
+        } else {
+            self.tx.try_send(item).map_err(|_| ())
+        }
+    }
+
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(
+        mut self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        self.pending = None;
+        self.permit = None;
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct ChannelSource {
+    rx: mpsc::Receiver<Message>,
+}
+
+impl Stream for ChannelSource {
+    type Item = Result<Message, ()>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx).map(|opt| opt.map(Ok))
+    }
+}
+
+/// Spawns a full remote-desktop session over in-process channels, bypassing
+/// `127.0.0.1` TCP connect, tungstenite upgrade, and WebSocket framing while
+/// enforcing the identical authority, scope, device-revocation, and ticket
+/// boundaries as the Axum WebSocket route.
+pub(crate) fn spawn_in_process_session(
+    authority: Arc<RemoteAccessAuthority>,
+    principal: RemotePrincipal,
+    peer: IpAddr,
+    service: Arc<DesktopService>,
+    carrier: DesktopCarrierContext,
+) -> Result<DirectDesktopBridge, &'static str> {
+    authority
+        .require_scope(&principal, "screen.view")
+        .map_err(|error| error.code())?;
+    let registry = super::upgraded_connections::UpgradedConnectionRegistry::global();
+    let ticket = registry
+        .admit_device(UpgradedConnectionKind::Desktop, principal.device_id())
+        .ok_or("TOO_MANY_CONNECTIONS")?;
+    let (to_client_tx, to_client_rx) = mpsc::channel::<Message>(16);
+    let (from_client_tx, from_client_rx) = mpsc::channel::<Message>(64);
+    tokio::spawn(run_with_io(
+        ChannelSink::new(to_client_tx),
+        ChannelSource { rx: from_client_rx },
+        authority,
+        Some(principal),
+        peer,
+        ticket,
+        service,
+        None,
+        Some(carrier),
+    ));
+    Ok(DirectDesktopBridge {
+        outbound_rx: to_client_rx,
+        inbound_tx: from_client_tx,
+    })
+}
+
 async fn run_with_input(
     socket: WebSocket,
+    authority: Arc<RemoteAccessAuthority>,
+    principal: Option<RemotePrincipal>,
+    peer: IpAddr,
+    ticket: UpgradedConnectionTicket,
+    service: Arc<DesktopService>,
+    initial_input: Option<InputController>,
+    carrier: Option<DesktopCarrierContext>,
+) {
+    let (sink, source) = socket.split();
+    run_with_io(
+        sink,
+        source,
+        authority,
+        principal,
+        peer,
+        ticket,
+        service,
+        initial_input,
+        carrier,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments, reason = "mirrors run_with_input session dependencies across both WebSocket and in-process QUIC transports")]
+async fn run_with_io<S, R, E>(
+    mut sink: S,
+    mut source: R,
     authority: Arc<RemoteAccessAuthority>,
     mut principal: Option<RemotePrincipal>,
     peer: IpAddr,
@@ -1569,7 +1729,11 @@ async fn run_with_input(
     service: Arc<DesktopService>,
     initial_input: Option<InputController>,
     carrier: Option<DesktopCarrierContext>,
-) {
+) where
+    S: Sink<Message, Error = E> + Unpin + Send + 'static,
+    R: Stream<Item = Result<Message, E>> + Unpin + Send + 'static,
+    E: Send + 'static,
+{
     let id = NEXT_VIEWER.fetch_add(1, Ordering::Relaxed);
     let cancel = ticket.cancel_token();
     let admission_cancel = cancel.child_token();
@@ -1585,7 +1749,6 @@ async fn run_with_input(
     }
     let mut stops = service.subscribe_stop();
     let mut devices = authority.subscribe_devices();
-    let (mut sink, mut source) = socket.split();
     let (tx, mut rx) = mpsc::channel(VIDEO_QUEUE);
     let (close_tx, mut close_rx) = oneshot::channel::<DesktopClose>();
     let frame_fence = Arc::new(FrameFence::default());
@@ -1675,11 +1838,74 @@ async fn run_with_input(
         disconnect.cancel_pending();
     }
     loop {
+        let media_notify = stream.as_ref().map(|live| live.receiver.ready_notify());
         tokio::select! {
             biased;
             _ = cancel.cancelled() => { close = cancellation_close(&authority,principal.as_ref(),control_active); break; }
             _ = stops.recv() => { close = DesktopClose::failure(AccessFailure::new(if service.view_enabled(){"DESKTOP_STOPPED"}else{"DESKTOP_DISABLED"},"screen.view")); break; }
             _ = &mut auth_deadline, if principal.is_none() => { close = DesktopClose::failure(AccessFailure::new("UNAUTHORIZED","screen.view")); break; }
+            _ = async {
+                if let Some(notify) = &media_notify {
+                    notify.notified().await;
+                }
+            }, if media_notify.is_some() => {
+                if writer.is_finished() { unexpected_disconnect = true; break; }
+                if let Some(live) = &mut stream {
+                    if !service.view_enabled() { close=DesktopClose::failure(AccessFailure::new("DESKTOP_DISABLED","screen.view")); break; }
+                    if !visible || host_blocks_capture(host) || restore.is_some() { continue; }
+                    if let Some(grant) = &audio_requested {
+                        let (epoch, status) = live.session.audio_status();
+                        if audio_notice == Some((epoch, AudioStatus::Active)) && status == AudioStatus::Active {
+                            if let Some(carrier) = carrier.as_ref().filter(|carrier|
+                                carrier.datagrams_available() && carrier.audio_epoch_announced(epoch))
+                            {
+                                for packet in live.receiver.take_audio().into_iter().filter(|packet| packet.epoch == epoch) {
+                                    if let Some(datagram) = se_transport::encode_desktop_audio(
+                                        packet.epoch, packet.seq, packet.sample_time, packet.discontinuity, &packet.opus) {
+                                        if grant.while_current(|| carrier.send_media_datagram(datagram)) == Some(false) {
+                                            audio_drops = audio_drops.saturating_add(1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut stop_session = false;
+                    loop {
+                        match live.receiver.try_recv() {
+                            Ok(StreamEvent::Frame(packet)) => {
+                                let ltr = live.features.contains(&"ltr");
+                                let session = &live.session;
+                                if !send_frame(&tx,packet,frame_fence.epoch(),|was_repair| {
+                                    session.note_host_queue_drop();
+                                    record_desktop_loss_permille(session.loss_permille());
+                                    video_drops = video_drops.saturating_add(1);
+                                    match (was_repair, ltr) {
+                                        (true, true) => session.request_recovery_now(),
+                                        (true, false) => session.request_keyframe_now(),
+                                        (false, true) => session.request_recovery(),
+                                        (false, false) => session.request_keyframe(),
+                                    }
+                                }) {
+                                    stop_session = true;
+                                    break;
+                                }
+                            }
+                            Ok(StreamEvent::Error(e)) => {
+                                send_error(&tx,e.code());
+                                stop_stream(&mut stream,&service,id,"CAPTURE_FAILED");
+                                break;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                stop_stream(&mut stream,&service,id,"OK");
+                                break;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        }
+                    }
+                    if stop_session { break; }
+                }
+            }
             _ = heartbeat.tick() => {
                 if tx.try_send(Outbound::Plain(Message::Ping(vec![].into()))).is_err() { break; }
             }

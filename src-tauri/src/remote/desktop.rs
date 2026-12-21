@@ -258,6 +258,10 @@ impl DesktopService {
             .clone()
     }
 
+    pub(crate) fn try_global() -> Option<Arc<Self>> {
+        GLOBAL.get().cloned()
+    }
+
     #[cfg(test)]
     fn new(
         store: Option<Arc<TunnelConfigStore>>,

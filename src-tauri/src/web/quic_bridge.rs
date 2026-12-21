@@ -265,6 +265,16 @@ const PACER_BATCH: usize = 3;
 /// and the relay's forward queue never see a whole frame at once.
 const PACER_BATCH_INTERVAL: Duration = Duration::from_micros(600);
 
+/// Result of sending one desktop delta frame through the datagram micro-pacer.
+enum PacedSend {
+    /// Skipped whole because the send buffer could not accommodate the frame.
+    Dropped,
+    /// Small frame sent inline synchronously with zero background task.
+    Inline,
+    /// Large frame: first batch sent immediately, remainder paced by this task.
+    Paced(tokio::task::JoinHandle<()>),
+}
+
 impl DatagramSink {
     /// Send one desktop delta frame as datagrams, all-or-nothing, pacing the
     /// remainder in the background when the frame spans more than
@@ -275,17 +285,15 @@ impl DatagramSink {
     /// ping behind it) permanently saturated. If the whole frame does not fit
     /// in the remaining buffer it is skipped instead: the phone sees the
     /// sequence gap, requests a keyframe, and its loss report steps ABR down.
-    /// Returns `None` when the frame was dropped for backpressure, otherwise
-    /// the pacing task for the unsent remainder (`Some` only when paced).
     fn send_desktop_frame_paced(
         &self,
         seq: u32,
         payload: &[u8],
         fec: FecMode,
         budget_cap: usize,
-    ) -> Option<tokio::task::JoinHandle<()>> {
+    ) -> PacedSend {
         let Some(max) = self.max_size().map(|max| max.min(budget_cap)) else {
-            return Some(tokio::spawn(async {}));
+            return PacedSend::Inline;
         };
         let datagrams = desktop_frame_datagrams(seq, payload, max, fec);
         let envelope = match self {
@@ -297,11 +305,11 @@ impl DatagramSink {
             .map(|datagram| datagram.len() + envelope)
             .sum();
         if !frame_fits_send_buffer(needed, self.connection().datagram_send_buffer_space()) {
-            return None;
+            return PacedSend::Dropped;
         }
         if datagrams.len() <= PACER_INLINE_CHUNKS {
             self.send_datagrams_now(&datagrams);
-            return Some(tokio::spawn(async {}));
+            return PacedSend::Inline;
         }
         // First batch leaves immediately; the rest is spaced out so the burst
         // does not saturate quinn's send buffer or the relay forward queue.
@@ -309,7 +317,7 @@ impl DatagramSink {
         self.send_datagrams_now(head);
         let tail: Vec<Bytes> = tail.to_vec();
         let sink = self.clone();
-        Some(tokio::spawn(async move {
+        PacedSend::Paced(tokio::spawn(async move {
             for batch in tail.chunks(PACER_BATCH) {
                 tokio::time::sleep(PACER_BATCH_INTERVAL).await;
                 sink.send_datagrams_now(batch);
@@ -325,7 +333,10 @@ impl DatagramSink {
     /// in the remaining buffer it is skipped instead: the phone sees the
     /// sequence gap, requests a keyframe, and its loss report steps ABR down.
     /// Returns `false` when the frame was dropped for backpressure.
-    #[cfg_attr(not(test), allow(dead_code, reason = "synchronous burst send kept for small frames and unit tests; production uses send_desktop_frame_paced"))]
+    #[allow(
+        dead_code,
+        reason = "synchronous burst send helper retained alongside send_desktop_frame_paced"
+    )]
     fn send_desktop_frame(
         &self,
         seq: u32,
@@ -788,6 +799,11 @@ struct StreamCtx {
     /// default to off so a client that never negotiates keeps the exact
     /// legacy single-XOR + reliable-relay behaviour.
     desktop_video: DesktopVideoNegotiation,
+    /// When `Some`, `ChannelKind::Desktop` runs directly in-process via
+    /// `remote_desktop::spawn_in_process_session` with zero 127.0.0.1 TCP
+    /// loopback or tungstenite WebSocket framing. Mock-router unit tests leave
+    /// this `None` so they keep exercising the WS fallback bridge.
+    direct_desktop: Option<Arc<crate::remote::desktop::DesktopService>>,
 }
 
 /// Per-session desktop video datagram options selected by capability
@@ -1364,6 +1380,27 @@ pub fn start_quic_server(
     authority: Arc<RemoteAccessAuthority>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<QuicHostHandle, String> {
+    start_quic_server_inner(
+        bind_addr,
+        http_local_addr,
+        cert_dir,
+        app,
+        authority,
+        crate::remote::desktop::DesktopService::try_global(),
+        shutdown,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "internal helper separating production in-process desktop bridge from mock-WS test servers")]
+fn start_quic_server_inner(
+    bind_addr: SocketAddr,
+    http_local_addr: SocketAddr,
+    cert_dir: PathBuf,
+    app: Router,
+    authority: Arc<RemoteAccessAuthority>,
+    direct_desktop: Option<Arc<crate::remote::desktop::DesktopService>>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<QuicHostHandle, String> {
     let san_names = vec!["localhost".to_string(), "127.0.0.1".to_string()];
     let identity = se_transport::load_or_generate_identity(&cert_dir, &san_names)
         .map_err(|error| format!("failed to load QUIC host identity: {error}"))?;
@@ -1437,7 +1474,12 @@ pub fn start_quic_server(
 
     let http_addr = resolve_local_http_addr(http_local_addr);
     tokio::spawn(run_accept_loop(
-        endpoint, app, authority, http_addr, shutdown,
+        endpoint,
+        app,
+        authority,
+        http_addr,
+        direct_desktop,
+        shutdown,
     ));
     Ok(handle)
 }
@@ -1447,6 +1489,7 @@ async fn run_accept_loop(
     app: Router,
     authority: Arc<RemoteAccessAuthority>,
     http_addr: SocketAddr,
+    direct_desktop: Option<Arc<crate::remote::desktop::DesktopService>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) {
     tokio::pin!(shutdown);
@@ -1460,6 +1503,7 @@ async fn run_accept_loop(
                 let Some(incoming) = incoming else { break };
                 let app = app.clone();
                 let authority = Arc::clone(&authority);
+                let direct_desktop = direct_desktop.clone();
                 tokio::spawn(async move {
                     let connection = match incoming.await {
                         Ok(connection) => connection,
@@ -1468,7 +1512,14 @@ async fn run_accept_loop(
                             return;
                         }
                     };
-                    serve_se_wire_connection_at(connection, http_addr, app, authority).await;
+                    serve_se_wire_connection_at(
+                        connection,
+                        http_addr,
+                        app,
+                        authority,
+                        direct_desktop,
+                    )
+                    .await;
                 });
             }
         }
@@ -1491,6 +1542,7 @@ pub async fn serve_se_wire_connection(
         SocketAddr::from(([127, 0, 0, 1], http_port)),
         app,
         authority,
+        None,
     )
     .await;
 }
@@ -1500,6 +1552,7 @@ async fn serve_se_wire_connection_at(
     http_addr: SocketAddr,
     app: Router,
     authority: Arc<RemoteAccessAuthority>,
+    direct_desktop: Option<Arc<crate::remote::desktop::DesktopService>>,
 ) {
     let ctx = Arc::new(StreamCtx {
         http_addr,
@@ -1512,6 +1565,7 @@ async fn serve_se_wire_connection_at(
         path_stats: RwLock::new(PathStats::relay()),
         desktop_rtt: RwLock::default(),
         desktop_video: DesktopVideoNegotiation::default(),
+        direct_desktop,
         conn: conn.clone(),
     });
     spawn_direct_datagram_loop(Arc::clone(&ctx));
@@ -1994,7 +2048,7 @@ async fn handle_ws_bridge(
 }
 
 async fn handle_desktop_bridge(
-    send: SendStream,
+    mut send: SendStream,
     recv: RecvStream,
     ctx: Arc<StreamCtx>,
 ) -> Result<(), String> {
@@ -2003,17 +2057,321 @@ async fn handle_desktop_bridge(
     // `Control`/`HttpRpc` (20) or `Acp`/`Terminal` (10).
     let (tx, rx) = mpsc::channel::<Bytes>(256);
     ctx.install_desktop_input(tx);
-    let result = handle_ws_bridge(
-        send,
-        recv,
-        Arc::clone(&ctx),
-        DESKTOP_STREAM_PATH,
-        &[],
-        Some(rx),
-    )
-    .await;
+    let result = if let Some(service) = ctx.direct_desktop.clone() {
+        let Some(session) = ctx.auth.wait(Duration::from_secs(15)).await else {
+            let payload = ControlClosePayload::new("AUTH_FAILED", "unauthenticated");
+            if let Ok(frame) = Frame::close_json(&payload) {
+                let _ = write_frame(&mut send, &frame).await;
+            }
+            ctx.clear_desktop_input();
+            return Err("channel opened before authentication".to_string());
+        };
+        let principal = match ctx
+            .authority
+            .verify_bearer_for_peer(&session.token, ctx.peer.ip())
+        {
+            Ok(principal) => principal,
+            Err(error) => {
+                let payload = ControlClosePayload::new(error.code(), "desktop auth rejected");
+                if let Ok(frame) = Frame::close_json(&payload) {
+                    let _ = write_frame(&mut send, &frame).await;
+                }
+                ctx.clear_desktop_input();
+                return Err(format!("desktop auth rejected: {}", error.code()));
+            }
+        };
+        let Some(carrier) = DesktopCarrierContext::new(&ctx, &session) else {
+            ctx.clear_desktop_input();
+            return Err("desktop carrier unavailable".to_string());
+        };
+        match super::remote_desktop::spawn_in_process_session(
+            Arc::clone(&ctx.authority),
+            principal,
+            ctx.peer.ip(),
+            service,
+            carrier.clone(),
+        ) {
+            Ok(bridge) => {
+                debug!(
+                    target: "se_manager::web::quic_bridge",
+                    "desktop stream attached via zero-loopback in-process bridge"
+                );
+                let activity = DesktopActivityLease::new(carrier);
+                pump_desktop_direct_quic(send, recv, bridge, Arc::clone(&ctx), rx, activity).await
+            }
+            Err(code) => {
+                let payload = ControlClosePayload::new(code, "desktop session rejected");
+                if let Ok(frame) = Frame::close_json(&payload) {
+                    let _ = write_frame(&mut send, &frame).await;
+                }
+                Err(format!("desktop session rejected: {code}"))
+            }
+        }
+    } else {
+        handle_ws_bridge(
+            send,
+            recv,
+            Arc::clone(&ctx),
+            DESKTOP_STREAM_PATH,
+            &[],
+            Some(rx),
+        )
+        .await
+    };
     ctx.clear_desktop_input();
     result
+}
+
+/// Zero-loopback QUIC ↔ `remote_desktop` pump over in-process `mpsc` channels.
+/// Eliminates `127.0.0.1` TCP connect, tungstenite WS upgrade, and WS framing
+/// while applying the exact same KeyframeUni / Paced Datagram (FEC V2) /
+/// Reliable + VideoBacklog routing as `pump_ws_quic`.
+async fn pump_desktop_direct_quic(
+    mut send: SendStream,
+    recv: RecvStream,
+    mut bridge: super::remote_desktop::DirectDesktopBridge,
+    ctx: Arc<StreamCtx>,
+    mut input_rx: mpsc::Receiver<Bytes>,
+    activity: DesktopActivityLease,
+) -> Result<(), String> {
+    use axum::extract::ws::Message as AxumMessage;
+
+    let frames = reliable_frames(recv, se_transport::ChannelKind::Desktop);
+    tokio::pin!(frames);
+    let forwarded = Some(activity.activity.carrier.forwarded.as_ref());
+    let mut datagram_seq: u32 = 0;
+    let mut fec_policy = FecPolicy::new();
+    let mut backpressure_drops: u64 = 0;
+    let (fallback_tx, mut fallback_rx) = mpsc::channel::<Bytes>(8);
+    let mut keyframe_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut pacer_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut backlog = VideoBacklog::default();
+    let mut next_observation_at = Instant::now();
+    info!(
+        target: "se_manager::web::quic_bridge",
+        delta_route = if ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) { "datagram" } else { "reliable" },
+        bridge = "in_process",
+        "desktop video route selected"
+    );
+    loop {
+        tokio::select! {
+            frame = frames.next() => {
+                let Some(Ok(frame)) = frame else { break };
+                match frame.frame_type {
+                    FrameType::Text => {
+                        let mut text = String::from_utf8_lossy(&frame.payload).into_owned();
+                        if !ctx.datagram_sink.prefers_video_datagrams(ctx.relay_video_datagram()) {
+                            if let Some((acked, client_rtt_ms)) = desktop_stats_fields(&text) {
+                                let was = backlog.is_congested();
+                                let delay = backlog.note_acked(acked, std::time::Instant::now());
+                                if let Some(delay) = delay {
+                                    let measured_queue_ms = if acked > 0 {
+                                        let q = backlog.estimate_queue_delay_ms(
+                                            acked,
+                                            delay,
+                                            client_rtt_ms,
+                                        );
+                                        text = inject_reliable_queue_ms(&text, q);
+                                        Some(q)
+                                    } else {
+                                        None
+                                    };
+                                    if was != backlog.is_congested() {
+                                        info!(
+                                            target: "se_manager::web::quic_bridge",
+                                            congested = backlog.is_congested(),
+                                            delay_ms = delay.as_millis() as u64,
+                                            measured_queue_ms = measured_queue_ms.unwrap_or(0),
+                                            skipped = backlog.skipped,
+                                            "desktop video backlog state changed"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if bridge.inbound_tx.send(AxumMessage::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    FrameType::Binary => {
+                        if bridge.inbound_tx.send(AxumMessage::Binary(frame.payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    FrameType::Ping => {
+                        if let Some(nonce) = frame.ping_nonce() {
+                            if write_frame(&mut send, &Frame::pong(nonce)).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    FrameType::Pong => {}
+                    FrameType::Close => {
+                        let _ = bridge.inbound_tx.send(AxumMessage::Close(None)).await;
+                        break;
+                    }
+                }
+            }
+            message = bridge.outbound_rx.recv() => {
+                let Some(message) = message else { break };
+                match message {
+                    AxumMessage::Text(text) => {
+                        if forward_ws_text(&mut send, text.as_str(), forwarded).await.is_err() {
+                            break;
+                        }
+                    }
+                    AxumMessage::Binary(binary) => {
+                        let now = Instant::now();
+                        if now >= next_observation_at && desktop_frame_header(&binary).is_some() {
+                            activity.refresh();
+                            next_observation_at = now + Duration::from_secs(1);
+                        }
+                        let route = if ctx
+                            .datagram_sink
+                            .prefers_video_datagrams(ctx.relay_video_datagram())
+                        {
+                            desktop_frame_route(&binary, true)
+                        } else {
+                            DesktopFrameRoute::Reliable
+                        };
+                        match route {
+                            DesktopFrameRoute::KeyframeUni(seq) => {
+                                if let Some(previous) = keyframe_task.take() {
+                                    previous.abort();
+                                }
+                                let sink = ctx.datagram_sink.clone();
+                                let fallback = fallback_tx.clone();
+                                keyframe_task = Some(tokio::spawn(async move {
+                                    if !sink.send_desktop_keyframe_uni(seq, &binary).await {
+                                        let _ = fallback.send(binary).await;
+                                    }
+                                }));
+                            }
+                            DesktopFrameRoute::Datagram => {
+                                if let Some(previous) = pacer_task.take() {
+                                    previous.abort();
+                                }
+                                datagram_seq = datagram_seq.wrapping_add(1);
+                                let stats = ctx.path_stats();
+                                let fec_enabled = fec_for_frame(
+                                    &stats,
+                                    super::remote_desktop::current_loss_permille(),
+                                    &mut fec_policy,
+                                );
+                                let fec = if !fec_enabled {
+                                    FecMode::Off
+                                } else if ctx.fec_rs_v2() {
+                                    FecMode::RsV2
+                                } else {
+                                    FecMode::XorV1
+                                };
+                                match ctx.datagram_sink.send_desktop_frame_paced(
+                                    datagram_seq,
+                                    &binary,
+                                    fec,
+                                    stats.recommended_mtu as usize,
+                                ) {
+                                    PacedSend::Paced(task) => {
+                                        pacer_task = Some(task);
+                                    }
+                                    PacedSend::Inline => {}
+                                    PacedSend::Dropped => {
+                                        backpressure_drops = backpressure_drops.wrapping_add(1);
+                                        if backpressure_drops == 1 || backpressure_drops % 60 == 0 {
+                                            info!(
+                                                drops = backpressure_drops,
+                                                bytes = binary.len(),
+                                                "desktop frame skipped: QUIC datagram send buffer full"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            DesktopFrameRoute::Reliable => {
+                                if let Some((seq, key)) = desktop_frame_header(&binary) {
+                                    let now = std::time::Instant::now();
+                                    if !key {
+                                        let (skip, request_repair) = backlog.decide_delta(now);
+                                        if request_repair {
+                                            let _ = bridge
+                                                .inbound_tx
+                                                .send(AxumMessage::Text(r#"{"type":"recover"}"#.into()))
+                                                .await;
+                                        }
+                                        if skip {
+                                            continue;
+                                        }
+                                    }
+                                    let was_congested = backlog.is_congested();
+                                    backlog.note_sent(seq, key, now);
+                                    if was_congested && !backlog.is_congested() {
+                                        info!(
+                                            target: "se_manager::web::quic_bridge",
+                                            congested = false,
+                                            delay_ms = 0u64,
+                                            skipped = backlog.skipped,
+                                            "desktop video backlog cleared by repair frame"
+                                        );
+                                    }
+                                }
+                                if write_frame(&mut send, &Frame::binary(binary.to_vec())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    AxumMessage::Ping(payload) => {
+                        let _ = bridge.inbound_tx.send(AxumMessage::Pong(payload)).await;
+                    }
+                    AxumMessage::Pong(_) => {}
+                    AxumMessage::Close(_) => break,
+                }
+            }
+            fallback = fallback_rx.recv() => {
+                if let Some(payload) = fallback {
+                    if write_frame(&mut send, &Frame::binary(payload.to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            input = input_rx.recv() => {
+                match input {
+                    Some(payload) => {
+                        if let Some(msg) = desktop_input_datagram_to_axum_message(payload) {
+                            if bridge.inbound_tx.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    if let Some(task) = keyframe_task.take() {
+        task.abort();
+    }
+    if let Some(task) = pacer_task.take() {
+        task.abort();
+    }
+    Ok(())
+}
+
+/// Same legacy mouse allowlist as `desktop_input_datagram_to_ws_message`,
+/// producing an Axum `Message` for the zero-loopback in-process Desktop bridge.
+fn desktop_input_datagram_to_axum_message(
+    payload: Bytes,
+) -> Option<axum::extract::ws::Message> {
+    #[derive(serde::Deserialize)]
+    struct Kind<'a> {
+        #[serde(rename = "type")]
+        name: &'a str,
+    }
+
+    let text = std::str::from_utf8(&payload).ok()?;
+    let kind = serde_json::from_str::<Kind<'_>>(text).ok()?;
+    matches!(kind.name, "pointer" | "button" | "click" | "scroll")
+        .then(|| axum::extract::ws::Message::Text(text.to_owned().into()))
 }
 
 async fn pump_ws_quic(
@@ -2205,21 +2563,25 @@ async fn pump_ws_quic(
                                 } else {
                                     FecMode::XorV1
                                 };
-                                let sent = ctx.datagram_sink.send_desktop_frame_paced(
+                                match ctx.datagram_sink.send_desktop_frame_paced(
                                     datagram_seq,
                                     &binary,
                                     fec,
                                     stats.recommended_mtu as usize,
-                                );
-                                pacer_task = sent;
-                                if pacer_task.is_none() {
-                                    backpressure_drops = backpressure_drops.wrapping_add(1);
-                                    if backpressure_drops == 1 || backpressure_drops % 60 == 0 {
-                                        info!(
-                                            drops = backpressure_drops,
-                                            bytes = binary.len(),
-                                            "desktop frame skipped: QUIC datagram send buffer full"
-                                        );
+                                ) {
+                                    PacedSend::Paced(task) => {
+                                        pacer_task = Some(task);
+                                    }
+                                    PacedSend::Inline => {}
+                                    PacedSend::Dropped => {
+                                        backpressure_drops = backpressure_drops.wrapping_add(1);
+                                        if backpressure_drops == 1 || backpressure_drops % 60 == 0 {
+                                            info!(
+                                                drops = backpressure_drops,
+                                                bytes = binary.len(),
+                                                "desktop frame skipped: QUIC datagram send buffer full"
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -2293,6 +2655,9 @@ async fn pump_ws_quic(
         }
     }
     if let Some(task) = keyframe_task.take() {
+        task.abort();
+    }
+    if let Some(task) = pacer_task.take() {
         task.abort();
     }
     Ok(())
@@ -2836,6 +3201,7 @@ async fn dispatch_relay_stream(
                                 path_stats: RwLock::new(PathStats::relay()),
                                 desktop_rtt: RwLock::default(),
                                 desktop_video: DesktopVideoNegotiation::default(),
+                                direct_desktop: crate::remote::desktop::DesktopService::try_global(),
                             }),
                             active_streams: std::sync::atomic::AtomicUsize::new(0),
                         })
@@ -2899,12 +3265,13 @@ mod tests {
         let dir = test_identity_dir();
         let bind: SocketAddr = (Ipv4Addr::LOCALHOST, 0).into();
         let (shutdown_tx, shutdown) = shutdown_pair();
-        let handle = start_quic_server(
+        let handle = start_quic_server_inner(
             bind,
             http,
             dir.path().to_path_buf(),
             app,
             authority,
+            None,
             shutdown,
         )
         .expect("quic server starts");
@@ -3337,6 +3704,7 @@ mod tests {
                     path_stats: RwLock::new(PathStats::relay()),
                     desktop_rtt: RwLock::default(),
                     desktop_video: DesktopVideoNegotiation::default(),
+                    direct_desktop: None,
                 }),
                 active_streams: std::sync::atomic::AtomicUsize::new(0),
             })
@@ -4853,5 +5221,84 @@ mod tests {
         assert_eq!(inject_reliable_queue_ms(keyframe, 500), keyframe);
         let garbage = "not-json";
         assert_eq!(inject_reliable_queue_ms(garbage, 500), garbage);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn desktop_in_process_bridge_runs_without_loopback_tcp() {
+        let authority = Arc::new(RemoteAccessAuthority::desktop_memory());
+        let (device_id, token) = pair_device(&authority).await;
+        authority
+            .set_device_scopes(&device_id, vec!["screen.view".to_string()])
+            .expect("grant screen.view");
+
+        let desktop_service = crate::remote::desktop::DesktopService::for_tests(true, false);
+        let dir = test_identity_dir();
+        let bind: SocketAddr = (Ipv4Addr::LOCALHOST, 0).into();
+        let (shutdown_tx, shutdown) = shutdown_pair();
+        // Port 1 is intentionally unreachable: any 127.0.0.1 WS loopback dial
+        // would fail immediately, proving the direct in-process bridge ran.
+        let handle = start_quic_server_inner(
+            bind,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
+            dir.path().to_path_buf(),
+            Router::new(),
+            Arc::clone(&authority),
+            Some(desktop_service),
+            shutdown,
+        )
+        .expect("quic server starts");
+
+        let (_client_ep, conn) = connect_client(&handle).await;
+        let (_auth, _ctrl_send, _ctrl_recv) = authenticated_control(&conn, &token).await;
+
+        let (mut desk_send, mut desk_recv) = conn.open_bi().await.expect("open desktop");
+        write_channel_header(&mut desk_send, se_transport::ChannelKind::Desktop)
+            .await
+            .expect("desk hdr");
+        let req_id = uuid::Uuid::new_v4().to_string();
+        let caps_msg = serde_json::json!({
+            "type": "desktop_capabilities",
+            "requestId": req_id,
+            "version": super::super::desktop_caps::VERSION,
+            "capabilities": {
+                "cursorModes": ["separateV1"],
+                "fecModes": ["xorV1", "rsV2"],
+                "relayVideoDatagram": true,
+                "pathStats": true,
+                "visibilityPause": true
+            }
+        });
+        write_frame(&mut desk_send, &Frame::text(caps_msg.to_string().into_bytes()))
+            .await
+            .expect("write caps");
+
+        let reply = timeout(
+            Duration::from_secs(5),
+            read_frame_for(&mut desk_recv, se_transport::ChannelKind::Desktop),
+        )
+        .await
+        .expect("caps timeout")
+        .expect("caps reply");
+        assert_eq!(reply.frame_type, FrameType::Text);
+        let reply_json: serde_json::Value =
+            serde_json::from_slice(&reply.payload).expect("caps reply json");
+        assert_eq!(reply_json["type"], "desktop_capabilities_ok");
+        assert_eq!(reply_json["requestId"], req_id);
+        let fec_modes = reply_json["capabilities"]["fecModes"]
+            .as_array()
+            .expect("fecModes array");
+        assert!(fec_modes.iter().any(|v| v == "rsV2"));
+        assert_eq!(reply_json["capabilities"]["relayVideoDatagram"], true);
+
+        let _ = write_frame(
+            &mut desk_send,
+            &Frame {
+                frame_type: FrameType::Close,
+                payload: Bytes::new(),
+            },
+        )
+        .await;
+        conn.close(VarInt::from_u32(0), b"done");
+        let _ = shutdown_tx.send(true);
     }
 }
