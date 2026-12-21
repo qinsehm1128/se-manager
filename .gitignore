@@ -129,3 +129,7 @@ VERIFICATION_CHECKLIST.md
 !/src-tauri/tests/fixtures/legacy-brand/fake-user-repo/.termul/
 # qin-code project-local state
 /.qin-code/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

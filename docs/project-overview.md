@@ -1,108 +1,44 @@
 # Se Manager - Project Overview
 
-**Date:** 2026-09-18
-**Type:** Desktop Application
-**Architecture:** Tauri desktop application with React renderer and Rust native runtime
+**Last Updated:** 2026-12-20
+**Version Baseline:** `v0.19.18`
+**Architecture:** Multi-core Tauri 2.0 desktop & headless server runtime (Rust 1.89) + React 18 / TypeScript 7 frontend + Native SwiftUI iOS companion
 
 ## Executive Summary
 
-**Se Manager** (GitHub: `qinsehm1128/termul-new`) is a project-aware desktop workspace built on **Tauri 2**, with a **React 18 + TypeScript** frontend and a **Rust** backend runtime. The same crate also runs as a shared-live remote host and as standalone `se-server`.
+**Se Manager** (GitHub: `qinsehm1128/termul-new`) is a project-first development workspace built on **Tauri 2.0**, a **17-crate Rust workspace**, and a **React 18 + TypeScript** frontend. The same shared Rust service layer drives the desktop app, desktop shared-live remote hosting, the standalone headless `se-server` binary, and the responsive browser client, paired with a zero-WebView SwiftUI iOS app (`SeRemote`).
 
-The app organizes terminals by project, persists workspace state, hosts ACP agent conversations and Skills Hub, supports snapshots and command history, and combines terminal panes, file explorer, editor panels, embedded browser tabs, and remote pairing (browser + native iOS Se Remote) in one product.
+Each software project acts as an isolated container for live PTY terminals (which survive project switches and plain app quits), **ACP 1.3** coding agent conversations (spawned on demand via strict lazy `acp-core`), Git worktrees, editors, Skills Hub projections, host-private memory indexing, and layouts that toggle seamlessly between **split panes** and an **infinite spatial canvas**.
 
-The repository is a **single desktop application** rather than a multi-part monorepo. Its architecture separates concerns cleanly between:
+## Current Technology Stack (`v0.19.18`)
 
-- `src/renderer/` for UI, state, hooks, and runtime adapters
-- `src/shared/` for shared TypeScript contracts
-- `src-tauri/` for native windowing, PTY management, browser tab webviews, trackers, and migration infrastructure
+| Category | Technology | Version | Role in Se Manager |
+| :--- | :--- | :--- | :--- |
+| **Desktop Shell** | Tauri | `2.0` (`@tauri-apps/api 2.11`) | Native windowing, multi-webview browser tabs, tray, signed updater |
+| **Host & Core Runtime** | Rust | `1.89` (Edition 2021) | Multi-core host (`se-manager`, `se-server`, `se-terminal-core`, `se-mcp`, `se-plugin-host`) |
+| **Frontend UI** | React + TypeScript | `18.3.1` / `7.0.2` | Shared desktop (`TauriApp.tsx`) and web (`App.tsx`) renderer |
+| **Bundler** | Vite | `8.0.14` | Separate Tauri, Web (`dist-web`), and `plugins-lite` build targets |
+| **Styling & Motion** | Tailwind CSS + shadcn/ui + Framer Motion | `4.x` / `4.12` / `12.25` | Semantic token-driven dark/light chrome and spatial canvas motion |
+| **State & Data** | Zustand + TanStack Query | `5.0.9` / `5.83.0` | Reactive stores for projects, terminals, spatial layouts, ACP, and editors |
+| **Terminal Stack** | `portable-pty` + `xterm.js` + `ghostty-vt` | `0.9` / `6.1-beta` / vendored | WebGL/DOM terminal rendering + host-side Zig `ghostty-vt` screen observer |
+| **AI & MCP Protocols** | `agent-client-protocol` + `rmcp` | `1.3` / `3.4.0` | Vendor-neutral ACP chat orchestration + host MCP server & `se-mcp` stdio bridge |
+| **Remote & Transport** | `axum` + `quinn` (QUIC) + `ssh2` | `0.8` / `0.11` / `0.9` | HTTP/WS server, QUIC relay (`se-transport`/`se-relay`), H.264 screen stream, SSH |
+| **Editors & Rich Text** | CodeMirror 6 + BlockNote + Mermaid | `6.x` / `0.46.2` / `11.14` | Code buffers, rich Markdown editing, inline diagrams, and streaming markdown |
+| **iOS Companion** | SwiftUI + SwiftTerm | Xcode 26 / iOS 26 | Native `SeRemote` client (`com.se-manager.remote`) with 150 ms phone-fit PTY resize |
+| **Linting & Testing** | Biome + Vitest + Bats | `2.4.16` / `4.1.6` / `1.13` | Formatting/linting (migrated from ESLint), unit/parity tests, and shell installer tests |
 
-## Project Classification
+## Rust Workspace Crates (`src-tauri/crates/`)
 
-- **Repository Type:** Monolith
-- **Project Type(s):** Desktop Application
-- **Primary Language(s):** TypeScript, TSX, Rust
-- **Architecture Pattern:** Layered desktop application with service adapters, state stores, and native command bridge
+| Crate Group | Crates | Responsibility |
+| :--- | :--- | :--- |
+| **Foundation & Transport** | `se-foundation`, `se-ipc`, `se-transport`, `se-relay` | Brand seam, local core IPC wire protocol, QUIC transport codecs, and remote relay |
+| **Terminal & Observation** | `se-pty`, `se-terminal-core`, `se-quick-terminal`, `se-ghostty-vt`, `se-ghostty-observer`, `se-screen-protocol` | PTY lifecycle, out-of-process terminal core, quick folder terminals, and Zig `ghostty-vt` screen state tracking |
+| **Agents & MCP** | `se-agent-session`, `se-mcp-bridge` | Durable conversation contracts, legacy migration, and lean stdio-to-gateway MCP bridging |
+| **Plugin Platform** | `se-plugin-abi`, `se-plugin-protocol`, `se-plugin-host`, `se-plugin-example`, `qin-board-plugin` | Out-of-process plugin execution, floating window protocol, and multi-level unit topology board |
 
-## Technology Stack Summary
+## Key Architectural Invariants
 
-| Category           | Technology                       | Version                          | Justification                                                                       |
-| ------------------ | -------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------- |
-| Desktop Runtime    | Tauri                            | 2.x                              | Native desktop shell, window management, plugin integration, updater support        |
-| Native Backend     | Rust                             | edition 2021 / rust-version 1.77 | PTY lifecycle, browser webviews, migration manager, shell detection, OS integration |
-| Frontend UI        | React                            | 18.3.1                           | Main renderer UI                                                                    |
-| Language           | TypeScript                       | 5.8.3                            | Typed frontend codebase                                                             |
-| Build Tool         | Vite                             | 5.4.19                           | Web asset build and dev server                                                      |
-| Routing            | React Router                     | 6.30.1                           | Hash-based application routing                                                      |
-| Async/Data         | TanStack React Query             | 5.83.0                           | Query client infrastructure                                                         |
-| State Management   | Zustand                          | 5.0.9                            | App, workspace, terminal, editor, browser, and updater state                        |
-| Styling            | Tailwind CSS                     | 3.4.17                           | Utility-first styling                                                               |
-| UI Kit             | Radix UI + shadcn/ui             | mixed                            | Reusable UI primitives and wrappers                                                 |
-| Terminal Rendering | xterm.js                         | 6.1 beta                         | Terminal emulation in renderer                                                      |
-| PTY Bridge         | portable-pty + Se PtyManager | 0.9 / in-tree                    | Native PTY process management, replay, claims, and lifecycle                         |
-| Forms/Validation   | react-hook-form + zod            | 7.61.1 / 3.25.76                 | Input handling and schema validation                                                |
-| Rich Text / Docs   | BlockNote + Mermaid + CodeMirror | mixed                            | Markdown, rich editing, diagrams, code editing                                      |
-| Testing            | Vitest + Testing Library + jsdom | 4.0.16 / 16.3.1 / 27.4.0         | Renderer unit and integration tests                                                 |
-| Quality            | ESLint                           | 9.32.0                           | Linting and CI validation                                                           |
-
-## Key Features
-
-- Project-based workspace organization (live PTYs survive project switches)
-- Multiple terminal sessions with persistence and restore
-- ACP agent chat (Cursor / Codex / Claude / OpenCode and other ACP agents)
-- Skills Hub: catalog, project, repair; remote GitHub/npm/URL install to Global or a chosen project
-- Shared-live remote access, HTTP reverse-tunnel QR pairing, `se-server`, native iOS companion
-- Memory index over local agent history; scheduled tasks
-- English and Simplified Chinese UI
-- Pane-based workspace layout with terminal, browser, and editor tabs
-- Embedded browser tabs backed by child webviews
-- Annotation tooling for browser capture/export workflows
-- File explorer and live file watching
-- Command history and snapshot management
-- Configurable keyboard shortcuts and preferences
-- Auto-update infrastructure with signed artifacts
-- Cross-platform packaging for Windows, Linux, and macOS
-
-## Architecture Highlights
-
-- **Dual renderer bootstrap:** browser-safe `App.tsx` and Tauri-first `TauriApp.tsx`
-- **Runtime adapter layer:** `src/renderer/lib/` isolates Tauri-specific APIs from UI components
-- **Store-driven UI:** Zustand stores model projects, terminals, workspace panes, editor tabs, browser sessions, updater state, and settings
-- **Native command boundary:** Tauri commands in `src-tauri/src/commands.rs` expose PTY, browser tab, migration, and tracker capabilities through a consistent `IpcResult<T>` shape
-- **Specialized native managers:** `PtyManager`, `BrowserTabManager`, `MigrationManager`, plus CWD/Git/exit-code trackers
-- **Release discipline:** GitHub Actions validate lint/typecheck/tests/Rust checks and build signed updater artifacts
-
-## Development Overview
-
-### Prerequisites
-
-- Bun 1.3+
-- Rust toolchain (`rustup`, `cargo`, `rustc`)
-- Platform-specific Tauri dependencies from the README
-
-### Getting Started
-
-Install dependencies with `bun install`, then run `bun run dev` to launch the Tauri app in development mode. The frontend is built with a Tauri-specific Vite config and served to the hidden startup window before the app shows itself.
-
-### Key Commands
-
-- **Install:** `bun install`
-- **Dev:** `bun run dev`
-- **Build:** `bun run build`
-- **Test:** `bun run test`
-
-## Repository Structure
-
-The repository is centered around a single app root. The TypeScript renderer owns the interface and local interaction model, `src/shared` contains reusable contracts, and `src-tauri` holds native runtime capabilities, packaging metadata, and resources. Supporting docs live in `docs/`, while CI automation is defined in `.github/workflows/`.
-
-## Documentation Map
-
-For detailed information, see:
-
-- [index.md](./index.md) - Master documentation index
-- [architecture.md](./architecture.md) - Detailed architecture
-- [source-tree-analysis.md](./source-tree-analysis.md) - Directory structure
-- [development-guide.md](./development-guide.md) - Development workflow
-
----
-
-_Generated using BMAD Method `document-project` workflow_
+1. **Four-Surface Parity**: Desktop Tauri, Desktop Shared-Live Host, standalone `se-server`, and Browser UI share host services in Rust and transport facades in `src/renderer/lib/`.
+2. **Non-Destructive Project Switching & Quit-Survival**: Project navigation never terminates live PTYs; standard app quit leaves background cores alive for re-adoption on next launch.
+3. **Strict Lazy `acp-core`**: ACP core and external coding agent processes launch strictly on user action, preventing idle process storms.
+4. **Zero-Trust Capability Gateway**: All 403 registered host operations classify exposure (`OPEN`, `OPEN-REDACTED`, `SECRET-EXCLUDED`, `INTERNAL`) and enforce caller scope on the host (`check_catalog.py` enforces `unclassified: 0`).

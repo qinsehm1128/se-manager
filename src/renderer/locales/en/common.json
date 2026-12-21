@@ -220,7 +220,7 @@
       "collisionTitle": "Overwrite unmanaged collision?",
       "fallbackDescription": "Symlink is unavailable. Confirm to copy the canonical skill into the provider root.",
       "collisionDescription": "A different digest already occupies this canonical path. Confirm to replace the unmanaged file.",
-      "writeDescription": "This writes only Termul-owned canonical files and recorded projections. Unmanaged files are left unchanged.",
+      "writeDescription": "This writes only Se Manager-owned canonical files and recorded projections. Unmanaged files are left unchanged.",
       "confirm": "Confirm",
       "cancel": "Cancel"
     },

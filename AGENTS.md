@@ -9,7 +9,7 @@ Se is a Tauri 2 desktop application with a React/TypeScript renderer and Rust ru
 
 ## Policy
 
-- Target PRs to `dev`. Before opening one, search open and closed PRs for duplicates, follow `.github/PULL_REQUEST_TEMPLATE.md`, submit one real problem per PR, and obtain human approval of the complete diff.
+- Target PRs to `main`. Before opening one, search open and closed PRs for duplicates, follow `.github/PULL_REQUEST_TEMPLATE.md`, submit one real problem per PR, and obtain human approval of the complete diff.
 - Do not force-push merely to retrigger CI or ask maintainers to bypass failed checks; fix failures and address or technically rebut review findings.
 - Add durable boundary and failure logs for every new feature or flow using `log` for desktop Rust, `tracing` for `se-server`, or `src/renderer/lib/log-api.ts` for renderer code; never log secrets or credentials.
 

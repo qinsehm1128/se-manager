@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run from the repository root even when called from another directory.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-readonly target_dir=/Users/qs/project/me/termul/src-tauri/target
+readonly target_dir="${CARGO_TARGET_DIR:-$PWD/src-tauri/target}"
 export SE_PLUGIN_TEST_ARTIFACTS="$target_dir/plugin-test-artifacts"
 
 case "$(uname -s)" in
@@ -16,20 +16,20 @@ esac
 # Cargo overwrites the same debug library for each variant. Preserve each one
 # immediately after its build, before requesting the next feature set.
 mkdir -p "$SE_PLUGIN_TEST_ARTIFACTS"/{normal,fault,upgrade}
-command cargo build --manifest-path src-tauri/Cargo.toml --target-dir /Users/qs/project/me/termul/src-tauri/target -p se-plugin-example --lib --locked
+command cargo build --manifest-path src-tauri/Cargo.toml --target-dir "$target_dir" -p se-plugin-example --lib --locked
 cp "$target_dir/debug/$library" "$SE_PLUGIN_TEST_ARTIFACTS/normal/$library"
-command cargo build --manifest-path src-tauri/Cargo.toml --target-dir /Users/qs/project/me/termul/src-tauri/target -p se-plugin-example --lib --locked --features test-hooks
+command cargo build --manifest-path src-tauri/Cargo.toml --target-dir "$target_dir" -p se-plugin-example --lib --locked --features test-hooks
 cp "$target_dir/debug/$library" "$SE_PLUGIN_TEST_ARTIFACTS/fault/$library"
-command cargo build --manifest-path src-tauri/Cargo.toml --target-dir /Users/qs/project/me/termul/src-tauri/target -p se-plugin-example --lib --locked --features upgrade-fixture
+command cargo build --manifest-path src-tauri/Cargo.toml --target-dir "$target_dir" -p se-plugin-example --lib --locked --features upgrade-fixture
 cp "$target_dir/debug/$library" "$SE_PLUGIN_TEST_ARTIFACTS/upgrade/$library"
 
 bash scripts/test-plugin-web-ui.sh
 
-command cargo test --manifest-path src-tauri/Cargo.toml --target-dir /Users/qs/project/me/termul/src-tauri/target -p se-plugin-host --test plugin_e2e --locked -- --nocapture
+command cargo test --manifest-path src-tauri/Cargo.toml --target-dir "$target_dir" -p se-plugin-host --test plugin_e2e --locked -- --nocapture
 
 # Real Plugin Core context/feedback/contribution RPCs and process isolation.
 if [[ -f src-tauri/tests/plugin_core_smoke.rs ]]; then
-  command cargo test --manifest-path src-tauri/Cargo.toml --target-dir /Users/qs/project/me/termul/src-tauri/target -p se-manager --test plugin_core_smoke --locked -- --nocapture
+  command cargo test --manifest-path src-tauri/Cargo.toml --target-dir "$target_dir" -p se-manager --test plugin_core_smoke --locked -- --nocapture
 fi
 
 # P5: public renderer stores/components consume the same host UI contracts;

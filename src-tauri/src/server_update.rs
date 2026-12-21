@@ -272,7 +272,10 @@ pub fn select_platform_record<'a>(
 /// repo is rejected so a compromised manifest can't redirect the server at an
 /// attacker-controlled binary (the signature check would still catch a forged
 /// binary, but rejecting the origin is defense-in-depth).
-const ALLOWED_BINARY_URL_PREFIX: &str = "https://github.com/qinsehm1128/termul-new/";
+const ALLOWED_BINARY_URL_PREFIXES: &[&str] = &[
+    "https://github.com/qinsehm1128/se-manager/",
+    "https://github.com/qinsehm1128/termul-new/",
+];
 
 /// Cap on a downloaded server binary so a manifest endpoint that lies about
 /// Content-Length (or omits it) can't exhaust memory. 200 MiB is generous for
@@ -296,8 +299,15 @@ fn http_client() -> &'static reqwest::Client {
 
 /// Reject a server-binary download URL outside the termul GitHub origin.
 pub fn validate_binary_url(url: &str) -> Result<()> {
-    if !url.trim().starts_with(ALLOWED_BINARY_URL_PREFIX) {
-        bail!("server binary url {url} is outside the allowed origin {ALLOWED_BINARY_URL_PREFIX}");
+    let trimmed = url.trim();
+    if !ALLOWED_BINARY_URL_PREFIXES
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+    {
+        bail!(
+            "server binary url {url} is outside the allowed origin {}",
+            ALLOWED_BINARY_URL_PREFIXES[0]
+        );
     }
     Ok(())
 }
@@ -793,9 +803,13 @@ mod tests {
     #[test]
     fn validate_binary_url_accepts_github_origin() {
         validate_binary_url(
+            "https://github.com/qinsehm1128/se-manager/releases/download/nightly/se-server",
+        )
+        .expect("canonical se-manager github origin accepted");
+        validate_binary_url(
             "https://github.com/qinsehm1128/termul-new/releases/download/nightly/se-server",
         )
-        .expect("github origin accepted");
+        .expect("legacy origin accepted across repository rename");
     }
 
     #[test]

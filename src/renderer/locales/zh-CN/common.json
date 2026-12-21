@@ -220,7 +220,7 @@
       "collisionTitle": "覆盖未管理的冲突文件？",
       "fallbackDescription": "当前无法创建符号链接。确认后将把规范技能复制到提供方目录。",
       "collisionDescription": "规范路径中已有不同摘要的文件。确认后将替换这个未管理文件。",
-      "writeDescription": "此操作只会写入 Termul 管理的规范文件和投影记录，不会修改未管理文件。",
+      "writeDescription": "此操作只会写入 Se Manager 管理的规范文件和投影记录，不会修改未管理文件。",
       "confirm": "确认",
       "cancel": "取消"
     },

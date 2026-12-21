@@ -1,209 +1,88 @@
 # Contributing to Se Manager
 
-Thank you for your interest in contributing to **Se Manager**. The GitHub repository is still named `termul-new`; the product, docs, and bundle id are Se.
-
-This document provides guidelines and instructions for contributing.
+Thank you for your interest in contributing to **Se Manager**! This document outlines the development workflow, quality gates, and release conventions for the repository.
 
 ## Code of Conduct
 
-By participating in this project, you agree to maintain a respectful and inclusive environment for everyone.
+By participating in this project, you agree to maintain a respectful, constructive, and inclusive environment for everyone.
 
-## How to Contribute
+## Reporting Bugs & Suggesting Features
 
-### Reporting Bugs
+1. Search [existing issues](https://github.com/qinsehm1128/termul-new/issues) (open and closed) to avoid duplicates.
+2. Test against the latest release (`v0.19.18+`) to confirm the behavior still reproduces.
+3. Include your OS, architecture, **Bun** version, **Rust** version (if building from source), reproduction steps, and relevant logs (never paste tokens, keys, or secrets).
 
-Before submitting a bug report:
+## Pull Request Workflow
 
-1. Check the [existing issues](https://github.com/qinsehm1128/termul-new/issues) to avoid duplicates
-2. Use the latest version to see if the bug still exists
+### 1. Setup
 
-When submitting a bug report, include:
-
-- A clear, descriptive title
-- Steps to reproduce the issue
-- Expected behavior vs actual behavior
-- Your environment (OS, Node.js version, etc.)
-- Screenshots if applicable
-- Error messages or logs
-
-### Suggesting Features
-
-Feature requests are welcome! Please:
-
-1. Check existing issues for similar suggestions
-2. Provide a clear use case
-3. Explain why this feature would benefit users
-
-### Pull Requests
-
-#### Getting Started
-
-1. Fork the repository
-2. Clone your fork:
+1. Fork the repository and clone your fork:
    ```bash
    git clone https://github.com/YOUR_USERNAME/termul-new.git
    cd termul-new
    ```
-3. Install dependencies:
+2. Install prerequisites: **Bun 1.3+**, **Rust 1.89+**, and the platform-specific WebView/system libraries listed in [`README.md`](README.md).
+3. Install JavaScript dependencies:
    ```bash
    bun install
    ```
-4. Create a feature branch:
+4. Create a focused branch off `main` (submit **one real problem per PR**):
    ```bash
-   git checkout -b feature/your-feature-name
+   git checkout -b feat/your-feature-name
    ```
 
-#### Development Workflow
+### 2. Architectural Rules (`AGENTS.md`)
 
-1. Before making architectural or implementation changes, read `AGENTS.md` for the repository's current policies, boundaries, and known pitfalls.
-2. Make your changes
-3. Run tests:
-   ```bash
-   bun run test
-   ```
-4. Run type checking:
-   ```bash
-   bun run typecheck
-   ```
-5. Run linting:
-   ```bash
-   bun run lint
-   ```
-6. Test the app manually:
-   ```bash
-   bun run dev
-   ```
+Read [`AGENTS.md`](AGENTS.md) before writing code. Key invariants:
 
-#### Commit Guidelines
+- **Four-Surface Parity**: Evaluate every behavioral change across Tauri Desktop, Desktop Shared-Live Remote, standalone `se-server`, and Browser/Mobile UI (`src/renderer/lib/__tests__/parity-checklist.test.ts`). Keep `src/renderer/TauriApp.tsx` and `src/renderer/App.tsx` aligned.
+- **Preserve Live PTYs**: Switching projects must never kill or recreate active PTY sessions.
+- **Plugin Capability Sync**: Whenever you add, rename, remove, or change a `#[tauri::command]`, web route, emitted event, or renderer-owned user store, update `.qin-code/docs/specs/plugin-capability-catalog-spec.md` in the same commit and verify `unclassified: 0`.
+- **Rust Guardrails**: Never hold a `std::sync::MutexGuard` across `.await` (`await_holding_lock = "deny"`), never block inside `async fn`, never use bare `.unwrap()`/`.expect()` on production paths, and annotate every `unsafe` block with `// SAFETY:`.
 
-We follow conventional commit messages:
+### 3. Required Local Verification Gates
 
-- `feat:` - New feature
-- `fix:` - Bug fix
-- `docs:` - Documentation changes
-- `style:` - Code style changes (formatting, etc.)
-- `refactor:` - Code refactoring
-- `test:` - Adding or updating tests
-- `chore:` - Maintenance tasks
-
-Examples:
-
-```
-feat: add workspace export functionality
-fix: terminal not resizing correctly on window resize
-docs: update installation instructions
-```
-
-#### Submitting Your PR
-
-1. Push your branch:
-   ```bash
-   git push origin feature/your-feature-name
-   ```
-2. Open a Pull Request on GitHub
-3. Fill in the PR template with:
-   - Description of changes
-   - Related issue (if any)
-   - Screenshots (for UI changes)
-   - Testing steps
-
-### Code Style
-
-- Use TypeScript for all new code
-- Follow the existing code patterns
-- Keep components focused and single-purpose
-- Use meaningful variable and function names
-- Add comments only when the logic isn't self-evident
-
-### Project Structure
-
-```
-src/
-├── renderer/       # React frontend
-│   ├── components/ # UI components
-│   ├── hooks/      # Custom hooks
-│   ├── pages/      # Page components
-│   └── stores/     # Zustand stores
-├── shared/         # Shared types
-src-tauri/          # Tauri Rust code, configuration, and bundling
-docs/electron-old/  # Archived Electron docs and migration history
-```
-
-### Testing
-
-- Write tests for new functionality
-- Ensure existing tests pass before submitting
-- Place test files next to the code they test (e.g., `component.tsx` and `component.test.tsx`)
-
-### Documentation
-
-- Update README.md if you add new features
-- Add JSDoc comments for public APIs
-- Update type definitions as needed
-
-## Development Setup
-
-### Prerequisites
-
-- Bun 1.3+
-- Git
-
-### Running Locally
-
-> **Prerequisite:** Before running `bun run dev`, install the Rust toolchain (`rustup`, `rustc`, and `cargo`) plus any platform-specific Tauri dependencies listed in the README [Prerequisites](README.md#prerequisites) section.
+Run all applicable checks before opening a PR against `main`:
 
 ```bash
-# Install dependencies
-bun install
-
-# Start the Tauri app in development mode
-bun run dev
-
-# Run tests
-bun run test
-
-# Build for production
-bun run build
+bun run ci                                                            # Biome strict lint, format & import check
+bun run typecheck                                                     # TypeScript checks (node, web, test)
+bun run test                                                          # Vitest unit & parity suites
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+python3 .agents/skills/plugin-capability-sync/scripts/check_catalog.py # Must print unclassified: 0
+bash scripts/check-brand-residue.sh                                   # Legacy brand & frozen env-var gate
 ```
 
-### Platform Builds
+After testing or debugging locally, stop any background core processes (`--acp-core`, `--terminal-core`, `--plugin-core`, `--mcp-core`) and clean up temporary worktrees under `.qin-code/worktrees/`.
 
-> **Prerequisite:** Platform-specific Tauri builds require the Rust toolchain, the required compilation targets, and the OS dependencies documented in the README [Prerequisites](README.md#prerequisites) section.
+### 4. Commit & PR Title Conventions
 
-```bash
-bun run build:tauri:win        # Windows (x64)
-bun run build:tauri:mac-arm    # macOS (Apple Silicon)
-bun run build:tauri:mac-x64    # macOS (Intel)
-bun run build:tauri:linux      # Linux (x64)
-```
+Both commits and PR titles follow Conventional Commits with a **lowercase** subject:
 
-## Release Management (Maintainers Only)
+- `feat:` — new capability
+- `fix:` — bug fix
+- `perf:` — performance improvement
+- `refactor:` — internal restructuring without behavior change
+- `docs:` — documentation updates
+- `test:` — test additions or updates
+- `build:` / `ci:` / `chore:` — tooling, dependencies, or workflows
 
-### Creating a Release
+Fill out every section of [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) (`scripts/validate-pr-body.ts` enforces completeness in CI).
 
-Releases are automated via GitHub Actions when a version tag is pushed:
+## Repository Layout
 
-1. Ensure version numbers match in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`
-2. Push a version tag: `git tag v0.3.7 && git push origin v0.3.7`
-3. CI will build, sign, and publish a draft release
-4. Verify the release assets include `.sig` files and `latest.json`
-5. Publish the draft release
+- `src/renderer/` — Shared React 18 UI, Zustand stores, locales (`en` + `zh-CN`), and transport facades (`src/renderer/lib/`)
+- `src/shared/` — Runtime-neutral contracts and canonical/legacy brand seam (`brand.ts`)
+- `src-tauri/src/` — Rust host, `se-server`, `se-mcp`, `se-terminal-core`, ACP, memory index, skills, scheduled tasks, SSH, and plugin capability gateway
+- `src-tauri/crates/` — 17 modular Rust workspace crates (`se-pty`, `se-ghostty-vt`, `se-ghostty-observer`, `se-agent-session`, `se-plugin-host`, `se-transport`, `se-relay`, `qin-board-plugin`, etc.)
+- `ios/SeRemote/` — Native SwiftUI + SwiftTerm iOS companion app
+- `ios/landing/` — Standalone Cloudflare Pages marketing site
+- `docs/` — Architecture, API contracts, shortcuts, deployment, and plugin development guides
 
-### Signing Key Management
+## Release Management (Maintainers)
 
-Update signing is secured with a minisign keypair. The public key is embedded in the app under `bundle.createUpdaterArtifacts` / `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`, and the private key is stored in the GitHub secret `TAURI_SIGNING_PRIVATE_KEY`.
-
-**Important**: If you need to rotate signing keys, follow the procedure documented in [docs/auto-update-release-verification.md](docs/auto-update-release-verification.md#key-rotation-procedure). The key rotation must ship the new public key in a release signed with the old key BEFORE rotating the private key in CI, otherwise existing users will fail to verify future updates.
-
-Current key ID: `B7E0282B828EF719`
-
-This project uses its own signing keypair, generated when it was split off from the
-upstream project. It is unrelated to the upstream key (`6E47FAD95783D992`), so builds
-produced here cannot be verified against upstream releases and vice versa — which is
-the intended isolation for an independent project.
-
-## Questions?
-
-Feel free to open an issue for any questions or concerns.
-
-Thank you for contributing!
+1. Align versions across `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` (`bun scripts/align-version.ts`).
+2. Push a SemVer tag (for example `git tag v0.19.19 && git push origin v0.19.19`).
+3. `.github/workflows/release.yml` builds all desktop targets and `se-server`, verifies macOS Developer ID signing and notarization, merges minisign updater manifests into `latest.json`, and publishes the release.
+4. For signing secrets, updater platform keys, and key-rotation precautions (`B7E0282B828EF719`), see [`docs/deployment-guide.md`](docs/deployment-guide.md).

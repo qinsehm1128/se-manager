@@ -121,7 +121,6 @@ ALLOWED_PATHS+=(
 # rename the file under D5 (same trigger as T-D06).
 # --------------------------------------------------------------------------
 ALLOWED_PATHS+=(
-  'config.toml'
   'docs/borrowing/README.md'
   'docs/borrowing/grok-bot-borrowing-plan.md'
   'docs/borrowing/nyaterm-borrowing-plan.md'
@@ -149,10 +148,10 @@ ALLOWED_SITES=(
   # -- iOS compatibility reads. Six `legacy*` constants, each read-only, each
   #    naming a key or directory already on a paired phone. Swift has no
   #    cross-module brand seam, so the value is spelled at the read site.
-  'ios/SeRemote/SeRemote/App/AppSettings.swift:46:legacyLanguageKey = "termul.app.language"'
-  'ios/SeRemote/SeRemote/App/AppSettings.swift:47:legacyAppearanceKey = "termul.app.appearance"'
-  'ios/SeRemote/SeRemote/Chat/ChatTranscriptCache.swift:127:legacyDirectoryName = "TermulRemote"'
-  'ios/SeRemote/SeRemote/Models/ConnectionStore.swift:20:legacyStorageKey = "termul.remote.savedLinks"'
+  'ios/SeRemote/SeRemote/App/AppSettings.swift:74:legacyLanguageKey = "termul.app.language"'
+  'ios/SeRemote/SeRemote/App/AppSettings.swift:75:legacyAppearanceKey = "termul.app.appearance"'
+  'ios/SeRemote/SeRemote/Chat/ChatTranscriptCache.swift:192:legacyDirectoryName = "TermulRemote"'
+  'ios/SeRemote/SeRemote/Models/ConnectionStore.swift:38:legacyStorageKey = "termul.remote.savedLinks"'
   'ios/SeRemote/SeRemote/Networking/KeychainStore.swift:10:legacyService = "com.termul.remote.pairing"'
   'ios/SeRemote/SeRemote/Terminal/TerminalTextScale.swift:10:legacyStorageKey = "termul.companion.terminalTextScale"'
 
@@ -174,14 +173,14 @@ ALLOWED_SITES=(
   'biome.json:17:"!**/.termul"'
   'biome.json:21:"!ios/TermulRemoteTests/Fixtures/legacy-brand"'
   '.gitignore:95:.termul/'
-  '.gitignore:125:# `gitignore` file and `.termul/` tree are the contract under test. The'
-  '.gitignore:128:!/src-tauri/tests/fixtures/legacy-brand/fake-user-repo/.termul/'
+  '.gitignore:126:# `gitignore` file and `.termul/` tree are the contract under test. The'
+  '.gitignore:129:!/src-tauri/tests/fixtures/legacy-brand/fake-user-repo/.termul/'
 
   # -- Tauri fs scope. `$HOME/**` already covers everything below home; these
   #    two entries exist to name the pre-rename roots explicitly so a reviewer
   #    can see migration reads are still permitted.
-  'src-tauri/capabilities/default.json:39:{ "path": "$APPDATA/termul/**" }'
-  'src-tauri/capabilities/default.json:41:{ "path": "$HOME/.termul/**" }'
+  'src-tauri/capabilities/default.json:38:{ "path": "$APPDATA/termul/**" }'
+  'src-tauri/capabilities/default.json:40:{ "path": "$HOME/.termul/**" }'
 
   # -- migration inputs. The detector looks for the pre-rename store file, and
   #    the legacy binding hash is a domain separator over data already written;
@@ -204,8 +203,8 @@ ALLOWED_SITES=(
   #    migration note, a lesson recorded in a test header, a comment saying
   #    which value is legacy. Rewriting these to the new spelling would delete
   #    the very fact they exist to record.
-  'src-tauri/src/remote/tunnel/frp.rs:222:/// The obvious "fix" — `assert!(toml.contains("name = \"termul\""))` — would be'
-  'src-tauri/src/remote/tunnel/frp.rs:224:/// `render_frpc_toml`, so one `sed s/termul/se-manager/g` rewrites both and the'
+  'src-tauri/src/remote/tunnel/frp.rs:223:/// The obvious "fix" — `assert!(toml.contains("name = \"termul\""))` — would be'
+  'src-tauri/src/remote/tunnel/frp.rs:225:/// `render_frpc_toml`, so one `sed s/termul/se-manager/g` rewrites both and the'
   'scripts/mobile-host-probe.ts:351:if (/se-manager|se-server|termul/i.test(line)) named.add(port)'
   'scripts/tests/artifact-name-derivation.test.ts:16:* the loudest one — it was `termul`, matching neither upstream, and was carried'
   'scripts/tests/artifact-name-derivation.test.ts:115:// Ledger entry struck by T-B04. The cask token was `termul` — neither the'
@@ -213,9 +212,9 @@ ALLOWED_SITES=(
   'scripts/tests/ios-legacy-brand-parity.test.ts:344:// inferred — `TermulRemote.app/Info.plist` carried'
   'scripts/tests/ios-legacy-brand-parity.test.ts:345:// `CFBundleDisplayName = Termul` next to localized tables reading `Se`.'
   'scripts/tests/brand-mirror-parity.test.ts:7:* `termul-plan` in Rust while TypeScript — the side that actually writes the'
-  'src/renderer/components/ProjectSidebar.tsx:150:// The footer label used to hard-code "Termul v0.4.10" — both the brand and'
-  'src/renderer/features/agent-session/chat/ChatMessage.test.tsx:98:href="termul-file-path:src%2Frenderer%2FApp.tsx%3A42"'
-  'src/renderer/components/terminal/terminal-webgl-repair.ts:150:* See .workflow/sessions/20260824-ralph-termul-leftover-glyphs/dod-amendment-01.md'
+  'src/renderer/components/ProjectSidebar.tsx:175:// The footer label used to hard-code "Termul v0.4.10" — both the brand and'
+  'src/renderer/features/agent-session/chat/ChatMessage.test.tsx:135:href="termul-file-path:src%2Frenderer%2FApp.tsx%3A42"'
+  'src/renderer/components/terminal/terminal-webgl-repair.ts:263:* See .workflow/sessions/20260824-ralph-termul-leftover-glyphs/dod-amendment-01.md'
 
   # -- the two on-disk store files are STILL named for the old brand, and are
   #    named correctly here. Renaming them needs a file-level migration: the
@@ -245,7 +244,7 @@ ALLOWED_SITES=(
   # -- `deepLinkScheme` has not flipped (it is still `termul` in both brand
   #    tables). These two describe that state accurately.
   'ios/README.md:21:Deep link: `se://open?url=<percent-encoded-access-url>`. Encode the `#access_token` frag'
-  'ios/SeRemote/SeRemote/Models/RemoteLink.swift:97:/// The pre-rename `termul` scheme is deliberately absent, not forgotten.'
+  'ios/SeRemote/SeRemote/Models/RemoteLink.swift:349:/// The pre-rename `termul` scheme is deliberately absent, not forgotten.'
 
   # -- a captured scan artifact holding the author's local path at capture
   #    time. Rewriting it would falsify the record.
@@ -254,9 +253,9 @@ ALLOWED_SITES=(
 
   # -- final pass: sites whose matched text carries quotes; pinned on a
   #    quote-free substring so the entry stays readable.
-  'src/shared/types/conversation.types.ts:150:termul'
-  'src/shared/types/conversation.types.ts:154:termul'
-  'src/renderer/components/ProjectSidebar.tsx:1827:termul-ssh-panel-height'
+  'src/shared/types/conversation.types.ts:167:termul'
+  'src/shared/types/conversation.types.ts:171:termul'
+  'src/renderer/components/ProjectSidebar.tsx:2016:termul-ssh-panel-height'
   'src/renderer/lib/tauri-session-api.ts:29:termul-sessions.json'
   'src/renderer/lib/tauri-persistence-api.ts:4:termul-data.json'
   'src/renderer/features/agent-session/chat/chat-markdown-file-links.ts:15:termul-file-path:'
@@ -265,12 +264,6 @@ ALLOWED_SITES=(
   'src/renderer/lib/__tests__/tauri-session-api.web.test.ts:7:* `termul-sessions.json::sessions/auto-save`), matching the spec'
   'src/renderer/lib/__tests__/tauri-session-api.web.test.ts:41:termul-sessions.json'
 
-  # -- upstream fork gate. `mannnrachman/termul` is a different repository;
-  #    these guards exist to keep the workflow from running in forks.
-  ".github/workflows/fork-monitor.yml:25:mannnrachman/termul"
-  ".github/workflows/fork-monitor.yml:53:mannnrachman/termul"
-  ".github/workflows/fork-monitor.yml:96:mannnrachman/termul"
-  ".github/workflows/fork-monitor.yml:122:mannnrachman/termul"
 )
 
 # --------------------------------------------------------------------------
@@ -288,7 +281,15 @@ OUT_OF_SCOPE=(
   #      changing it would point release/update traffic at nothing.
   'package.json:qinsehm1128/termul-new'
   'README.md:qinsehm1128/termul-new'
-  'CONTRIBUTING.md:(qinsehm1128/termul-new|YOUR_USERNAME/termul|cd termul$)'
+  'README.zh-CN.md:(qinsehm1128/termul-new|gnoviawan/termul|cd termul-new)'
+  'docs/index.md:termul-new'
+  'docs/project-overview.md:qinsehm1128/termul-new'
+  'src-tauri/tauri.conf.canary.json:qinsehm1128/termul-new'
+  'src-tauri/src/remote/tunnel/se_relay.rs:qinsehm1128/termul-new'
+  'scripts/canary-profile.mjs:qinsehm1128/termul-new'
+  'scripts/release/component-identity-release.test.ts:qinsehm1128/termul-new'
+  'scripts/rename-repo-to-se-manager.sh:termul-new'
+  'CONTRIBUTING.md:(qinsehm1128/termul-new|YOUR_USERNAME/termul|cd termul(-new)?$)'
   'src-tauri/tauri.conf.json:qinsehm1128/termul-new'
   'src-tauri/src/lib.rs:qinsehm1128/termul-new'
   'src-tauri/src/updater_api.rs:qinsehm1128/termul-new'
@@ -319,34 +320,34 @@ OUT_OF_SCOPE=(
 
   # ---- Class C: UPSTREAM repository. `gnoviawan/termul` is the project this
   #      codebase derives from. It MUST STAY — it is attribution, not residue.
-  'landing/src/data/contributors.ts:gnoviawan/termul'
-  'landing/scripts/sync-contributors.ts:gnoviawan/termul'
+  'ios/landing/src/data/contributors.ts:gnoviawan/termul'
+  'ios/landing/scripts/sync-contributors.ts:gnoviawan/termul'
 
   # ---- Class D: `termul.dev` — the live production domain. Domain migration is
   #      out of scope in policy.json; these are canonical URLs, sitemap entries
   #      and OG tags that must keep resolving.
-  'landing/index.html:termul\.dev'
-  'landing/public/robots.txt:termul\.dev'
-  'landing/public/sitemap.xml:termul\.dev'
-  'landing/react-ssg.config.ts:termul\.dev'
-  'landing/README.md:termul\.dev'
-  'landing/tests/testimonials-api.test.ts:termul\.dev'
+  'ios/landing/index.html:termul\.dev'
+  'ios/landing/public/robots.txt:termul\.dev'
+  'ios/landing/public/sitemap.xml:termul\.dev'
+  'ios/landing/react-ssg.config.ts:termul\.dev'
+  'ios/landing/README.md:termul\.dev'
+  'ios/landing/tests/testimonials-api.test.ts:termul\.dev'
 
   # ---- Class E: landing asset filenames. Renaming these needs a `git mv` of
   #      binaries plus a Cloudflare cache purge; deferred with T-B07.
-  'landing/index.html:(bg-termul\.webp|termulmock\.png|termul\.svg)'
-  'landing/src/components/sections/Hero.tsx:(bg-termul\.webp|termulmock\.png|termul\.svg)'
-  'landing/src/components/ui/Logo.tsx:termul\.svg'
-  'landing/src/data/features.ts:(bg-termul\.webp|termulmock\.png|termul\.svg)'
-  'landing/src/lib/links.ts:qinsehm1128/termul-new'
+  'ios/landing/index.html:(bg-termul\.webp|termulmock\.png|termul\.svg)'
+  'ios/landing/src/components/sections/Hero.tsx:(bg-termul\.webp|termulmock\.png|termul\.svg)'
+  'ios/landing/src/components/ui/Logo.tsx:termul\.svg'
+  'ios/landing/src/data/features.ts:(bg-termul\.webp|termulmock\.png|termul\.svg)'
+  'ios/landing/src/lib/links.ts:qinsehm1128/termul-new'
 
   # ---- Class A (cont.): the same live repository, reached from files the
   #      register did not name yet. Each URL resolves today; repointing it
   #      would break a download, a release link or a tap lookup.
   'README.md:(gnoviawan/termul|cd termul-new)'
   'docs/deployment-guide.md:(qinsehm1128/termul-new|homebrew-termul-new)'
-  'landing/index.html:qinsehm1128/termul-new'
-  'landing/scripts/sync-contributors.ts:qinsehm1128/termul-new'
+  'ios/landing/index.html:qinsehm1128/termul-new'
+  'ios/landing/scripts/sync-contributors.ts:qinsehm1128/termul-new'
   'src/renderer/App.test.tsx:qinsehm1128/termul-new'
   'src/renderer/lib/__tests__/tauri-opener-api.web.test.ts:qinsehm1128/termul-new'
 
@@ -357,7 +358,7 @@ OUT_OF_SCOPE=(
   # ---- Class F: `@termulmanager` is an unregistered social handle. Pointing it
   #      at `@semanager` before that handle is registered would publish a dead
   #      link, so it stays until the handle exists.
-  'landing/index.html:@termulmanager'
+  'ios/landing/index.html:@termulmanager'
 )
 
 # --------------------------------------------------------------------------

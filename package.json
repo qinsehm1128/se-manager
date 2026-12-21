@@ -2,7 +2,7 @@
   "name": "se-manager",
   "productName": "Se Manager",
   "version": "0.19.18",
-  "description": "Project-aware terminal that treats workspaces as first-class citizens",
+  "description": "Project-first workspace for terminals, ACP coding agents, spatial layouts, native plugins, and remote pairing",
   "author": "qinsehm1128",
   "contributors": [
     "gnoviawan (original author)",

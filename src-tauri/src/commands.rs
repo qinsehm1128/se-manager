@@ -6270,7 +6270,7 @@ async fn oauth_callback_listener(
     } else {
         (
             "400 Bad Request",
-            "Authorization failed. Return to Termul and retry.",
+            "Authorization failed. Return to Se Manager and retry.",
         )
     };
     let html = format!("<!doctype html><html><body><p>{body}</p></body></html>");
