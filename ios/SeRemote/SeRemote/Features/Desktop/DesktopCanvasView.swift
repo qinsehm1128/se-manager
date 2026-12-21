@@ -111,6 +111,23 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     var onZoomChanged: ((CGFloat) -> Void)?
     var onAutoSwitchDisplay: ((String, CGPoint) -> Void)?
     var onNeedsKeyframe: (() -> Void)?
+    /// Registration token in the shared direct frame sink (video frames
+    /// arrive here without a SwiftUI pass). Main canvas and fullscreen each own one.
+    private var frameSinkToken: UUID?
+    /// Geometry the last layout was computed for; drives change-gated layout.
+    private var laidOutImageSize = CGSize.zero
+    private var laidOutBounds: CGRect = .zero
+    private var laidOutContentMode: DesktopCanvasContentMode = .fit
+    private var laidOutViewportKey: String = ""
+    private var appliedAccessibilityInput: Bool?
+    /// Highest frame rate the display link may run at (ProMotion 120 Hz when the
+    /// preset asks for 120 fps; 60 Hz otherwise).
+    var preferredDisplayRate: Int = 60 {
+        didSet {
+            guard preferredDisplayRate != oldValue, let displayLink else { return }
+            applyFrameRateRange(to: displayLink)
+        }
+    }
 
     private var viewport: DesktopLocalViewport {
         get { displayID.flatMap { viewports[$0] } ?? DesktopLocalViewport(contentMode: canvasContentMode) }
@@ -210,13 +227,83 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleForegroundReturn),
             name: UIApplication.didBecomeActiveNotification, object: nil)
+        // Direct frame delivery: the worker's MainActor hop lands here without
+        // going through SwiftUI. Weakly held, so dismantle needs no bookkeeping.
+        frameSinkToken = DesktopFrameSinkRegistry.shared.register(self)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
         // UIView is MainActor-isolated; deinit is nonisolated in Swift 6.
-        MainActor.assumeIsolated { stopMomentum() }
+        MainActor.assumeIsolated {
+            stopMomentum()
+            if let frameSinkToken { DesktopFrameSinkRegistry.shared.unregister(id: frameSinkToken) }
+        }
+    }
+
+    // MARK: - Direct frame delivery (bypasses SwiftUI)
+
+    /// Enqueues a decoded video frame straight into `AVSampleBufferDisplayLayer`.
+    /// No `@Observable` write, no `updateUIView`, no `setNeedsLayout()`: the
+    /// layer keeps its last computed frame and only the pixel buffer changes.
+    /// The retained `enqueuedPixelBuffer` keeps the CALayer loupe working.
+    func enqueueDirectFrame(_ sampleBuffer: CMSampleBuffer, size: CGSize) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if displayLayer.status == .failed {
+            // Failed layers must be rebuilt before accepting new frames.
+            displayLayer.flush()
+            onNeedsKeyframe?()
+        }
+        let key = UnsafeMutableRawPointer(Unmanaged.passUnretained(pixelBuffer).toOpaque())
+        guard enqueuedBufferKey != key else { return }
+        enqueuedBufferKey = key
+        enqueuedPixelBuffer = pixelBuffer
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !videoDisplayed {
+            // First video frame: retire any JPEG composite underneath it.
+            frameLayer.contents = nil
+            displayLayer.isHidden = false
+        }
+        displayLayer.enqueue(sampleBuffer)
+        CATransaction.commit()
+        videoDisplayed = true
+        // A resolution change re-lays out the surface once (cheap, rare).
+        if size != imageSize, size != .zero {
+            imageSize = size
+            setNeedsLayout()
+        }
+    }
+
+    /// JPEG tiles (3–5 fps) still go through CALayer.contents, directly.
+    func enqueueDirectImage(_ image: CGImage) {
+        flushVideoLayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frameLayer.contents = image
+        CATransaction.commit()
+        videoDisplayed = false
+        let size = CGSize(width: image.width, height: image.height)
+        if size != imageSize, size != .zero {
+            imageSize = size
+            setNeedsLayout()
+        }
+    }
+
+    /// Empties both surfaces (display switch, disconnect, revoke).
+    func clearDirectFrame() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        flushVideoLayer()
+        frameLayer.contents = nil
+        CATransaction.commit()
+        videoDisplayed = false
+    }
+
+    /// Whether neither the video nor the JPEG surface holds a frame (tests).
+    var directFrameIsEmpty: Bool {
+        !videoDisplayed && enqueuedPixelBuffer == nil && frameLayer.contents == nil
     }
 
     func configure(
@@ -283,13 +370,27 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
             pointerController?.updateRenderedImageSize(viewport.imageRect(in: bounds, imageSize: frameSize == .zero ? imageSize : frameSize).size)
         }
         accessibilityValue = acceptsInput ? String(localized: "Controlling") : String(localized: "View only")
-        accessibilityCustomActions = acceptsInput ? [
-            UIAccessibilityCustomAction(name: String(localized: "Left click"), target: self, selector: #selector(accessibleClick)),
-            UIAccessibilityCustomAction(name: String(localized: "Right click"), target: self, selector: #selector(accessibleRightClick)),
-            UIAccessibilityCustomAction(name: String(localized: "Middle click"), target: self, selector: #selector(accessibleMiddleClick)),
-            UIAccessibilityCustomAction(name: String(localized: "Show keyboard"), target: self, selector: #selector(accessibleKeyboard))
-        ] : []
-        setNeedsLayout()
+        // Rebuild the custom actions only when input acceptance actually changed:
+        // an unrelated SwiftUI pass (cursor, notice, stats) must not recreate them.
+        if appliedAccessibilityInput != acceptsInput {
+            appliedAccessibilityInput = acceptsInput
+            accessibilityCustomActions = acceptsInput ? [
+                UIAccessibilityCustomAction(name: String(localized: "Left click"), target: self, selector: #selector(accessibleClick)),
+                UIAccessibilityCustomAction(name: String(localized: "Right click"), target: self, selector: #selector(accessibleRightClick)),
+                UIAccessibilityCustomAction(name: String(localized: "Middle click"), target: self, selector: #selector(accessibleMiddleClick)),
+                UIAccessibilityCustomAction(name: String(localized: "Show keyboard"), target: self, selector: #selector(accessibleKeyboard))
+            ] : []
+        }
+        // Change-gated layout: only a real geometry/content change re-lays out.
+        let viewportKey = "\(viewport.zoom):\(viewport.pan.width):\(viewport.pan.height)"
+        if laidOutBounds != bounds || laidOutImageSize != imageSize
+            || laidOutContentMode != canvasContentMode || laidOutViewportKey != viewportKey {
+            laidOutBounds = bounds
+            laidOutImageSize = imageSize
+            laidOutContentMode = canvasContentMode
+            laidOutViewportKey = viewportKey
+            setNeedsLayout()
+        }
     }
 
     /// Routes a frame to the zero-copy video layer or the JPEG-backed CALayer.
@@ -362,7 +463,6 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         viewport = state
         renderTransform()
     }
-
     private func renderTransform() {
         let rect = viewport.imageRect(in: bounds, imageSize: imageSize)
         CATransaction.begin()
@@ -702,8 +802,16 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         guard displayLink == nil else { return }
         lastMomentumStep = 0
         let link = CADisplayLink(target: self, selector: #selector(stepMomentum(_:)))
+        applyFrameRateRange(to: link)
         link.add(to: .main, forMode: .common)
         displayLink = link
+    }
+
+    /// ProMotion: let the display link run up to 120 Hz so inertial scroll steps
+    /// land in step with a 120 fps video stream instead of every other frame.
+    private func applyFrameRateRange(to link: CADisplayLink) {
+        let maximum = max(60, preferredDisplayRate)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: Float(maximum), preferred: Float(maximum))
     }
 
     private func stopMomentum() {

@@ -336,6 +336,9 @@ final class DesktopSocket {
     }
 
     private func publish(frame: DesktopRenderedFrame?) {
+        // Clear semantics must also empty the direct sink surfaces, otherwise a
+        // stale video frame could outlive `socket.frame == nil` on the canvas.
+        if frame == nil { DesktopFrameSinkRegistry.shared.deliver(.clear) }
         self.frame = frame
         image = frame?.cgImage
         frameSize = frame?.size ?? .zero
@@ -345,6 +348,40 @@ final class DesktopSocket {
         } else {
             onStreamStopped?()
         }
+    }
+
+    /// Low-frequency `@Observable` sync for the direct-render path.
+    ///
+    /// Video frames normally reach the canvas through `DesktopFrameSink`
+    /// without touching observable state. This method only writes the four
+    /// frame properties when SwiftUI actually needs to know something changed:
+    ///   * first frame after an empty state (unlocks `emptyState`),
+    ///   * resolution change (the canvas re-lays out once),
+    ///   * JPEG tiles (3–5 fps, still CALayer-backed),
+    ///   * clear (display switch / disconnect / revoke).
+    /// Telemetry is fired once by the caller (`deliver`), never here.
+    @discardableResult
+    private func syncObservableFrame(for frame: DesktopRenderedFrame, isVideo: Bool) -> Bool {
+        guard isVideo else {
+            // JPEG tiles are low-frequency: keep the simple publish path, minus
+            // the telemetry callback (fired once by `deliver`).
+            self.frame = frame
+            image = frame.cgImage
+            frameSize = frame.size
+            imageUpdatedAt = Date()
+            return true
+        }
+        let size = frame.size
+        let firstFrame = self.frame == nil
+        let resolutionChanged = frameSize != size
+        guard firstFrame || resolutionChanged else { return false }
+        // Only the shape is new; keep the newest sample buffer so a late
+        // SwiftUI pass still sees the real frame for the empty-state check.
+        self.frame = frame
+        self.frameSize = size
+        imageUpdatedAt = Date()
+        // `image` stays nil for video (JPEG-only contract).
+        return true
     }
 
     /// One-shot bitmap of the current frame (video frames pay one CPU copy)
@@ -382,7 +419,7 @@ final class DesktopSocket {
                         }
                         self.enqueue(DesktopSocket.recoveryMessage(recovery))
                     } else if let frame = update.frame {
-                        self.publish(frame: frame)
+                        self.deliver(frame: frame)
                         self.state = .streaming
                     }
                 }
@@ -400,6 +437,22 @@ final class DesktopSocket {
             guard let self, self.frameGeneration == token, display != nil else { return }
             self.publish(frame: preview.map { .image($0) })
         }
+    }
+
+    /// Routes one decoded frame: video goes straight into the registered
+    /// canvases (`DesktopFrameSink`), bypassing `@Observable`; JPEG tiles keep
+    /// the legacy publish. FPS telemetry fires on both paths so the chrome
+    /// counter stays accurate.
+    private func deliver(frame: DesktopRenderedFrame) {
+        switch frame {
+        case .sampleBuffer(let sampleBuffer, let size):
+            DesktopFrameSinkRegistry.shared.deliver(.video(sampleBuffer, size: size))
+            syncObservableFrame(for: frame, isVideo: true)
+        case .image(let image):
+            DesktopFrameSinkRegistry.shared.deliver(.image(image))
+            syncObservableFrame(for: frame, isVideo: false)
+        }
+        onFrameRendered?(activeCodec)
     }
 
     func open() async {
@@ -530,6 +583,9 @@ final class DesktopSocket {
     /// A not-yet-authenticated socket only remembers the preset for the next `start`.
     func reconfigure(preset: DesktopQualityPreset) {
         qualityPreset = preset
+        // ProMotion: the canvas' display link tracks the tier's ceiling so a
+        // 120 fps stream is accompanied by 120 Hz inertial scroll steps.
+        DesktopFrameSinkRegistry.shared.applyPreferredDisplayRate(preset.preferredDisplayRate)
         guard authenticated, state != .revoked, selectedDisplay != nil else { return }
         HostLog.session.info("desktop reconfigure preset=\(preset.rawValue, privacy: .public) quic=\(self.isOnQuic, privacy: .public)")
         // The new encoder settings produce a fresh IDR; tokens from the old

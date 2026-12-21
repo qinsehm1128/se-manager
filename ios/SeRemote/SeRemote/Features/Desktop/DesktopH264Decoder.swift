@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -269,16 +270,32 @@ nonisolated final class DesktopH264Decoder {
         guard formatStatus == noErr, let format else { throw DecodeError.formatDescription }
 
         let attributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            // Native NV12 (420v): the hardware decoder hands the IOSurface straight
+            // to AVSampleBufferDisplayLayer with no colour-space conversion
+            // (a 32BGRA request costs an extra 4-bytes-per-pixel GPU pass and 62.5%
+            // more memory bandwidth per frame). CGImage snapshots and the loupe
+            // convert on demand through the shared CIContext in `cgImage(from:)`.
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+        ]
+        // Realtime/low-latency hints: no frame reordering and an asynchronous
+        // decompression pipeline so a 120 fps stream never queues behind the
+        // display link. The decode call itself stays synchronous (flags: []) so
+        // `lastSequence` / `failures` keep their strict ordering semantics.
+        let specification: [CFString: Any] = [
+            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true,
+            kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: false,
         ]
         var created: VTDecompressionSession?
         let sessionStatus = VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault, formatDescription: format,
-            decoderSpecification: nil,
+            decoderSpecification: specification as CFDictionary,
             imageBufferAttributes: attributes as CFDictionary,
             outputCallback: nil, decompressionSessionOut: &created)
         guard sessionStatus == noErr, let created else { throw DecodeError.session }
+        VTSessionSetProperties(created, propertyDictionary: [
+            kVTDecompressionPropertyKey_RealTime: true,
+        ] as CFDictionary)
         session = created
         formatDescription = format
     }
@@ -364,21 +381,37 @@ nonisolated final class DesktopH264Decoder {
     }
 
     /// One-shot snapshot path for viewfinder crops and sharing. This CPU copy
-    /// runs only when the user explicitly captures a frame; the live stream
-    /// never pays for it.
+    /// runs only when the user explicitly captures a frame (or the loupe misses
+    /// its cache); the live stream never pays for it.
+    ///
+    /// Handles the decoder's native NV12 (`420v` / `420f`) output through a
+    /// shared, lazily created `CIContext` (a GPU colour conversion, never nil
+    /// for a valid buffer), and the legacy `32BGRA` layout through a plain CPU
+    /// copy. Any other format falls back to Core Image as well, so a snapshot or
+    /// the loupe never silently returns nil just because the pixel format changed.
     static func cgImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
-        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
-            return nil
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else { return nil }
+        switch CVPixelBufferGetPixelFormatType(pixelBuffer) {
+        case kCVPixelFormatType_32BGRA:
+            return cgImageFromBGRA(pixelBuffer: pixelBuffer, width: width, height: height)
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            return cgImageFromPlanar(pixelBuffer: pixelBuffer)
+        default:
+            return cgImageFromPlanar(pixelBuffer: pixelBuffer)
         }
+    }
+
+    private static func cgImageFromBGRA(pixelBuffer: CVPixelBuffer, width: Int, height: Int) -> CGImage? {
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
 
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
         let sourceStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
         let destinationStride = width * 4
-        guard width > 0, height > 0, sourceStride >= destinationStride,
+        guard sourceStride >= destinationStride,
               let context = CGContext(
                 data: nil, width: width, height: height,
                 bitsPerComponent: 8, bytesPerRow: destinationStride,
@@ -397,6 +430,25 @@ nonisolated final class DesktopH264Decoder {
             }
         }
         return context.makeImage()
+    }
+
+    /// Shared Core Image context for on-demand planar (NV12) conversions. It is
+    /// created once per process, off the main actor, and is safe to reuse from
+    /// any thread; `CIContext` itself is thread-safe for `createCGImage`.
+    private static let ciContext: CIContext = {
+        let context = CIContext(options: [
+            .useSoftwareRenderer: false,
+            .cacheIntermediates: false,
+            .name: "se.desktop.snapshot",
+        ])
+        return context
+    }()
+
+    private static func cgImageFromPlanar(pixelBuffer: CVPixelBuffer) -> CGImage? {
+        // A locked buffer cannot be read by the GPU; the decoder's output is an
+        // unlocked IOSurface-backed CVPixelBuffer, so no explicit lock is needed.
+        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        return ciContext.createCGImage(image, from: CGRect(x: 0, y: 0, width: image.extent.width, height: image.extent.height))
     }
 
     private func invalidateSession() {

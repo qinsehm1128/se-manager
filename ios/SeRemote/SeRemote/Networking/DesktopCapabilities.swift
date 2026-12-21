@@ -29,6 +29,14 @@ nonisolated enum DesktopCapabilities {
         var disconnectLock = false
         var pathStats = false
         var visibilityPause = false
+        /// FEC parity schemes this client can consume for `desktopFrameChunk`
+        /// stripes: `xorV1` (`0x15`, single-loss XOR) and `rsV2` (`0x18`, GF(2^8)
+        /// dual redundancy, recovers any two losses at 0 RTT). Additive and
+        /// optional: an old host ignores it and keeps sending `0x15`.
+        var fecModes: [String] = []
+        /// This client can receive video datagrams through a relay carrier
+        /// (not only direct LAN/Tailnet). Additive and optional.
+        var relayVideoDatagram = false
 
         /// What this client offers. `unlock` is never offered: the host refuses
         /// it and the frozen contract advertises it as false. Cursor, system
@@ -40,7 +48,20 @@ nonisolated enum DesktopCapabilities {
             audioCodecs: ["opus"],
             virtualDisplayModes: VirtualDisplayMode.allCases.map(\.rawValue),
             hostState: true, dictation: true, wakeOnLAN: true, clipboardImage: true,
-            disconnectLock: true, pathStats: true, visibilityPause: true)
+            disconnectLock: true, pathStats: true, visibilityPause: true,
+            fecModes: ["xorV1", "rsV2"], relayVideoDatagram: true)
+
+        /// FEC scheme wire names in preference order (newest first).
+        nonisolated enum FecMode: String, Sendable, CaseIterable {
+            case xorV1
+            case rsV2
+        }
+
+        /// The best FEC scheme the host echoed back, or nil on a legacy host.
+        var fecMode: FecMode? {
+            for mode in FecMode.allCases where fecModes.contains(mode.rawValue) { return mode }
+            return nil
+        }
 
         /// Datagram-only capabilities (`separateV1` cursor, Opus audio) are
         /// stripped on a carrier without datagrams; the host does the same on
@@ -50,6 +71,10 @@ nonisolated enum DesktopCapabilities {
             if !datagramsAvailable {
                 model.cursorModes = ["positionReliableV1"]
                 model.audioCodecs = []
+                // FEC parity is datagram-only too; a WebSocket stream never sees
+                // a `0x15`/`0x18` packet, so it is not offered either.
+                model.fecModes = []
+                model.relayVideoDatagram = false
             }
             return model
         }
@@ -99,6 +124,8 @@ nonisolated enum DesktopCapabilities {
         static let disconnectLock = "disconnectLock"
         static let pathStats = "pathStats"
         static let visibilityPause = "visibilityPause"
+        static let fecModes = "fecModes"
+        static let relayVideoDatagram = "relayVideoDatagram"
     }
 
     /// Capabilities object in the host's exact camelCase shape. Only these
@@ -117,6 +144,8 @@ nonisolated enum DesktopCapabilities {
             Key.disconnectLock: model.disconnectLock,
             Key.pathStats: model.pathStats,
             Key.visibilityPause: model.visibilityPause,
+            Key.fecModes: model.fecModes,
+            Key.relayVideoDatagram: model.relayVideoDatagram,
         ]
     }
 
@@ -301,6 +330,8 @@ nonisolated enum DesktopCapabilities {
         model.disconnectLock = flag(caps, Key.disconnectLock)
         model.pathStats = flag(caps, Key.pathStats)
         model.visibilityPause = flag(caps, Key.visibilityPause)
+        model.fecModes = strings(caps, Key.fecModes)
+        model.relayVideoDatagram = flag(caps, Key.relayVideoDatagram)
         return model
     }
 

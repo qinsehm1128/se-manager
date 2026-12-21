@@ -1345,6 +1345,20 @@ nonisolated final class SeQuicTransport: @unchecked Sendable {
             }
             return
         }
+        if data.first == SeWire.DatagramKind.desktopFrameFecV2.rawValue {
+            // `0x18` GF(2^8) dual-redundancy parity (FEC V2): two parities per
+            // stripe rebuild up to two lost chunks at 0 RTT. Same reassembler,
+            // so recovered frames emit through `observeDatagramFrames` too.
+            guard let packet = SeWireFecV2Packet.decode(data) else { return }
+            let (event, handlers): (SeWireDatagramReassembler.Event?, [@Sendable (Data) -> Void]) = lock.withLock {
+                let event = reassembler.ingestFecV2(packet)
+                return (event, Array(datagramHandlers.values))
+            }
+            if case .completed(_, let payload) = event {
+                for handler in handlers { handler(payload) }
+            }
+            return
+        }
         if data.first == SeWire.DatagramKind.pathProbe.rawValue {
             // `0x13` probe: echo `0x14` at once so the peer's liveness gate
             // measures the real round trip, never a delayed control-stream hop.
@@ -1390,6 +1404,9 @@ nonisolated final class SeQuicTransport: @unchecked Sendable {
             break
         case .desktopFrameFec:
             // Handled above; never reached here.
+            break
+        case .desktopFrameFecV2:
+            // Handled above (fixed-layout parity); never reached here.
             break
         case .pathProbe, .pathAck, .desktopAudio, .desktopCursor:
             // Handled above (fixed-layout datagrams); never reached here.

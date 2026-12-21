@@ -21,6 +21,8 @@
 	<string>Converts your speech to text on this iPhone so you can send it to your Mac. Recognition never leaves the device.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connects to Se Manager on your local network.</string>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

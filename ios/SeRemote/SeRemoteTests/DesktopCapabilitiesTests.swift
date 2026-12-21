@@ -86,11 +86,15 @@ struct DesktopCapabilitiesTests {
         let caps = try #require(message["capabilities"] as? [String: Any])
         #expect(Set(caps.keys) == ["cursorModes", "systemKeys", "audioCodecs", "virtualDisplayModes",
                                    "hostState", "dictation", "unlock", "wakeOnLAN", "clipboardImage",
-                                   "disconnectLock", "pathStats", "visibilityPause"])
+                                   "disconnectLock", "pathStats", "visibilityPause",
+                                   "fecModes", "relayVideoDatagram"])
         #expect(caps["cursorModes"] as? [String] == ["positionReliableV1", "separateV1"])
         #expect((caps["systemKeys"] as? [String])?.sorted() == ["all_windows", "sleep", "space_left", "space_right", "spotlight"])
         #expect(caps["unlock"] as? Bool == false)
         #expect(caps["visibilityPause"] as? Bool == true)
+        // FEC V2 + relay datagram negotiation: additive, old hosts ignore them.
+        #expect(caps["fecModes"] as? [String] == ["xorV1", "rsV2"])
+        #expect(caps["relayVideoDatagram"] as? Bool == true)
         // The socket serialises the dictionary as-is: it must be valid JSON.
         #expect(JSONSerialization.isValidJSONObject(message as NSDictionary))
     }
@@ -103,7 +107,12 @@ struct DesktopCapabilitiesTests {
         var expected = withDatagrams
         expected.cursorModes = ["positionReliableV1"]
         expected.audioCodecs = []
+        // FEC parity and relay video datagrams are datagram-only as well.
+        expected.fecModes = []
+        expected.relayVideoDatagram = false
         #expect(without == expected)
+        #expect(withDatagrams.fecMode == .rsV2)
+        #expect(without.fecMode == nil)
     }
 
     @Test func gatedMessageShapesMatchHostVariants() throws {
@@ -308,6 +317,18 @@ struct DesktopCapabilitiesTests {
         let offered = DesktopCapabilities.Model.offering(datagramsAvailable: true)
         let parsed = DesktopCapabilities.model(from: DesktopCapabilities.capabilitiesObject(offered))
         #expect(parsed == offered)
+    }
+
+    /// An old host that echoes neither new key is parsed as legacy FEC (no
+    /// `0x18`), never as an error: the client simply keeps consuming `0x15`.
+    @Test func legacyEchoWithoutFecKeysParsesAsXorOnly() {
+        var legacy = DesktopCapabilities.capabilitiesObject(.offered)
+        legacy.removeValue(forKey: "fecModes")
+        legacy.removeValue(forKey: "relayVideoDatagram")
+        let parsed = DesktopCapabilities.model(from: legacy)
+        #expect(parsed.fecModes.isEmpty)
+        #expect(!parsed.relayVideoDatagram)
+        #expect(parsed.fecMode == nil)
     }
 }
 

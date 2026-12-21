@@ -252,11 +252,13 @@ struct DesktopVirtualKeyboardTests {
 struct DesktopQualityPresetTests {
     @Test func fourPresetsMatchTheFrozenTierTable() {
         #expect(DesktopQualityPreset.allCases == [.smooth, .balanced, .hd, .original])
+        // High-frame-rate-first tiers: every tier keeps 60 fps, only `.original`
+        // asks for 120 (the host clamps to its own MAX_FPS; ProMotion tracks it).
         let table: [(DesktopQualityPreset, Int, Int, Int, Int)] = [
-            (.smooth, 15, 1200, 1280, 65),
-            (.balanced, 30, 4000, 1920, 80),
-            (.hd, 60, 8000, 2560, 88),
-            (.original, 60, 14000, 3840, 95),
+            (.smooth, 60, 2000, 1280, 65),
+            (.balanced, 60, 5000, 1920, 80),
+            (.hd, 60, 10000, 2560, 88),
+            (.original, 120, 18000, 3840, 95),
         ]
         for (preset, fps, bitrate, maxWidth, quality) in table {
             #expect(preset.fps == fps, "\(preset) fps")
@@ -264,12 +266,17 @@ struct DesktopQualityPresetTests {
             #expect(preset.maxWidth == maxWidth, "\(preset) maxWidth")
             #expect(preset.quality == quality, "\(preset) quality")
             #expect(!preset.title.isEmpty, "\(preset) title")
+            #expect(!preset.accessibilityLabel.isEmpty, "\(preset) accessibilityLabel")
+            #expect(preset.isHighFrameRate == (fps > 60), "\(preset) isHighFrameRate")
+            #expect(preset.preferredDisplayRate == (fps >= 120 ? 120 : 60), "\(preset) preferredDisplayRate")
         }
         // Balanced is the default so existing start requests stay byte-compatible.
-        #expect(DesktopStartRequest.h264FPS == 30)
-        #expect(DesktopStartRequest.h264Bitrate == 4000)
+        #expect(DesktopStartRequest.h264FPS == 60)
+        #expect(DesktopStartRequest.h264Bitrate == 5000)
         #expect(DesktopStartRequest.defaultMaxWidth == 1920)
         #expect(DesktopStartRequest.defaultQuality == 80)
+        #expect(DesktopQualityPreset.original.preferredDisplayRate == 120)
+        #expect(DesktopQualityPreset.balanced.preferredDisplayRate == 60)
     }
 
     @Test func storedPresetFallsBackToBalancedForUnknownValues() {
@@ -296,10 +303,16 @@ struct DesktopQualityPresetTests {
         let start = DesktopStartRequest.message(display: "d1", codecs: ["h264"], h264Available: true,
                                                 maxWidth: DesktopQualityPreset.smooth.maxWidth,
                                                 quality: DesktopQualityPreset.smooth.quality, preset: .smooth)
-        #expect(start["fps"] as? Int == 15)
-        #expect(start["bitrate"] as? Int == 1200)
+        #expect(start["fps"] as? Int == 60)
+        #expect(start["bitrate"] as? Int == 2000)
         #expect(start["maxWidth"] as? Int == 1280)
         #expect(start["quality"] as? Int == 65)
+        let original = DesktopStartRequest.message(display: "d1", codecs: ["h264"], h264Available: true,
+                                                   maxWidth: DesktopQualityPreset.original.maxWidth,
+                                                   quality: DesktopQualityPreset.original.quality, preset: .original)
+        #expect(original["fps"] as? Int == 120)
+        #expect(original["bitrate"] as? Int == 18000)
+        #expect(original["maxWidth"] as? Int == 3840)
     }
 
     @Test func clipboardWirePayloadsMatchTheSharedContract() throws {

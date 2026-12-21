@@ -52,6 +52,8 @@ nonisolated enum SeWire {
         case desktopPointer = 0x11
         /// Striped XOR parity packet for `desktopFrameChunk` stripes.
         case desktopFrameFec = 0x15
+        /// GF(2^8) dual-redundancy parity packet (FEC V2) for frame stripes.
+        case desktopFrameFecV2 = 0x18
         /// Dual-path liveness probe (`SePathProbe`, 11 bytes). A host echoes
         /// it back as `pathAck` with its measured RTT. Byte-compatible with the
         /// Phase 3A Rust `se-transport` encoder.
@@ -1104,6 +1106,9 @@ nonisolated struct SeWireDatagramReassembler {
         var bytes = 0
         /// Waiting `0x15` parity packets, keyed by stripe start.
         var fec: [UInt16: SeWireFecPacket] = [:]
+        /// Waiting `0x18` GF(2^8) parity packets, keyed by stripe start. Each
+        /// stripe may carry two parities (index 0 = XOR, index 1 = weighted).
+        var fecV2: [UInt16: [UInt8: SeWireFecV2Packet]] = [:]
     }
 
     /// Cap on one reassembled frame: the desktop frame budget.
@@ -1169,6 +1174,25 @@ nonisolated struct SeWireDatagramReassembler {
         return recover(sequence)
     }
 
+    /// Feed one `0x18` GF(2^8) FEC V2 parity packet. Like `0x15`, parity may
+    /// arrive before any data chunk of its frame. Two parities per stripe
+    /// (`parityIndex` 0 and 1) recover up to two lost chunks at 0 RTT.
+    mutating func ingestFecV2(_ packet: SeWireFecV2Packet) -> Event? {
+        let sequence = packet.sequence
+        if isStale(sequence) {
+            droppedStaleCount += 1
+            return .droppedStale(sequence: sequence)
+        }
+        guard Int(packet.groupStart) + Int(packet.groupCount) <= Int(packet.chunkTotal),
+              var partial = partial(for: sequence, total: packet.chunkTotal) else { return nil }
+        // Duplicate parity for the same index is idempotent: keep the first copy.
+        if partial.fecV2[packet.groupStart]?[packet.parityIndex] == nil {
+            partial.fecV2[packet.groupStart, default: [:]][packet.parityIndex] = packet
+        }
+        partials[sequence] = partial
+        return recover(sequence)
+    }
+
     mutating func reset() {
         partials.removeAll(keepingCapacity: true)
         lastCompletedSequence = nil
@@ -1216,6 +1240,34 @@ nonisolated struct SeWireDatagramReassembler {
                   let payload = SeWireFecPacket.recoverChunk(parity: packet.xor, present: present) else { continue }
             partial.chunks[missing[0]] = payload
             partial.bytes += payload.count
+            if partial.bytes > maxFrameBytes {
+                partials.removeValue(forKey: sequence)
+                return .oversize(sequence: sequence)
+            }
+        }
+        // FEC V2: one or two holes per stripe, rebuilt from GF(2^8) parities.
+        for (groupStart, byIndex) in partial.fecV2 {
+            guard let first = byIndex.values.first else { continue }
+            let start = Int(groupStart)
+            let count = Int(first.groupCount)
+            guard count > 0, start + count <= Int(partial.total) else { continue }
+            var missing: [UInt16] = []
+            var present: [Data] = []
+            for offset in 0 ..< count {
+                guard let index = UInt16(exactly: start + offset) else { break }
+                if let chunk = partial.chunks[index] {
+                    present.append(chunk)
+                } else {
+                    missing.append(index)
+                }
+            }
+            guard let recovered = SeWireFecV2Packet.recoverStripe(
+                parities: byIndex, groupStart: start, groupCount: count,
+                missing: missing, present: present) else { continue }
+            for (index, payload) in recovered {
+                partial.chunks[index] = payload
+                partial.bytes += payload.count
+            }
             if partial.bytes > maxFrameBytes {
                 partials.removeValue(forKey: sequence)
                 return .oversize(sequence: sequence)
@@ -1300,6 +1352,242 @@ nonisolated struct SeWireFecPacket: Equatable, Sendable {
         guard chunkLength + 2 <= width else { return nil }
         guard accumulator[(chunkLength + 2)...].allSatisfy({ $0 == 0 }) else { return nil }
         return Data(accumulator[2 ..< (chunkLength + 2)])
+    }
+}
+
+// MARK: - GF(2^8) dual-redundancy FEC V2
+
+/// `[0x18][seq: u32 BE][group_start: u16 BE][group_count: u8][parity_index: u8][parity_count: u8][chunk_total: u16 BE][payload...]`
+///
+/// GF(2^8) parity for desktop frame chunks, byte-compatible with the Rust
+/// `0x18` encoder in `se-transport` (primitive polynomial `0x11d`). Each chunk
+/// is encoded as `[chunk_len: u16 BE][chunk_payload]` zero-padded to the widest
+/// encoding in the stripe, exactly like `0x15`, so recovery also restores the
+/// exact original length. Parity index 0 uses weight 1 for every chunk (plain
+/// XOR: a single loss is recovered without any field arithmetic); parity index
+/// 1 uses weight `g^(i+1)` (`g = 2`, `i` the local stripe index). With both
+/// parities present, any two lost chunks in one stripe are solved as a 2x2
+/// linear system over GF(2^8) at 0 RTT.
+nonisolated struct SeWireFecV2Packet: Equatable, Sendable {
+    static let headerLength = 12
+
+    let sequence: UInt32
+    let groupStart: UInt16
+    let groupCount: UInt8
+    let parityIndex: UInt8
+    let parityCount: UInt8
+    let chunkTotal: UInt16
+    let parity: Data
+
+    static func decode(_ data: Data) -> SeWireFecV2Packet? {
+        guard data.count >= headerLength else { return nil }
+        let bytes = [UInt8](data.prefix(headerLength))
+        guard bytes[0] == SeWire.DatagramKind.desktopFrameFecV2.rawValue else { return nil }
+        let sequence = UInt32(bytes[1]) << 24 | UInt32(bytes[2]) << 16 | UInt32(bytes[3]) << 8 | UInt32(bytes[4])
+        let groupStart = UInt16(bytes[5]) << 8 | UInt16(bytes[6])
+        let groupCount = bytes[7]
+        let parityIndex = bytes[8]
+        let parityCount = bytes[9]
+        let chunkTotal = UInt16(bytes[10]) << 8 | UInt16(bytes[11])
+        // A stripe must be non-empty and fit inside its frame; the parity index
+        // must belong to the announced parity set.
+        guard groupCount > 0, chunkTotal > 0, parityCount > 0, parityIndex < parityCount,
+              UInt32(groupStart) + UInt32(groupCount) <= UInt32(chunkTotal) else { return nil }
+        let parity = Data(data[(data.startIndex + headerLength)...])
+        return SeWireFecV2Packet(
+            sequence: sequence, groupStart: groupStart, groupCount: groupCount,
+            parityIndex: parityIndex, parityCount: parityCount, chunkTotal: chunkTotal, parity: parity
+        )
+    }
+
+    /// Encodes one parity packet; mirrors the Rust encoder so tests can build
+    /// golden vectors on this side too.
+    static func encode(sequence: UInt32, groupStart: UInt16, groupCount: UInt8,
+                       parityIndex: UInt8, parityCount: UInt8, chunkTotal: UInt16, parity: Data) -> Data {
+        var out = Data(capacity: headerLength + parity.count)
+        out.append(SeWire.DatagramKind.desktopFrameFecV2.rawValue)
+        out.append(contentsOf: sequence.bigEndianBytes)
+        out.append(UInt8(groupStart >> 8))
+        out.append(UInt8(groupStart & 0xFF))
+        out.append(groupCount)
+        out.append(parityIndex)
+        out.append(parityCount)
+        out.append(UInt8(chunkTotal >> 8))
+        out.append(UInt8(chunkTotal & 0xFF))
+        out.append(parity)
+        return out
+    }
+
+    /// GF(2^8) with the primitive polynomial `0x11d` (x^8 + x^4 + x^3 + x^2 + 1),
+    /// the same field the Rust encoder uses. Log/antilog tables are built once
+    /// and are immutable afterwards, so they are safe to share.
+    nonisolated enum GF {
+        static let size = 256
+        /// Primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11d). The full
+        /// 9-bit value is what clears bit 8 after a shift; using only the low
+        /// byte leaves bit 8 set and the table index runs out of range.
+        static let primitivePolynomial: UInt16 = 0x11d
+        static let primitive: UInt8 = 0x1d
+
+        nonisolated final class Tables: @unchecked Sendable {
+            let exp: [UInt16]
+            let log: [UInt8]
+            init() {
+                var exp = [UInt16](repeating: 0, count: 2 * GF.size)
+                var log = [UInt8](repeating: 0, count: GF.size)
+                var x: UInt16 = 1
+                for i in 0 ..< GF.size - 1 {
+                    exp[i] = x
+                    log[Int(x)] = UInt8(i)
+                    x <<= 1
+                    if x & 0x100 != 0 { x ^= GF.primitivePolynomial }
+                }
+                for i in (GF.size - 1) ..< (2 * GF.size) {
+                    exp[i] = exp[i - (GF.size - 1)]
+                }
+                self.exp = exp
+                self.log = log
+            }
+        }
+
+        static let tables = Tables()
+
+        static func mul(_ a: UInt8, _ b: UInt8) -> UInt8 {
+            if a == 0 || b == 0 { return 0 }
+            let t = tables
+            return UInt8(t.exp[Int(t.log[Int(a)]) + Int(t.log[Int(b)])] & 0xFF)
+        }
+
+        /// Multiplicative inverse; 0 has none and maps to 0.
+        static func inv(_ a: UInt8) -> UInt8 {
+            if a == 0 { return 0 }
+            let t = tables
+            return UInt8(t.exp[Int(GF.size - 1) - Int(t.log[Int(a)])] & 0xFF)
+        }
+
+        /// g^e for the generator g = 2.
+        static func pow(_ e: Int) -> UInt8 {
+            let t = tables
+            let order = GF.size - 1
+            let index = ((e % order) + order) % order
+            return UInt8(t.exp[index] & 0xFF)
+        }
+
+        /// Weight of chunk `localIndex` (0-based inside the stripe) for parity 1.
+        static func weighted(localIndex: Int) -> UInt8 { pow(localIndex + 1) }
+    }
+
+    /// Builds the parity payload for one stripe. `parityIndex == 0` is the plain
+    /// XOR; `parityIndex == 1` weights each chunk by `g^(i+1)`.
+    static func encodeStripe(chunks: [Data], parityIndex: UInt8) -> Data? {
+        guard parityIndex == 0 || parityIndex == 1, !chunks.isEmpty,
+              let widest = chunks.map({ $0.count + 2 }).max() else { return nil }
+        var accumulator = [UInt8](repeating: 0, count: widest)
+        for (localIndex, chunk) in chunks.enumerated() {
+            let weight: UInt8 = parityIndex == 0 ? 1 : GF.weighted(localIndex: localIndex)
+            guard let length = UInt16(exactly: chunk.count) else { return nil }
+            accumulator[0] ^= GF.mul(weight, UInt8(length >> 8))
+            accumulator[1] ^= GF.mul(weight, UInt8(length & 0xFF))
+            for (offset, byte) in chunk.enumerated() {
+                accumulator[2 + offset] ^= GF.mul(weight, byte)
+            }
+        }
+        return Data(accumulator)
+    }
+
+    /// Validates and extracts one `[len: u16 BE][payload][zero padding]` stripe
+    /// slot; `nil` when the length is out of range or the padding is non-zero.
+    private static func validatedSlot(_ bytes: [UInt8]) -> Data? {
+        guard bytes.count >= 2 else { return nil }
+        let length = Int(UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
+        guard length + 2 <= bytes.count, bytes[(length + 2)...].allSatisfy({ $0 == 0 }) else { return nil }
+        return Data(bytes[2 ..< (length + 2)])
+    }
+
+    /// Reconstructs the missing chunks of one stripe.
+    ///
+    /// One hole is rebuilt from either parity (index 0 preferred: no field
+    /// arithmetic). Two holes need both parities and are solved as a 2x2
+    /// system over GF(2^8). Every recovered slot is validated (length in range,
+    /// zero tail) so a corrupt parity can never yield a corrupt chunk; on any
+    /// inconsistency the whole stripe is left untouched.
+    static func recoverStripe(parities: [UInt8: SeWireFecV2Packet], groupStart: Int, groupCount: Int,
+                              missing: [UInt16], present: [Data]) -> [(index: UInt16, payload: Data)]? {
+        guard missing.count == 1 || missing.count == 2, present.count + missing.count == groupCount else { return nil }
+        guard let xor = parities[0]?.parity else { return nil }
+        let width = xor.count
+        guard width >= 2 else { return nil }
+        for chunk in present where chunk.count + 2 > width { return nil }
+        // The holes must belong to this stripe.
+        for index in missing {
+            guard Int(index) >= groupStart, Int(index) < groupStart + groupCount else { return nil }
+        }
+
+        if missing.count == 1 {
+            var accumulator = [UInt8](xor)
+            for chunk in present {
+                let length = UInt16(chunk.count)
+                accumulator[0] ^= UInt8(length >> 8)
+                accumulator[1] ^= UInt8(length & 0xFF)
+                for (offset, byte) in chunk.enumerated() {
+                    accumulator[2 + offset] ^= byte
+                }
+            }
+            guard let payload = validatedSlot(accumulator) else { return nil }
+            return [(missing[0], payload)]
+        }
+
+        // Two holes: need the weighted parity too.
+        guard let weighted = parities[1]?.parity, weighted.count == width else { return nil }
+        let holes = Set(missing)
+        // Local (stripe-relative) positions of the holes and present chunks,
+        // walking the stripe in order so `present` stays in ascending order.
+        var holeLocals: [Int] = []
+        var presentByLocal: [(local: Int, chunk: Data)] = []
+        var presentIterator = present.makeIterator()
+        for offset in 0 ..< groupCount {
+            let index = UInt16(groupStart + offset)
+            if holes.contains(index) {
+                holeLocals.append(offset)
+            } else if let chunk = presentIterator.next() {
+                presentByLocal.append((offset, chunk))
+            }
+        }
+        guard holeLocals.count == 2, presentByLocal.count == present.count else { return nil }
+        let (a, b) = (holeLocals[0], holeLocals[1])
+        // Equations (byte-wise over the same padded width):
+        //   P0 = X_a ^ X_b ^ known0       => X_a ^ X_b = P0 ^ known0 = rhs0
+        //   P1 = wa X_a ^ wb X_b ^ known1 => wa X_a ^ wb X_b = rhs1
+        // Determinant of [[1, 1], [wa, wb]] is (wb ^ wa).
+        let wa = GF.weighted(localIndex: a)
+        let wb = GF.weighted(localIndex: b)
+        var rhs0 = [UInt8](xor)
+        var rhs1 = [UInt8](weighted)
+        for (local, chunk) in presentByLocal {
+            let length = UInt16(chunk.count)
+            let weight = GF.weighted(localIndex: local)
+            rhs0[0] ^= UInt8(length >> 8)
+            rhs0[1] ^= UInt8(length & 0xFF)
+            rhs1[0] ^= GF.mul(weight, UInt8(length >> 8))
+            rhs1[1] ^= GF.mul(weight, UInt8(length & 0xFF))
+            for (offset, byte) in chunk.enumerated() {
+                rhs0[2 + offset] ^= byte
+                rhs1[2 + offset] ^= GF.mul(weight, byte)
+            }
+        }
+        let determinant = wa ^ wb
+        guard determinant != 0 else { return nil }
+        let inverse = GF.inv(determinant)
+        var recoveredA = [UInt8](repeating: 0, count: width)
+        var recoveredB = [UInt8](repeating: 0, count: width)
+        for i in 0 ..< width {
+            // X_a = inv * (rhs0 * wb ^ rhs1); X_b = rhs0 ^ X_a
+            let xa = GF.mul(inverse, GF.mul(rhs0[i], wb) ^ rhs1[i])
+            recoveredA[i] = xa
+            recoveredB[i] = rhs0[i] ^ xa
+        }
+        guard let payloadA = validatedSlot(recoveredA), let payloadB = validatedSlot(recoveredB) else { return nil }
+        return [(missing[0], payloadA), (missing[1], payloadB)]
     }
 }
 

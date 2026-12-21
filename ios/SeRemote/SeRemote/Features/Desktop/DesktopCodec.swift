@@ -142,11 +142,20 @@ nonisolated enum DesktopQualityPreset: String, CaseIterable, Identifiable, Senda
 
     var fps: Int {
         switch self {
-        case .smooth: 15
-        case .balanced: 30
-        case .hd, .original: 60
+        case .smooth: 60
+        case .balanced: 60
+        case .hd: 60
+        case .original: 120
         }
     }
+
+    /// Whether this tier asks the host for more than 60 fps. The host clamps to
+    /// its own `MAX_FPS`, so a 120 request is only meaningful when both sides
+    /// agree (the ProMotion range on the canvas then tracks up to 120 Hz).
+    var isHighFrameRate: Bool { fps > 60 }
+    /// Preferred display-link ceiling for this tier, used for the canvas'
+    /// `CADisplayLink` frame-rate range (ProMotion 120 Hz on `.original`).
+    var preferredDisplayRate: Int { fps >= 120 ? 120 : 60 }
 
     var maxWidth: Int {
         switch self {
@@ -159,10 +168,10 @@ nonisolated enum DesktopQualityPreset: String, CaseIterable, Identifiable, Senda
 
     var bitrateKbps: Int {
         switch self {
-        case .smooth: 1200
-        case .balanced: 4000
-        case .hd: 8000
-        case .original: 14000
+        case .smooth: 2000
+        case .balanced: 5000
+        case .hd: 10000
+        case .original: 18000
         }
     }
 
@@ -188,10 +197,10 @@ nonisolated enum DesktopQualityPreset: String, CaseIterable, Identifiable, Senda
     /// Accessible description naming the resolution and frame rate tier.
     var accessibilityLabel: String {
         switch self {
-        case .smooth: String(localized: "流畅：1280 宽，15 帧")
-        case .balanced: String(localized: "均衡：1920 宽，30 帧")
+        case .smooth: String(localized: "流畅：1280 宽，60 帧")
+        case .balanced: String(localized: "均衡：1920 宽，60 帧")
         case .hd: String(localized: "高清：2560 宽，60 帧")
-        case .original: String(localized: "原画：3840 宽，60 帧")
+        case .original: String(localized: "原画：3840 宽，120 帧")
         }
     }
 
