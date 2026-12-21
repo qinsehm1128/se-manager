@@ -1,6 +1,6 @@
 [package]
 name = "se-manager"
-version = "0.19.22"
+version = "0.19.23"
 description = "Project-first workspace for terminals, ACP coding agents, spatial layouts, native plugins, and remote pairing"
 authors = ["qinsehm1128", "gnoviawan (original author)", "mannnrachman (Tauri port)"]
 edition = "2021"
