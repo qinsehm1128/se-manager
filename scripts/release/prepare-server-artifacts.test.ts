@@ -27,7 +27,7 @@ describe('prepareServerArtifacts', () => {
     expect(manifest.assetNames).toEqual(['se-server', 'se-server.sig'])
     expect(Object.keys(manifest.platforms)).toEqual([SERVER_PLATFORM_KEY])
     expect(manifest.platforms[SERVER_PLATFORM_KEY].url).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/download/nightly/se-server'
+      'https://github.com/qinsehm1128/se-manager/releases/download/nightly/se-server'
     )
     // The full minisign signature text is preserved (trimmed).
     expect(manifest.platforms[SERVER_PLATFORM_KEY].signature).toContain('RWSU')
@@ -47,7 +47,7 @@ describe('prepareServerArtifacts', () => {
     })
 
     expect(manifest.platforms[SERVER_PLATFORM_KEY].url).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/download/v0.5.0-rc.1/se-server'
+      'https://github.com/qinsehm1128/se-manager/releases/download/v0.5.0-rc.1/se-server'
     )
   })
 

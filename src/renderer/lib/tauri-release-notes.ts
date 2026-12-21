@@ -7,7 +7,7 @@ const STORE_FILE = 'whats-new.json'
 const LAST_SEEN_VERSION_KEY = 'whatsNew.lastSeenVersion'
 
 const GITHUB_RELEASE_BY_TAG_URL =
-  'https://api.github.com/repos/qinsehm1128/termul-new/releases/tags'
+  'https://api.github.com/repos/qinsehm1128/se-manager/releases/tags'
 const RELEASE_FETCH_TIMEOUT_MS = 8000
 
 /**

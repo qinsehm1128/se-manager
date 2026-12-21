@@ -9,7 +9,7 @@ import { mergeUpdaterManifests, requiredPlatformKeys } from './merge-updater-man
 const version = '1.2.3'
 const assetName = (suffix: string) => `Se-${version}-${suffix}.bin`
 const record = (suffix: string) => ({
-  url: `https://github.com/qinsehm1128/termul-new/releases/download/v${version}/${assetName(suffix)}`,
+  url: `https://github.com/qinsehm1128/se-manager/releases/download/v${version}/${assetName(suffix)}`,
   signature: `signature-${suffix}`
 })
 
@@ -282,12 +282,12 @@ describe('mergeUpdaterManifests', () => {
   test.each([
     [
       'a different release tag',
-      `https://github.com/qinsehm1128/termul-new/releases/download/v9.9.9/${assetName(sampleKey)}`,
+      `https://github.com/qinsehm1128/se-manager/releases/download/v9.9.9/${assetName(sampleKey)}`,
       'must target the current v1.2.3 GitHub release'
     ],
     [
       'an uncollected asset',
-      `https://github.com/qinsehm1128/termul-new/releases/download/v${version}/uncollected.bin`,
+      `https://github.com/qinsehm1128/se-manager/releases/download/v${version}/uncollected.bin`,
       'references uncollected release asset uncollected.bin'
     ]
   ])('rejects updater URLs referencing %s', async (_name, url, error) => {
@@ -359,7 +359,7 @@ describe('mergeUpdaterManifests', () => {
         requiredPlatformKeys.map((key: string) => [
           key,
           {
-            url: `https://github.com/qinsehm1128/termul-new/releases/download/nightly/${assetName(key)}`,
+            url: `https://github.com/qinsehm1128/se-manager/releases/download/nightly/${assetName(key)}`,
             signature: `signature-${key}`
           }
         ])
@@ -378,7 +378,7 @@ describe('mergeUpdaterManifests', () => {
       })
 
       expect(merged.platforms['linux-x86_64-server'].url).toBe(
-        `https://github.com/qinsehm1128/termul-new/releases/download/nightly/${assetName('linux-x86_64-server')}`
+        `https://github.com/qinsehm1128/se-manager/releases/download/nightly/${assetName('linux-x86_64-server')}`
       )
       expect(JSON.parse(await readFile(outputPath, 'utf8'))).toEqual(merged)
     })
@@ -395,7 +395,7 @@ describe('mergeUpdaterManifests', () => {
         nightlyKeys.map((key: string) => [
           key,
           {
-            url: `https://github.com/qinsehm1128/termul-new/releases/download/nightly/${assetName(key)}`,
+            url: `https://github.com/qinsehm1128/se-manager/releases/download/nightly/${assetName(key)}`,
             signature: `signature-${key}`
           }
         ])
@@ -425,7 +425,7 @@ describe('mergeUpdaterManifests', () => {
       // URL uses v<version> (the versioned tag) but the nightly channel expects
       // the moving `nightly` tag.
       nightlyPlatforms[sampleKey] = {
-        url: `https://github.com/qinsehm1128/termul-new/releases/download/v${nightlyVersion}/${assetName(sampleKey)}`,
+        url: `https://github.com/qinsehm1128/se-manager/releases/download/v${nightlyVersion}/${assetName(sampleKey)}`,
         signature: `signature-${sampleKey}`
       }
       const input = join(dir, 'manifest.json')
@@ -451,7 +451,7 @@ describe('mergeUpdaterManifests', () => {
         requiredPlatformKeys.map((key: string) => [
           key,
           {
-            url: `https://github.com/qinsehm1128/termul-new/releases/download/v${rcVersion}/${assetName(key)}`,
+            url: `https://github.com/qinsehm1128/se-manager/releases/download/v${rcVersion}/${assetName(key)}`,
             signature: `signature-${key}`
           }
         ])

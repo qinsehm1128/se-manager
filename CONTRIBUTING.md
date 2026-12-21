@@ -8,7 +8,7 @@ By participating in this project, you agree to maintain a respectful, constructi
 
 ## Reporting Bugs & Suggesting Features
 
-1. Search [existing issues](https://github.com/qinsehm1128/termul-new/issues) (open and closed) to avoid duplicates.
+1. Search [existing issues](https://github.com/qinsehm1128/se-manager/issues) (open and closed) to avoid duplicates.
 2. Test against the latest release (`v0.19.18+`) to confirm the behavior still reproduces.
 3. Include your OS, architecture, **Bun** version, **Rust** version (if building from source), reproduction steps, and relevant logs (never paste tokens, keys, or secrets).
 
@@ -18,8 +18,8 @@ By participating in this project, you agree to maintain a respectful, constructi
 
 1. Fork the repository and clone your fork:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/termul-new.git
-   cd termul-new
+   git clone https://github.com/YOUR_USERNAME/se-manager.git
+   cd se-manager
    ```
 2. Install prerequisites: **Bun 1.3+**, **Rust 1.89+**, and the platform-specific WebView/system libraries listed in [`README.md`](README.md).
 3. Install JavaScript dependencies:

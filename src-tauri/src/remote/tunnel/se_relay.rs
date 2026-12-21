@@ -913,7 +913,7 @@ fn write_remote_file(
     Ok(())
 }
 
-const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/qinsehm1128/termul-new/releases";
+const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/qinsehm1128/se-manager/releases";
 const MAX_RELAY_BINARY_BYTES: usize = 64 * 1024 * 1024;
 const RELAY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 

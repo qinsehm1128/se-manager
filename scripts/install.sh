@@ -2,7 +2,7 @@
 set -euo pipefail
 
 OWNER="qinsehm1128"
-REPO="termul-new"
+REPO="se-manager"
 BASE_URL="https://github.com/${OWNER}/${REPO}"
 
 # Distribution identity — the ONLY place this script spells the product out.

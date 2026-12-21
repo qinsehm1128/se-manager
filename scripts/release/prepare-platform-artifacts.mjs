@@ -158,7 +158,7 @@ export async function preparePlatformArtifacts({
     const signature = (await readFile(signatureArtifact.path, 'utf8')).trim()
     assertNonEmptyString(signature, `${platform} ${bundle} signature`)
     return {
-      url: `https://github.com/qinsehm1128/termul-new/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(updaterAssetName)}`,
+      url: `https://github.com/qinsehm1128/se-manager/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(updaterAssetName)}`,
       signature
     }
   }

@@ -66,7 +66,7 @@
 			"active": true,
 			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI3RTAyODJCODI4RUY3MTkKUldRWjk0NkNLeWpndHhFajBGejJHTEtJNFZvSlY1aGVMeDhNRTI2eEVKaitEYmt5RUFoWWlxK0MK",
 			"endpoints": [
-				"https://github.com/qinsehm1128/termul-new/releases/latest/download/latest.json"
+				"https://github.com/qinsehm1128/se-manager/releases/latest/download/latest.json"
 			],
 			"windows": {
 				"installMode": "passive"

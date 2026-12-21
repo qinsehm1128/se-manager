@@ -97,7 +97,7 @@ function updaterRecord(key: string) {
   return {
     assetName,
     record: {
-      url: `https://github.com/qinsehm1128/termul-new/releases/download/v${releaseVersion}/${assetName}`,
+      url: `https://github.com/qinsehm1128/se-manager/releases/download/v${releaseVersion}/${assetName}`,
       signature: `signature-${key}`
     }
   }

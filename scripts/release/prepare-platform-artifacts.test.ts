@@ -57,7 +57,7 @@ describe('preparePlatformArtifacts', () => {
     expect(manifest.assetNames).toContain(updaterName)
     expect(manifest.assetNames).toContain(`${updaterName}.sig`)
     expect(manifest.platforms[key]).toEqual({
-      url: `https://github.com/qinsehm1128/termul-new/releases/download/v1.2.3/${updaterName}`,
+      url: `https://github.com/qinsehm1128/se-manager/releases/download/v1.2.3/${updaterName}`,
       signature: `signature-${arch}`
     })
     expect(await readFile(join(outputPath, 'assets', `${updaterName}.sig`), 'utf8')).toBe(
@@ -178,14 +178,14 @@ describe('preparePlatformArtifacts', () => {
     expect(manifest.assetNames).toContain(exeName)
     expect(manifest.assetNames).toContain(`${exeName}.sig`)
     expect(manifest.platforms['windows-x86_64-msi'].url).toBe(
-      `https://github.com/qinsehm1128/termul-new/releases/download/v0.4.10/${msiName}`
+      `https://github.com/qinsehm1128/se-manager/releases/download/v0.4.10/${msiName}`
     )
     expect(manifest.platforms['windows-x86_64'].url).toBe(
       manifest.platforms['windows-x86_64-msi'].url
     )
     expect(manifest.platforms['windows-x86_64-msi'].url).not.toMatch(/%20/)
     expect(manifest.platforms['windows-x86_64-nsis'].url).toBe(
-      `https://github.com/qinsehm1128/termul-new/releases/download/v0.4.10/${exeName}`
+      `https://github.com/qinsehm1128/se-manager/releases/download/v0.4.10/${exeName}`
     )
     expect(manifest.platforms['windows-x86_64-nsis'].url).not.toMatch(/%20/)
     expect(await readFile(join(outputPath, 'assets', msiName), 'utf8')).toBe('artifact')
@@ -223,15 +223,15 @@ describe('preparePlatformArtifacts', () => {
       expect(manifest.assetNames).toContain(`${name}.sig`)
     }
     expect(manifest.platforms['linux-x86_64-appimage'].url).toBe(
-      `https://github.com/qinsehm1128/termul-new/releases/download/v0.4.10/${appimageName}`
+      `https://github.com/qinsehm1128/se-manager/releases/download/v0.4.10/${appimageName}`
     )
     expect(manifest.platforms['linux-x86_64-appimage'].url).not.toMatch(/%20/)
     expect(manifest.platforms['linux-x86_64-deb'].url).toBe(
-      `https://github.com/qinsehm1128/termul-new/releases/download/v0.4.10/${debName}`
+      `https://github.com/qinsehm1128/se-manager/releases/download/v0.4.10/${debName}`
     )
     expect(manifest.platforms['linux-x86_64-deb'].url).not.toMatch(/%20/)
     expect(manifest.platforms['linux-x86_64-rpm'].url).toBe(
-      `https://github.com/qinsehm1128/termul-new/releases/download/v0.4.10/${rpmName}`
+      `https://github.com/qinsehm1128/se-manager/releases/download/v0.4.10/${rpmName}`
     )
     expect(manifest.platforms['linux-x86_64-rpm'].url).not.toMatch(/%20/)
     expect(await readFile(join(outputPath, 'assets', rpmName), 'utf8')).toBe('artifact')

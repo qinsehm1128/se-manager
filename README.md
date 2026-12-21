@@ -8,18 +8,18 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Documentation](docs/index.md) · [Plugin Guide](docs/plugin-development-guide.md) · [iOS Companion](ios/README.md) · [Contributing](CONTRIBUTING.md)
 
-[![GitHub Stars](https://img.shields.io/github/stars/qinsehm1128/termul-new?style=social)](https://github.com/qinsehm1128/termul-new/stargazers)
-[![GitHub Issues](https://img.shields.io/github/issues/qinsehm1128/termul-new)](https://github.com/qinsehm1128/termul-new/issues)
-[![License](https://img.shields.io/github/license/qinsehm1128/termul-new)](LICENSE)
-[![Latest Release](https://img.shields.io/github/v/release/qinsehm1128/termul-new?include_prereleases)](https://github.com/qinsehm1128/termul-new/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/qinsehm1128/se-manager?style=social)](https://github.com/qinsehm1128/se-manager/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/qinsehm1128/se-manager)](https://github.com/qinsehm1128/se-manager/issues)
+[![License](https://img.shields.io/github/license/qinsehm1128/se-manager)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/qinsehm1128/se-manager?include_prereleases)](https://github.com/qinsehm1128/se-manager/releases)
 
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/termul-new/releases)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/se-manager/releases)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
-_An independent open-source project maintained by [qinsehm1128](https://github.com/qinsehm1128) (currently hosted at `qinsehm1128/termul-new`), derived from [gnoviawan/termul](https://github.com/gnoviawan/termul) under the MIT License._
+_An independent open-source project maintained by [qinsehm1128](https://github.com/qinsehm1128) (formerly hosted under `qinsehm1128/termul-new`), derived from [gnoviawan/termul](https://github.com/gnoviawan/termul) under the MIT License._
 
 </div>
 
@@ -116,18 +116,18 @@ Official release builds target **macOS (Apple Silicon & Intel)**, **Windows (x64
 ### macOS & Linux (Installer Script)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/qinsehm1128/termul-new/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/qinsehm1128/se-manager/main/scripts/install.sh | bash
 ```
 
 > On macOS, using the `curl` installer is recommended over manual browser `.dmg` downloads to avoid Gatekeeper quarantine friction.
 
 ### Windows
 
-Download and run the latest `.msi` or `.exe` NSIS installer from [GitHub Releases](https://github.com/qinsehm1128/termul-new/releases).
+Download and run the latest `.msi` or `.exe` NSIS installer from [GitHub Releases](https://github.com/qinsehm1128/se-manager/releases).
 
 ### Standalone Headless Server (`se-server` on Linux x64)
 
-Download the `se-server` asset from [GitHub Releases](https://github.com/qinsehm1128/termul-new/releases), mark it executable, and run it on any headless Linux host—the matching web UI is embedded directly inside the binary via `rust-embed`.
+Download the `se-server` asset from [GitHub Releases](https://github.com/qinsehm1128/se-manager/releases), mark it executable, and run it on any headless Linux host—the matching web UI is embedded directly inside the binary via `rust-embed`.
 
 ## Building from Source
 
@@ -177,8 +177,8 @@ sudo dnf install webkit2gtk4.1-devel \
 ### Quick Start
 
 ```bash
-git clone https://github.com/qinsehm1128/termul-new.git
-cd termul-new
+git clone https://github.com/qinsehm1128/se-manager.git
+cd se-manager
 
 # Install frontend & tooling dependencies
 bun install
@@ -253,7 +253,7 @@ bash scripts/check-brand-residue.sh                                   # Legacy b
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/chart?repos=qinsehm1128/termul-new&type=date&legend=top-left)](https://www.star-history.com/?type=date&repos=qinsehm1128%2Ftermul-new)
+[![Star History Chart](https://api.star-history.com/chart?repos=qinsehm1128/se-manager&type=date&legend=top-left)](https://www.star-history.com/?type=date&repos=qinsehm1128%2Fse-manager)
 
 ## Contributing
 
@@ -265,7 +265,7 @@ Licensed under the [MIT License](LICENSE).
 
 ### Independent Project & Attribution
 
-**Se Manager** (`qinsehm1128/termul-new`) is developed and released independently. It is not a GitHub fork, does not track an upstream remote, and uses its own minisign update-signing keypair (`B7E0282B828EF719`). Please open issues and pull requests in this repository rather than upstream.
+**Se Manager** (`qinsehm1128/se-manager`, formerly `qinsehm1128/termul-new`) is developed and released independently. It is not a GitHub fork, does not track an upstream remote, and uses its own minisign update-signing keypair (`B7E0282B828EF719`). Please open issues and pull requests in this repository rather than upstream.
 
 The codebase originally derived from [gnoviawan/termul](https://github.com/gnoviawan/termul) under the MIT License, retaining the original copyright notices verbatim in [`LICENSE`](LICENSE):
 

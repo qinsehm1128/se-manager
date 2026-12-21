@@ -62,7 +62,7 @@ export async function prepareServerArtifacts({
   const signature = (await readFile(signaturePath, 'utf8')).trim()
   assertNonEmptyString(signature, 'signature content')
 
-  const url = `https://github.com/qinsehm1128/termul-new/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(binaryName)}`
+  const url = `https://github.com/qinsehm1128/se-manager/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(binaryName)}`
   const manifest = {
     platform: 'standalone-server',
     version,

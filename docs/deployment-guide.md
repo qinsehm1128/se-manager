@@ -15,7 +15,7 @@ The app is bundled through Tauri with updater artifacts enabled by `createUpdate
 
 The stable updater endpoint is:
 
-- `https://github.com/qinsehm1128/termul-new/releases/latest/download/latest.json`
+- `https://github.com/qinsehm1128/se-manager/releases/latest/download/latest.json`
 
 The desktop release build also creates `dist-web/` before compiling so the embedded browser client is present in both desktop binaries and the standalone Linux server.
 
@@ -40,7 +40,7 @@ The macOS jobs check these categories immediately after checkout, before depende
 
 Stable Homebrew publication is opt-in and currently disabled. To enable it, set both:
 
-- `HOMEBREW_TAP` (repository variable) — the tap repository, e.g. `qinsehm1128/homebrew-termul-new`
+- `HOMEBREW_TAP` (repository variable) — the tap repository, e.g. `qinsehm1128/homebrew-se-manager`
 - `HOMEBREW_TAP_TOKEN` (secret) — write access to that tap
 
 With `HOMEBREW_TAP` unset the `homebrew` job is skipped entirely, so a release still

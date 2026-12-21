@@ -94,10 +94,10 @@ cask "${PACKAGE_NAME}" do
   sha256 arm:   "$arm_sha256",
          intel: "$intel_sha256"
 
-  url "https://github.com/qinsehm1128/termul-new/releases/download/v#{version}/${BUNDLE_STEM}_#{version}_#{arch}.dmg"
+  url "https://github.com/qinsehm1128/se-manager/releases/download/v#{version}/${BUNDLE_STEM}_#{version}_#{arch}.dmg"
   name "${PRODUCT_NAME}"
   desc "Terminal-native workspace and CLI agent manager"
-  homepage "https://github.com/qinsehm1128/termul-new"
+  homepage "https://github.com/qinsehm1128/se-manager"
 
   auto_updates true
   depends_on macos: :catalina

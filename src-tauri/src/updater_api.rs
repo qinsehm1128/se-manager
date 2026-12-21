@@ -426,15 +426,15 @@ mod tests {
     fn channel_manifest_urls_match_server_update() {
         assert_eq!(
             UpdateChannel::Stable.manifest_url(),
-            "https://github.com/qinsehm1128/termul-new/releases/latest/download/latest-stable.json"
+            "https://github.com/qinsehm1128/se-manager/releases/latest/download/latest-stable.json"
         );
         assert_eq!(
             UpdateChannel::Insider.manifest_url(),
-            "https://github.com/qinsehm1128/termul-new/releases/download/insider/latest-insider.json"
+            "https://github.com/qinsehm1128/se-manager/releases/download/insider/latest-insider.json"
         );
         assert_eq!(
             UpdateChannel::Nightly.manifest_url(),
-            "https://github.com/qinsehm1128/termul-new/releases/download/nightly/latest-nightly.json"
+            "https://github.com/qinsehm1128/se-manager/releases/download/nightly/latest-nightly.json"
         );
     }
 

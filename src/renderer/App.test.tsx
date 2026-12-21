@@ -440,7 +440,7 @@ describe('App CAP-3 resilience wiring (web entry)', () => {
       isOpen: true,
       version: '0.4.8',
       notes: 'Release notes',
-      htmlUrl: 'https://github.com/qinsehm1128/termul-new/releases/tag/v0.4.8',
+      htmlUrl: 'https://github.com/qinsehm1128/se-manager/releases/tag/v0.4.8',
       close: vi.fn()
     })
 

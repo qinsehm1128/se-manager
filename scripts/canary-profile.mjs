@@ -3,7 +3,7 @@ import process from 'node:process'
 export const CANARY_IDENTIFIER = 'com.se-manager.app.canary'
 export const CANARY_PRODUCT_NAME = 'Se Manager Canary'
 export const CANARY_UPDATE_MANIFEST_URL =
-  'https://github.com/qinsehm1128/termul-new/releases/download/canary/latest-canary.json'
+  'https://github.com/qinsehm1128/se-manager/releases/download/canary/latest-canary.json'
 
 export function resolveCanaryVersion(
   packageVersion,

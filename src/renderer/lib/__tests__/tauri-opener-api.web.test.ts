@@ -39,7 +39,7 @@ vi.mock('../tauri-runtime', () => ({
 import { i18n } from '@/i18n'
 import { openerApi } from '../tauri-opener-api'
 
-const URL = 'https://github.com/qinsehm1128/termul-new/releases/tag/v0.4.8'
+const URL = 'https://github.com/qinsehm1128/se-manager/releases/tag/v0.4.8'
 const PATH = '/some/path/file.txt'
 
 describe('openerApi.openUrlWithSystemBrowser (web vs desktop branch)', () => {

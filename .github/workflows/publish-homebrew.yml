@@ -54,7 +54,7 @@ jobs:
           VERSION="$(normalize_release_version "$INPUT_VERSION")"
           TAG="v$VERSION"
           IS_PRERELEASE="$(gh release view "$TAG" \
-            --repo qinsehm1128/termul-new \
+            --repo qinsehm1128/se-manager \
             --json isPrerelease \
             --jq '.isPrerelease')"
 
@@ -86,7 +86,7 @@ jobs:
         run: |
           mkdir -p release-assets
           gh release download "$TAG" \
-            --repo qinsehm1128/termul-new \
+            --repo qinsehm1128/se-manager \
             --dir release-assets
 
       - name: Generate SHA256SUMS
@@ -118,13 +118,13 @@ jobs:
           TAG: ${{ needs.release_metadata.outputs.tag }}
         run: |
           gh release upload "$TAG" SHA256SUMS.txt \
-            --repo qinsehm1128/termul-new \
+            --repo qinsehm1128/se-manager \
             --clobber
 
   homebrew:
     name: Update Homebrew cask
     needs: [release_metadata, checksums]
-    # Opt-in via the HOMEBREW_TAP repository variable (e.g. `owner/homebrew-termul-new`).
+    # Opt-in via the HOMEBREW_TAP repository variable (e.g. `owner/homebrew-se-manager`).
     # This project does not publish a tap yet, and the tap repo it used to hardcode
     # belongs to the upstream project. Unset, the job is skipped so a release still
     # completes — `checksums` above runs regardless, which is what scripts/install.sh
@@ -161,7 +161,7 @@ jobs:
         run: |
           mkdir -p release-assets
           gh release download "$TAG" \
-            --repo qinsehm1128/termul-new \
+            --repo qinsehm1128/se-manager \
             --pattern SHA256SUMS.txt \
             --dir release-assets
 

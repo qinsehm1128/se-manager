@@ -62,13 +62,13 @@ impl UpdateChannel {
     pub fn manifest_url(self) -> &'static str {
         match self {
             Self::Stable => {
-                "https://github.com/qinsehm1128/termul-new/releases/latest/download/latest-stable.json"
+                "https://github.com/qinsehm1128/se-manager/releases/latest/download/latest-stable.json"
             }
             Self::Insider => {
-                "https://github.com/qinsehm1128/termul-new/releases/download/insider/latest-insider.json"
+                "https://github.com/qinsehm1128/se-manager/releases/download/insider/latest-insider.json"
             }
             Self::Nightly => {
-                "https://github.com/qinsehm1128/termul-new/releases/download/nightly/latest-nightly.json"
+                "https://github.com/qinsehm1128/se-manager/releases/download/nightly/latest-nightly.json"
             }
         }
     }
@@ -786,15 +786,15 @@ mod tests {
     fn channel_manifest_urls_match_hosting_scheme() {
         assert_eq!(
             UpdateChannel::Stable.manifest_url(),
-            "https://github.com/qinsehm1128/termul-new/releases/latest/download/latest-stable.json"
+            "https://github.com/qinsehm1128/se-manager/releases/latest/download/latest-stable.json"
         );
         assert_eq!(
             UpdateChannel::Insider.manifest_url(),
-            "https://github.com/qinsehm1128/termul-new/releases/download/insider/latest-insider.json"
+            "https://github.com/qinsehm1128/se-manager/releases/download/insider/latest-insider.json"
         );
         assert_eq!(
             UpdateChannel::Nightly.manifest_url(),
-            "https://github.com/qinsehm1128/termul-new/releases/download/nightly/latest-nightly.json"
+            "https://github.com/qinsehm1128/se-manager/releases/download/nightly/latest-nightly.json"
         );
     }
 
@@ -824,7 +824,7 @@ mod tests {
 
     #[test]
     fn validate_binary_url_rejects_plain_http() {
-        let err = validate_binary_url("http://github.com/qinsehm1128/termul-new/x")
+        let err = validate_binary_url("http://github.com/qinsehm1128/se-manager/x")
             .expect_err("plain http rejected");
         assert!(
             err.to_string().contains("outside the allowed origin"),

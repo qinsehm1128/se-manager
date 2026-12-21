@@ -8,18 +8,18 @@
 
 [English](README.md) · **简体中文** · [架构与文档索引](docs/index.md) · [插件开发指南](docs/plugin-development-guide.md) · [快捷键手册](docs/keyboard-shortcuts.md) · [iOS 原生客户端](ios/README.md) · [贡献指南](CONTRIBUTING.md)
 
-[![GitHub Stars](https://img.shields.io/github/stars/qinsehm1128/termul-new?style=social)](https://github.com/qinsehm1128/termul-new/stargazers)
-[![GitHub Issues](https://img.shields.io/github/issues/qinsehm1128/termul-new)](https://github.com/qinsehm1128/termul-new/issues)
-[![License](https://img.shields.io/github/license/qinsehm1128/termul-new)](LICENSE)
-[![Latest Release](https://img.shields.io/github/v/release/qinsehm1128/termul-new?include_prereleases)](https://github.com/qinsehm1128/termul-new/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/qinsehm1128/se-manager?style=social)](https://github.com/qinsehm1128/se-manager/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/qinsehm1128/se-manager)](https://github.com/qinsehm1128/se-manager/issues)
+[![License](https://img.shields.io/github/license/qinsehm1128/se-manager)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/qinsehm1128/se-manager?include_prereleases)](https://github.com/qinsehm1128/se-manager/releases)
 
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/termul-new/releases)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/se-manager/releases)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
-_由 [qinsehm1128](https://github.com/qinsehm1128) 独立维护与演进的开源项目（当前仓库路径 `qinsehm1128/termul-new`），早期代码衍生自 MIT 协议开源项目 [gnoviawan/termul](https://github.com/gnoviawan/termul)。_
+_由 [qinsehm1128](https://github.com/qinsehm1128) 独立维护与演进的开源项目（原仓库名 `qinsehm1128/termul-new`），早期代码衍生自 MIT 协议开源项目 [gnoviawan/termul](https://github.com/gnoviawan/termul)。_
 
 </div>
 
@@ -116,18 +116,18 @@ _由 [qinsehm1128](https://github.com/qinsehm1128) 独立维护与演进的开�
 ### macOS 与 Linux（一键安装脚本）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/qinsehm1128/termul-new/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/qinsehm1128/se-manager/main/scripts/install.sh | bash
 ```
 
 > macOS 用户推荐优先通过上述 `curl` 脚本安装，可避免浏览器直接下载 `.dmg` 触发的 Gatekeeper 隔离弹窗。
 
 ### Windows
 
-前往 [GitHub Releases](https://github.com/qinsehm1128/termul-new/releases) 下载最新的 `.msi` 或 `.exe` 安装程序即可。
+前往 [GitHub Releases](https://github.com/qinsehm1128/se-manager/releases) 下载最新的 `.msi` 或 `.exe` 安装程序即可。
 
 ### Linux 独立无头服务端（`se-server`）
 
-从 [GitHub Releases](https://github.com/qinsehm1128/termul-new/releases) 下载 `se-server` 二进制文件，赋予可执行权限即可直接启动（配套 Web 前端已通过 `rust-embed` 编译进单文件二进制内部，无需额外部署静态目录）。
+从 [GitHub Releases](https://github.com/qinsehm1128/se-manager/releases) 下载 `se-server` 二进制文件，赋予可执行权限即可直接启动（配套 Web 前端已通过 `rust-embed` 编译进单文件二进制内部，无需额外部署静态目录）。
 
 ## 本地开发与源码构建
 
@@ -177,8 +177,8 @@ sudo dnf install webkit2gtk4.1-devel \
 ### 快速启动
 
 ```bash
-git clone https://github.com/qinsehm1128/termul-new.git
-cd termul-new
+git clone https://github.com/qinsehm1128/se-manager.git
+cd se-manager
 
 # 安装前端与工具链依赖
 bun install
@@ -247,7 +247,7 @@ bash scripts/check-brand-residue.sh                                   # 历史�
 
 ## Star 趋势
 
-[![Star History Chart](https://api.star-history.com/chart?repos=qinsehm1128/termul-new&type=date&legend=top-left)](https://www.star-history.com/?type=date&repos=qinsehm1128%2Ftermul-new)
+[![Star History Chart](https://api.star-history.com/chart?repos=qinsehm1128/se-manager&type=date&legend=top-left)](https://www.star-history.com/?type=date&repos=qinsehm1128%2Fse-manager)
 
 ## 参与贡献
 
@@ -259,7 +259,7 @@ bash scripts/check-brand-residue.sh                                   # 历史�
 
 ### 独立演进与原始署名
 
-**Se Manager**（`qinsehm1128/termul-new`）为独立开发、签名与发布的项目，非 GitHub Fork，不跟踪上游远端，亦使用独立的 minisign 自动更新签名密钥（`B7E0282B828EF719`）。本项目的反馈与 PR 请直接提交至本仓库。
+**Se Manager**（`qinsehm1128/se-manager`，曾用仓库名 `qinsehm1128/termul-new`）为独立开发、签名与发布的项目，非 GitHub Fork，不跟踪上游远端，亦使用独立的 minisign 自动更新签名密钥（`B7E0282B828EF719`）。本项目的反馈与 PR 请直接提交至本仓库。
 
 本项目早期代码衍生自 MIT 协议开源项目 [gnoviawan/termul](https://github.com/gnoviawan/termul)，按 MIT 许可要求在 [`LICENSE`](LICENSE) 中完整保留原作者版权声明：
 

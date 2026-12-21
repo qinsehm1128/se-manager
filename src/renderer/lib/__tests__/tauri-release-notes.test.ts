@@ -121,13 +121,13 @@ describe('tauri-release-notes', () => {
       mockFetchResponse({
         tag_name: 'v0.4.7',
         body: '### Features\n- Something new',
-        html_url: 'https://github.com/qinsehm1128/termul-new/releases/tag/v0.4.7'
+        html_url: 'https://github.com/qinsehm1128/se-manager/releases/tag/v0.4.7'
       })
 
       const result = await fetchReleaseNotes('0.4.7')
 
       expect(globalThis.fetch).toHaveBeenCalledWith(
-        'https://api.github.com/repos/qinsehm1128/termul-new/releases/tags/v0.4.7',
+        'https://api.github.com/repos/qinsehm1128/se-manager/releases/tags/v0.4.7',
         expect.objectContaining({
           headers: { Accept: 'application/vnd.github+json' }
         })
@@ -135,7 +135,7 @@ describe('tauri-release-notes', () => {
       expect(result).toEqual({
         version: '0.4.7',
         notes: '### Features\n- Something new',
-        htmlUrl: 'https://github.com/qinsehm1128/termul-new/releases/tag/v0.4.7'
+        htmlUrl: 'https://github.com/qinsehm1128/se-manager/releases/tag/v0.4.7'
       })
     })
 

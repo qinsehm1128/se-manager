@@ -10,9 +10,9 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/qinsehm1128/termul-new.git"
+    "url": "git+https://github.com/qinsehm1128/se-manager.git"
   },
-  "homepage": "https://github.com/qinsehm1128/termul-new",
+  "homepage": "https://github.com/qinsehm1128/se-manager",
   "license": "MIT",
   "private": true,
   "packageManager": "bun@1.3.1",

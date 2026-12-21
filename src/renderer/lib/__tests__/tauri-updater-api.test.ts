@@ -181,7 +181,7 @@ describe('tauri-updater-api', () => {
       vi.mocked(check).mockRejectedValue(new Error('network down'))
 
       await expect(checkForUpdates()).rejects.toThrow(
-        'Failed to check for updates from https://github.com/qinsehm1128/termul-new/releases/latest/download/latest.json: network down'
+        'Failed to check for updates from https://github.com/qinsehm1128/se-manager/releases/latest/download/latest.json: network down'
       )
     })
 
@@ -192,7 +192,7 @@ describe('tauri-updater-api', () => {
         json: async () => ({
           tag_name: 'v0.3.4',
           body: 'release notes',
-          html_url: 'https://github.com/qinsehm1128/termul-new/releases/tag/v0.3.4',
+          html_url: 'https://github.com/qinsehm1128/se-manager/releases/tag/v0.3.4',
           published_at: '2026-05-01T15:13:12Z'
         })
       })
@@ -203,7 +203,7 @@ describe('tauri-updater-api', () => {
         releaseNotes: 'release notes',
         componentPolicy: legacyUpdateComponentPolicy('0.3.4'),
         isSecurityUpdate: false,
-        downloadUrl: 'https://github.com/qinsehm1128/termul-new/releases/tag/v0.3.4'
+        downloadUrl: 'https://github.com/qinsehm1128/se-manager/releases/tag/v0.3.4'
       })
 
       const state = await getUpdaterState()
@@ -219,7 +219,7 @@ describe('tauri-updater-api', () => {
       vi.mocked(check).mockRejectedValue({ status: 500, url: 'latest.json' })
 
       await expect(checkForUpdates()).rejects.toThrow(
-        'Failed to check for updates from https://github.com/qinsehm1128/termul-new/releases/latest/download/latest.json: {"status":500,"url":"latest.json"}'
+        'Failed to check for updates from https://github.com/qinsehm1128/se-manager/releases/latest/download/latest.json: {"status":500,"url":"latest.json"}'
       )
       expect(mockFetch).not.toHaveBeenCalled()
     })

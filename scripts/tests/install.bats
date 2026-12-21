@@ -48,7 +48,7 @@ stub_curl_release_flow() {
 printf 'curl %s\\n' \"\$*\" >>\"\$SE_TEST_LOG\"
 args=\" \$* \"
 if [[ \"\$args\" == *'/releases/latest'* ]]; then
-  printf '%s\\n' 'https://github.com/qinsehm1128/termul-new/releases/tag/v1.2.3'
+  printf '%s\\n' 'https://github.com/qinsehm1128/se-manager/releases/tag/v1.2.3'
   exit 0
 fi
 out=''
@@ -159,7 +159,7 @@ command chmod \"\$@\"
 
   [ "$status" -ne 0 ]
   [[ "$output" == *".exe or .msi"* ]]
-  [[ "$output" == *"https://github.com/qinsehm1128/termul-new/releases"* ]]
+  [[ "$output" == *"https://github.com/qinsehm1128/se-manager/releases"* ]]
   ! grep -q "^curl " "$SE_TEST_LOG"
 }
 
@@ -183,7 +183,7 @@ command chmod \"\$@\"
 @test "resolve_version parses latest redirect without api.github.com" {
   stub_cmd curl "
 printf '%s\\n' \"\$*\" >>\"\$SE_TEST_LOG\"
-printf '%s\\n' 'https://github.com/qinsehm1128/termul-new/releases/tag/v1.2.3'
+printf '%s\\n' 'https://github.com/qinsehm1128/se-manager/releases/tag/v1.2.3'
 "
   load_install
 
@@ -192,7 +192,7 @@ printf '%s\\n' 'https://github.com/qinsehm1128/termul-new/releases/tag/v1.2.3'
   [ "$status" -eq 0 ]
   [ "$output" = "v1.2.3" ]
   ! grep -q "api.github.com" "$SE_TEST_LOG"
-  grep -q "https://github.com/qinsehm1128/termul-new/releases/latest" "$SE_TEST_LOG"
+  grep -q "https://github.com/qinsehm1128/se-manager/releases/latest" "$SE_TEST_LOG"
 }
 
 @test "verify_sha256 succeeds for matching fixture" {

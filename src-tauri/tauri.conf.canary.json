@@ -6,7 +6,7 @@
     "updater": {
       "pubkey": "__CANARY_SIGNING_PUBLIC_KEY_REQUIRED__",
       "endpoints": [
-        "https://github.com/qinsehm1128/termul-new/releases/download/canary/latest-canary.json"
+        "https://github.com/qinsehm1128/se-manager/releases/download/canary/latest-canary.json"
       ]
     }
   },

@@ -131,7 +131,7 @@ function releaseUrlAssetName(url, tag, description) {
   } catch {
     throw new Error(`${description} must be a valid URL`)
   }
-  const expectedPrefix = `/qinsehm1128/termul-new/releases/download/${encodeURIComponent(tag)}/`
+  const expectedPrefix = `/qinsehm1128/se-manager/releases/download/${encodeURIComponent(tag)}/`
   if (
     parsed.protocol !== 'https:' ||
     parsed.hostname !== 'github.com' ||

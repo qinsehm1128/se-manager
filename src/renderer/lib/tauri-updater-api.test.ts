@@ -90,25 +90,25 @@ describe('compareVersions — SemVer prerelease precedence', () => {
 describe('channel URL selection', () => {
   it('returns the manifest URL for each channel per the spec hosting scheme', () => {
     expect(getChannelManifestUrl('stable')).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/latest/download/latest-stable.json'
+      'https://github.com/qinsehm1128/se-manager/releases/latest/download/latest-stable.json'
     )
     expect(getChannelManifestUrl('insider')).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/download/insider/latest-insider.json'
+      'https://github.com/qinsehm1128/se-manager/releases/download/insider/latest-insider.json'
     )
     expect(getChannelManifestUrl('nightly')).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/download/nightly/latest-nightly.json'
+      'https://github.com/qinsehm1128/se-manager/releases/download/nightly/latest-nightly.json'
     )
   })
 
   it('returns the release page URL for manual download fallbacks', () => {
     expect(getChannelReleasePageUrl('stable')).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/latest'
+      'https://github.com/qinsehm1128/se-manager/releases/latest'
     )
     expect(getChannelReleasePageUrl('insider')).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/tag/insider'
+      'https://github.com/qinsehm1128/se-manager/releases/tag/insider'
     )
     expect(getChannelReleasePageUrl('nightly')).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/tag/nightly'
+      'https://github.com/qinsehm1128/se-manager/releases/tag/nightly'
     )
   })
 
@@ -155,7 +155,7 @@ describe('fetchChannelManifest via invoke (CSP/CORS-free server-side fetch)', ()
     expect(update?.version).toBe('0.9.0')
     expect(update?.releaseNotes).toBe('nightly build')
     expect(update?.downloadUrl).toBe(
-      'https://github.com/qinsehm1128/termul-new/releases/tag/nightly'
+      'https://github.com/qinsehm1128/se-manager/releases/tag/nightly'
     )
   })
 
@@ -167,7 +167,7 @@ describe('fetchChannelManifest via invoke (CSP/CORS-free server-side fetch)', ()
     })
 
     await expect(checkForUpdates('nightly')).rejects.toThrow(
-      'Failed to check for updates from https://github.com/qinsehm1128/termul-new/releases/download/nightly/latest-nightly.json: channel manifest returned HTTP 404'
+      'Failed to check for updates from https://github.com/qinsehm1128/se-manager/releases/download/nightly/latest-nightly.json: channel manifest returned HTTP 404'
     )
   })
 
@@ -175,7 +175,7 @@ describe('fetchChannelManifest via invoke (CSP/CORS-free server-side fetch)', ()
     mockInvoke.mockRejectedValue(new Error('network down'))
 
     await expect(checkForUpdates('nightly')).rejects.toThrow(
-      'Failed to check for updates from https://github.com/qinsehm1128/termul-new/releases/download/nightly/latest-nightly.json: network down'
+      'Failed to check for updates from https://github.com/qinsehm1128/se-manager/releases/download/nightly/latest-nightly.json: network down'
     )
   })
 })

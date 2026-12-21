@@ -6,7 +6,7 @@
 
 ## Executive Summary
 
-**Se Manager** (GitHub: `qinsehm1128/termul-new`) is a project-first development workspace built on **Tauri 2.0**, a **17-crate Rust workspace**, and a **React 18 + TypeScript** frontend. The same shared Rust service layer drives the desktop app, desktop shared-live remote hosting, the standalone headless `se-server` binary, and the responsive browser client, paired with a zero-WebView SwiftUI iOS app (`SeRemote`).
+**Se Manager** (GitHub: `qinsehm1128/se-manager`) is a project-first development workspace built on **Tauri 2.0**, a **17-crate Rust workspace**, and a **React 18 + TypeScript** frontend. The same shared Rust service layer drives the desktop app, desktop shared-live remote hosting, the standalone headless `se-server` binary, and the responsive browser client, paired with a zero-WebView SwiftUI iOS app (`SeRemote`).
 
 Each software project acts as an isolated container for live PTY terminals (which survive project switches and plain app quits), **ACP 1.3** coding agent conversations (spawned on demand via strict lazy `acp-core`), Git worktrees, editors, Skills Hub projections, host-private memory indexing, and layouts that toggle seamlessly between **split panes** and an **infinite spatial canvas**.
 
