@@ -129,6 +129,7 @@ import { browserTabHide, browserTabShow } from '@/lib/browser-api'
 import { runCloseFlush } from '@/lib/close-flush'
 import { getColorClasses } from '@/lib/colors'
 import { isSaveFileShortcut, requestSaveEditorFile } from '@/lib/editor-save'
+import { closeFloatingItem } from '@/lib/floating-close'
 import { requestConfirm, requestPrompt } from '@/lib/in-app-confirm'
 import { logFrontendError } from '@/lib/log-api'
 import { handlePaneShortcut } from '@/lib/pane-navigation'
@@ -1388,6 +1389,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
     let unlisten: UnlistenFn | undefined
     let disposed = false
     listen<void>('menu:close-tab', () => {
+      if (!isAgentLauncherOpen && closeFloatingItem()) return
       if (isQuickTerminalPath(locationPathRef.current)) {
         closeQuickTab()
         return
@@ -2348,6 +2350,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
       // close the tab when the Agent Launcher is not open.
       if (matchesShortcut(e, getActiveKey('closeTab'))) {
         e.preventDefault()
+        if (!isAgentLauncherOpen && closeFloatingItem()) return
         if (isQuickTerminalPath(locationPathRef.current)) {
           closeQuickTab()
           return

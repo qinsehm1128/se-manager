@@ -16,6 +16,7 @@ import {
   subscribeProjectWorkspaceRestored
 } from '@/hooks/use-editor-persistence'
 import * as editorSave from '@/lib/editor-save'
+import { claimFloatingClose } from '@/lib/floating-close'
 import * as nativeEvents from '@/lib/tauri-event'
 import WorkspaceDashboard from '@/pages/WorkspaceDashboard'
 import { useEditorStore } from '@/stores/editor-store'
@@ -555,6 +556,38 @@ describe('quick workspace save shortcut ownership', () => {
       save.mockRestore()
       useWorkspaceStore.setState(previousWorkspace)
       useEditorStore.getState().setActiveFilePath(previousPath)
+    }
+  })
+})
+
+describe('floating window close command ownership', () => {
+  it('sends native and DOM close to the floating window before the pane tab', () => {
+    const previousWorkspace = useWorkspaceStore.getState()
+    useWorkspaceStore.getState().addEditorTab('/project/do-not-close.ts')
+    const root = useWorkspaceStore.getState().root
+    const floatingClose = vi.fn(() => true)
+    const release = claimFloatingClose(floatingClose)
+    let menuClose: (() => void) | undefined
+    const listen = vi.spyOn(nativeEvents, 'listen').mockImplementation(async (event, handler) => {
+      if (event === 'menu:close-tab') {
+        menuClose = () => handler({ event: 'menu:close-tab', id: 1, payload: undefined })
+      }
+      return () => {}
+    })
+    const view = renderWithRouter()
+    try {
+      expect(menuClose).toBeDefined()
+      act(() => menuClose?.())
+      const key = new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, cancelable: true })
+      act(() => window.dispatchEvent(key))
+      expect(key.defaultPrevented).toBe(true)
+      expect(floatingClose).toHaveBeenCalledTimes(2)
+      expect(useWorkspaceStore.getState().root).toBe(root)
+    } finally {
+      view.unmount()
+      release()
+      listen.mockRestore()
+      useWorkspaceStore.setState(previousWorkspace)
     }
   })
 })

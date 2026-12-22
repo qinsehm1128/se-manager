@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { closeFloatingItem } from '@/lib/floating-close'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { type EditorFileState, useEditorStore } from '@/stores/editor-store'
 import { resetFloatingDocStoreForTests, useFloatingDocStore } from '@/stores/floating-doc-store'
@@ -409,6 +410,59 @@ describe('FloatingDocPreview', () => {
     await waitFor(() => {
       expect(useFloatingDocStore.getState().docPaths).toEqual([])
     })
+  })
+
+  it('closes the shown document on the close command and then lets the workspace handle it', () => {
+    openInPreview('/repo/page.html')
+
+    render(<FloatingDocPreview />)
+    act(() => {
+      expect(closeFloatingItem()).toBe(true)
+    })
+
+    expect(useFloatingDocStore.getState().docPaths).toEqual([])
+    expect(useFloatingDocStore.getState().mode).toBe('collapsed')
+    expect(closeFloatingItem()).toBe(false)
+  })
+
+  it('asks before the close command discards unsaved edits', () => {
+    openInPreview('/repo/notes.md', { content: '# draft', isDirty: true })
+
+    render(<FloatingDocPreview />)
+    act(() => {
+      expect(closeFloatingItem()).toBe(true)
+    })
+
+    expect(screen.getByTestId('floating-doc-confirm')).toBeInTheDocument()
+    expect(useFloatingDocStore.getState().docPaths).toEqual(['/repo/notes.md'])
+  })
+
+  it('leaves the close command to the workspace after a click outside the window', () => {
+    openInPreview('/repo/notes.md')
+
+    render(<FloatingDocPreview />)
+    fireEvent.pointerDown(document.body)
+    expect(closeFloatingItem()).toBe(false)
+
+    fireEvent.pointerDown(screen.getByTestId('floating-doc-header'))
+    act(() => {
+      expect(closeFloatingItem()).toBe(true)
+    })
+    expect(useFloatingDocStore.getState().docPaths).toEqual([])
+  })
+
+  it('keeps an HTML preview from swallowing pointer events while the window is dragged', () => {
+    openInPreview('/repo/page.html')
+
+    render(<FloatingDocPreview />)
+    const content = screen.getByTestId('floating-doc-content')
+    expect(content).not.toHaveClass('pointer-events-none')
+
+    fireEvent.pointerDown(screen.getByTestId('floating-doc-header'), { button: 0 })
+    expect(content).toHaveClass('pointer-events-none')
+
+    fireEvent.pointerUp(window)
+    expect(content).not.toHaveClass('pointer-events-none')
   })
 
   it('leaves fullscreen with Escape', () => {

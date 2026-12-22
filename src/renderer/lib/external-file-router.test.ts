@@ -118,6 +118,25 @@ describe('routeExternalFileOpen', () => {
     expect(result.failed).toEqual([])
   })
 
+  it('switches project only after the floating document has finished loading', async () => {
+    useProjectStore.setState({
+      projects: [project('a', '/repo/a'), project('b', '/repo/b')],
+      activeProjectId: 'a'
+    })
+    let projectWhileLoading = ''
+    useFloatingDocStore.setState({
+      openDocument: vi.fn(async () => {
+        await Promise.resolve()
+        projectWhileLoading = useProjectStore.getState().activeProjectId
+      })
+    })
+
+    await routeExternalFileOpen(['/repo/b/photo.png'])
+
+    expect(projectWhileLoading).toBe('a')
+    expect(useProjectStore.getState().activeProjectId).toBe('b')
+  })
+
   it('opens a workspace tab when that is the configured target', async () => {
     useProjectStore.setState({ projects: [project('a', '/repo/a')], activeProjectId: 'a' })
     useAppSettingsStore.setState({

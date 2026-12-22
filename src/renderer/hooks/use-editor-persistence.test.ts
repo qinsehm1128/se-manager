@@ -1,5 +1,6 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetFloatingDocStoreForTests, useFloatingDocStore } from '@/stores/floating-doc-store'
 import type { LeafNode, PaneNode, SplitNode } from '@/types/workspace.types'
 import {
   persistState,
@@ -593,6 +594,52 @@ describe('quick editor isolation (RV006)', () => {
         undefined
       )
     }
+  })
+})
+
+describe('floating window documents', () => {
+  afterEach(() => resetFloatingDocStoreForTests())
+
+  it('stay open across a project switch without joining the project being left', async () => {
+    const floating = '/desktop/page.html'
+    const draft = '/desktop/draft.md'
+    mockPersistenceRead.mockResolvedValue({ success: true, data: null })
+    const { rerender } = renderHook(({ projectId }) => useEditorPersistence(projectId), {
+      initialProps: { projectId: 'project-a' }
+    })
+    await waitFor(() => expect(mockSetRestoredWorkspaceScope).toHaveBeenCalledWith('project-a'))
+    for (const path of [floating, draft, '/projects/a/own.ts']) {
+      mockEditorState.openFiles.set(path, createEditorFileState(path))
+    }
+    mockEditorState.openFiles.get(draft)!.isDirty = true
+    mockEditorState.activeFilePath = floating
+    useFloatingDocStore.setState({ docPaths: [floating, draft] })
+
+    rerender({ projectId: 'project-b' })
+    await waitFor(() => expect(mockSetRestoredWorkspaceScope).toHaveBeenCalledWith('project-b'))
+
+    expect([...mockEditorState.openFiles.keys()]).toEqual([floating, draft])
+    const saved = mockPersistenceWriteDebounced.mock.calls[0]
+    expect(saved[0]).toBe('editor-state/project-a')
+    expect(saved[1].openFiles).toMatchObject([{ filePath: '/projects/a/own.ts' }])
+    expect(saved[1].activeFilePath).toBeNull()
+  })
+
+  it('stores only the unsaved draft of a floating document for a restart', () => {
+    for (const path of ['/desktop/clean.md', '/desktop/draft.md']) {
+      mockEditorState.openFiles.set(path, createEditorFileState(path))
+    }
+    Object.assign(mockEditorState.openFiles.get('/desktop/draft.md')!, {
+      isDirty: true,
+      content: 'unsaved'
+    })
+    useFloatingDocStore.setState({ docPaths: ['/desktop/clean.md', '/desktop/draft.md'] })
+
+    persistState('project-a')
+
+    expect(mockPersistenceWriteDebounced.mock.calls[0][1].openFiles).toMatchObject([
+      { filePath: '/desktop/draft.md', draftContent: 'unsaved' }
+    ])
   })
 })
 

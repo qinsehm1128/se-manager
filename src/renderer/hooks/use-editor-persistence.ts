@@ -8,6 +8,7 @@ import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import type { EditorFileState, EditorViewMode } from '@/stores/editor-store'
 import { getDefaultViewMode, useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
+import { useFloatingDocStore } from '@/stores/floating-doc-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import {
@@ -640,24 +641,25 @@ export function useEditorPersistence(
       try {
         // Persist old project state before clearing
         if (oldProjectId) {
-          persistState(oldProjectId)
+          persistState(oldProjectId, { leaving: true })
         }
 
         // Quick drafts belong to their own layouts, not the outgoing project.
         // Keep dirty/in-flight buffers alive while clearing project-local files.
-        const retainedQuickFiles = new Map(
+        // The floating window spans projects, so its documents stay open too.
+        const isLiveBuffer = (file: EditorFileState): boolean =>
+          file.isDirty || file.operationStatus === 'saving' || file.operationStatus === 'reloading'
+        const floatingPaths = new Set(useFloatingDocStore.getState().docPaths)
+        const retainedFiles = new Map(
           [...useEditorStore.getState().openFiles].filter(
             ([filePath, file]) =>
-              isQuickEditorFile(filePath) &&
-              (file.isDirty ||
-                file.operationStatus === 'saving' ||
-                file.operationStatus === 'reloading')
+              floatingPaths.has(filePath) || (isQuickEditorFile(filePath) && isLiveBuffer(file))
           )
         )
         // Defer workspace pane reset until the destination layout is known.
         useEditorStore.getState().clearAllFiles()
-        if (retainedQuickFiles.size > 0) {
-          useEditorStore.setState({ openFiles: retainedQuickFiles })
+        if (retainedFiles.size > 0) {
+          useEditorStore.setState({ openFiles: retainedFiles })
         }
 
         // Read new project's persisted state
@@ -713,7 +715,8 @@ export function useEditorPersistence(
                 current.operationStatus === 'reloading')
             )
           }
-          if (retainedQuickFiles.has(file.filePath) || hasLiveQuickBuffer()) continue
+          const retained = retainedFiles.get(file.filePath)
+          if ((retained && isLiveBuffer(retained)) || hasLiveQuickBuffer()) continue
 
           try {
             await editorStore.openFile(file.filePath)
@@ -930,7 +933,7 @@ export async function restoreProjectWorkspace(projectId: string): Promise<boolea
 // Removed with the group-scoped workspace itself: leaving a reader for a key
 // nothing writes any more is how the second tab set would come back.
 
-export function persistState(projectId: string): void {
+export function persistState(projectId: string, options: { leaving?: boolean } = {}): void {
   if (useConversationStore.getState().activeConversationId) return
   if (isSpatialCanvasActive()) return
   const editorState = useEditorStore.getState()
@@ -942,9 +945,20 @@ export function persistState(projectId: string): void {
       pane.tabs.flatMap((tab) => (tab.type === 'editor' ? [tab.filePath] : []))
     )
   )
+  const floatingPaths = new Set(useFloatingDocStore.getState().docPaths)
   const openFiles: PersistedEditorFile[] = []
   editorState.openFiles.forEach((file: EditorFileState) => {
     if (isQuickEditorFile(file.filePath) && !projectFilePaths.has(file.filePath)) return
+    // A floating-only document is not a project file. Its unsaved draft is still
+    // stored for a restart, except with a project being left: the live buffer
+    // moves on, and a stale draft would come back there later.
+    if (
+      floatingPaths.has(file.filePath) &&
+      !projectFilePaths.has(file.filePath) &&
+      (options.leaving || !file.isDirty)
+    ) {
+      return
+    }
     const persisted: PersistedEditorFile = {
       filePath: file.filePath,
       cursorPosition: file.cursorPosition,
@@ -974,7 +988,10 @@ export function persistState(projectId: string): void {
       ? activeTab.filePath
       : null
   const activeFilePath =
-    editorState.activeFilePath === null || isQuickEditorFile(editorState.activeFilePath)
+    editorState.activeFilePath === null ||
+    isQuickEditorFile(editorState.activeFilePath) ||
+    (floatingPaths.has(editorState.activeFilePath) &&
+      !includedFilePaths.has(editorState.activeFilePath))
       ? projectActiveFilePath
       : editorState.activeFilePath
 

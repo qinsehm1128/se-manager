@@ -45,6 +45,7 @@ import {
   previewSourceUrl,
   svgDataUrl
 } from '@/lib/file-preview'
+import { claimFloatingClose } from '@/lib/floating-close'
 import { logFrontendError } from '@/lib/log-api'
 import { shellApi } from '@/lib/shell-api'
 import { openerApi } from '@/lib/tauri-opener-api'
@@ -204,6 +205,8 @@ export function FloatingDocPreview(): React.JSX.Element {
     moved: boolean
   } | null>(null)
   const windowGestureCleanupRef = useRef<(() => void) | null>(null)
+  /** Whether this window, not the workspace below, was last opened or clicked. */
+  const ownsCloseRef = useRef(false)
 
   const closeDocument = useFloatingDocStore((state) => state.closeDocument)
   const pruneMissingDocuments = useFloatingDocStore((state) => state.pruneMissingDocuments)
@@ -421,6 +424,43 @@ export function FloatingDocPreview(): React.JSX.Element {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [mode, resolvedActiveDocPath, saveFile])
 
+  // Showing an item here makes this window the target of Cmd/Ctrl+W until the
+  // user clicks back into the workspace.
+  useEffect(() => {
+    ownsCloseRef.current = mode !== 'collapsed' && activeItem !== null
+  }, [activeItem, mode])
+
+  useEffect(() => {
+    const handlePointerDown = (event: PointerEvent): void => {
+      ownsCloseRef.current = Boolean(rootRef.current?.contains(event.target as Node | null))
+    }
+    // A click inside the HTML preview never reaches this document; it only
+    // moves focus to the iframe, which blurs the window.
+    const handleBlur = (): void => {
+      const focused = document.activeElement
+      if (focused instanceof HTMLIFrameElement) {
+        ownsCloseRef.current = Boolean(rootRef.current?.contains(focused))
+      }
+    }
+    window.addEventListener('pointerdown', handlePointerDown, true)
+    window.addEventListener('blur', handleBlur)
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true)
+      window.removeEventListener('blur', handleBlur)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (mode === 'collapsed') return
+    return claimFloatingClose(() => {
+      if (mode !== 'fullscreen' && !ownsCloseRef.current) return false
+      if (resolvedActiveDocPath) requestClose(resolvedActiveDocPath)
+      else if (resolvedActiveTerminalId) closeTerminal(resolvedActiveTerminalId)
+      else setMode('collapsed')
+      return true
+    })
+  }, [closeTerminal, mode, requestClose, resolvedActiveDocPath, resolvedActiveTerminalId, setMode])
+
   // Escape dismisses the confirm bar first, then leaves full screen.
   useEffect(() => {
     if (mode === 'collapsed' && !pendingClose) return
@@ -504,6 +544,8 @@ export function FloatingDocPreview(): React.JSX.Element {
       const origin = useFloatingDocStore.getState().rect
       let latest: FloatingDocRect = origin
 
+      setLiveRect(origin)
+
       const handleMove = (moveEvent: PointerEvent): void => {
         latest = clampFloatingRect({
           ...origin,
@@ -545,6 +587,8 @@ export function FloatingDocPreview(): React.JSX.Element {
       const startY = event.clientY
       const origin = useFloatingDocStore.getState().rect
       let latest: FloatingDocRect = origin
+
+      setLiveRect(origin)
 
       const handleMove = (moveEvent: PointerEvent): void => {
         const dx = moveEvent.clientX - startX
@@ -1087,7 +1131,12 @@ export function FloatingDocPreview(): React.JSX.Element {
 
           <div
             data-testid="floating-doc-content"
-            className="relative min-h-0 flex-1 overflow-hidden"
+            className={cn(
+              'relative min-h-0 flex-1 overflow-hidden',
+              // An HTML preview iframe would swallow pointermove/pointerup and
+              // leave the window stuck to the cursor.
+              liveRect && 'pointer-events-none'
+            )}
           >
             {resolvedActiveDocPath && activeFile ? (
               <DocumentBody

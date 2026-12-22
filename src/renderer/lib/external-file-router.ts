@@ -73,20 +73,24 @@ export function findOwningProject(
   return fallback ?? null
 }
 
-async function openWithConfiguredTarget(path: string): Promise<void> {
+async function openWithConfiguredTarget(path: string, enterProject: () => void): Promise<void> {
   const target = useAppSettingsStore.getState().settings.externalFileOpenTarget
   if (target === 'floating') {
+    // A project switch clears open files and cancels in-flight preview reads,
+    // but keeps documents the floating window already shows.
     await useFloatingDocStore.getState().openDocument(path)
+    enterProject()
     return
   }
+  enterProject()
   await useEditorStore.getState().openFile(path)
   useWorkspaceStore.getState().addEditorTab(path)
 }
 
 /**
  * Show files handed over by the operating system (Finder "Open With", dock
- * drops, a browser query string). Files inside a known project switch to that
- * project first so the tab they open into belongs to the right workspace.
+ * drops, a browser query string). Files inside a known project also switch to
+ * that project so a tab they open into belongs to the right workspace.
  */
 export async function routeExternalFileOpen(paths: string[]): Promise<ExternalFileRouteResult> {
   const result: ExternalFileRouteResult = { opened: [], failed: [] }
@@ -98,11 +102,13 @@ export async function routeExternalFileOpen(paths: string[]): Promise<ExternalFi
   for (const path of unique) {
     const { projects, activeProjectId } = useProjectStore.getState()
     const owner = findOwningProject(path, projects, defaultProjectId)
-    if (owner && owner.id !== activeProjectId) {
-      useProjectStore.getState().selectProject(owner.id)
+    const enterProject = (): void => {
+      if (owner && owner.id !== activeProjectId) {
+        useProjectStore.getState().selectProject(owner.id)
+      }
     }
     try {
-      await openWithConfiguredTarget(path)
+      await openWithConfiguredTarget(path, enterProject)
       result.opened.push(path)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
