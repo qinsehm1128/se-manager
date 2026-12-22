@@ -517,7 +517,14 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         lastEnqueuedVideoSequence = nil
     }
 
-    @objc private func handleRendererRequiresFlush() {
+    /// AVFoundation does not promise to post this on the main thread, and a
+    /// MainActor-isolated selector traps anywhere else. So the entry point is
+    /// nonisolated and only the flush itself hops to the main actor.
+    @objc nonisolated private func handleRendererRequiresFlush() {
+        Task { @MainActor [weak self] in self?.flushRendererIfRequired() }
+    }
+
+    private func flushRendererIfRequired() {
         let renderer = displayLayer.sampleBufferRenderer
         if renderer.requiresFlushToResumeDecoding || renderer.status == .failed {
             renderer.flush()

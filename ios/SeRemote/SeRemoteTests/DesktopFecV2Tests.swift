@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -538,6 +539,26 @@ struct DesktopFrameSinkTests {
         #expect(sink.liveTargetCount == 0)
         canvas = nil
         #expect(sink.liveTargetCount == 0)
+    }
+
+    /// AVFoundation does not promise to post the renderer's flush notification
+    /// on the main thread. A MainActor-isolated selector traps anywhere else.
+    @Test func rendererFlushNotificationFromABackgroundThreadDoesNotTrap() async throws {
+        let canvas = DesktopCanvasUIView()
+        let sb = try sampleBuffer(width: 32, height: 24)
+        canvas.enqueueDirectFrame(sb, size: CGSize(width: 32, height: 24), sequence: 1)
+        let displayLayer = try #require(
+            canvas.layer.sublayers?.compactMap { $0 as? AVSampleBufferDisplayLayer }.first)
+        nonisolated(unsafe) let renderer = displayLayer.sampleBufferRenderer
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                NotificationCenter.default.post(
+                    name: AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification,
+                    object: renderer)
+                done.resume()
+            }
+        }
+        #expect(canvas.lastEnqueuedVideoSequence == 1)
     }
 
     @Test func preferredDisplayRatePropagatesToLiveAndFutureCanvases() {
