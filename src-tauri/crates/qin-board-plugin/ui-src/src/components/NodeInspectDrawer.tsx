@@ -26,6 +26,7 @@ import {
 } from '@qb/core/org-store'
 import type { OrgTopologyNode, ResolveOrgActionRequest, TodoItem } from '@qb/core/types'
 import { basename, cn, errorMessage, shortId, stateInfo } from '@qb/core/utils'
+import { CopyResumeButton, OpenTerminalButton, SessionDirChip } from './CopyResumeButton'
 import { OrgActionCard } from './OrgTopologyPanel'
 import { TodoTreeList } from './TodoTreeList'
 
@@ -288,10 +289,11 @@ export function NodeInspectDrawer({
                 {elapsed ? <span className="font-mono">{elapsed}</span> : null}
                 {node?.model ? <span className="truncate font-mono">{node.model}</span> : null}
                 {node?.cwd ? (
-                  <span className="inline-flex items-center gap-0.5 font-mono" title={node.cwd}>
-                    <Folder className="size-3" />
-                    <span>{basename(node.cwd)}</span>
-                  </span>
+                  <SessionDirChip
+                    session={{ session_id: node.session_id, working_dir: node.cwd, title: node.title }}
+                    onNotice={onNotice}
+                    maxWidthClass="max-w-[200px]"
+                  />
                 ) : null}
               </div>
             </div>
@@ -299,23 +301,36 @@ export function NodeInspectDrawer({
 
           <div className="flex shrink-0 items-center gap-1.5">
             {node ? (
-              <button
-                type="button"
-                disabled={isCurrentSession}
-                onClick={() => {
-                  onSwitchSession(node)
-                  onClose()
-                }}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors',
-                  isCurrentSession
-                    ? 'border border-border bg-secondary/40 text-muted-foreground opacity-60'
-                    : 'bg-primary text-primary-foreground hover:opacity-90'
-                )}
-              >
-                <ExternalLink className="size-3" />
-                <span>{isCurrentSession ? '当前会话' : '切换会话'}</span>
-              </button>
+              <>
+                <OpenTerminalButton
+                  session={{ session_id: node.session_id, working_dir: node.cwd, title: node.title }}
+                  onNotice={onNotice}
+                  size="sm"
+                  showLabel
+                />
+                <CopyResumeButton
+                  session={{ session_id: node.session_id, working_dir: node.cwd, title: node.title }}
+                  onNotice={onNotice}
+                  size="sm"
+                />
+                <button
+                  type="button"
+                  disabled={isCurrentSession}
+                  onClick={() => {
+                    onSwitchSession(node)
+                    onClose()
+                  }}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors',
+                    isCurrentSession
+                      ? 'border border-border bg-secondary/40 text-muted-foreground opacity-60'
+                      : 'bg-primary text-primary-foreground hover:opacity-90'
+                  )}
+                >
+                  <ExternalLink className="size-3" />
+                  <span>{isCurrentSession ? '当前会话' : '切换会话'}</span>
+                </button>
+              </>
             ) : null}
             <button
               type="button"

@@ -38,7 +38,8 @@ import {
   type GitFile,
   type GitStatus,
   type SearchHit,
-  formatBytes
+  formatBytes,
+  isHtmlPath
 } from '@qb/core/files'
 import { computeOrgSummary, type OrgTopologyState } from '@qb/core/org-store'
 import {
@@ -49,6 +50,7 @@ import {
   type TodoItem
 } from '@qb/core/types'
 import { cn, errorMessage } from '@qb/core/utils'
+import { HtmlPreviewFrame } from './ai/HtmlPreviewFrame'
 import { MarkdownRenderer } from './ai/MarkdownRenderer'
 import type { MediaLightboxTarget } from './ai/MediaLightbox'
 import { OrgTopologyPanel } from './OrgTopologyPanel'
@@ -879,6 +881,8 @@ export function FilePreviewSheet({
   const actionPath = file?.abs_path || target.path
   const inWorkspace = !!root && !shownPath.startsWith('/') && !shownPath.startsWith('~/')
   const isMarkdown = /\.mdx?$/i.test(shownPath)
+  const isHtml = isHtmlPath(shownPath)
+  const supportsRenderedView = isMarkdown || isHtml
 
   const copyPath = () => {
     void navigator.clipboard?.writeText(actionPath).then(() => {
@@ -917,7 +921,27 @@ export function FilePreviewSheet({
 
   let body: React.ReactNode
   if (error) {
-    body = <div className="p-4 text-[12.5px] text-destructive">{error}</div>
+    body = (
+      <div data-testid="file-preview-error" className="flex flex-col gap-3 p-5">
+        <div className="text-[13px] font-medium text-destructive">{error}</div>
+        {root ? (
+          <div className="rounded-lg border border-border/70 bg-secondary/35 px-3 py-2 font-mono text-[11.5px] text-muted-foreground">
+            基准目录：{root}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="file-preview-error-copy"
+            onClick={copyPath}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-secondary/60 px-2.5 text-[11.5px] text-foreground hover:bg-secondary"
+          >
+            {copied ? <Check className="size-3.5 text-[var(--qb-run)]" /> : <Copy className="size-3.5" />}
+            <span>{copied ? '已复制路径' : '复制路径'}</span>
+          </button>
+        </div>
+      </div>
+    )
   } else if (target.mode === 'diff' && diff) {
     body =
       diff.kind === 'untracked' ? (
@@ -929,7 +953,32 @@ export function FilePreviewSheet({
       )
   } else if (file) {
     body =
-      file.kind === 'image' ? (
+      file.kind === 'ambiguous' ? (
+        <div data-testid="file-preview-candidates" className="min-h-0 flex-1 overflow-auto p-4">
+          <div className="mb-2 text-[12.5px] font-medium text-foreground">
+            找到 {file.candidates.length} 个同名文件，点击选择要打开的路径：
+          </div>
+          {file.root || root ? (
+            <div className="mb-3 font-mono text-[11px] text-muted-foreground">
+              基准目录：{file.root || root}
+            </div>
+          ) : null}
+          <div className="space-y-1.5">
+            {file.candidates.map((cand) => (
+              <button
+                key={cand}
+                type="button"
+                data-testid={`file-candidate-${cand}`}
+                onClick={() => onSwitch({ path: cand, line: target.line, mode: 'file' })}
+                className="flex w-full items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-left font-mono text-[12px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-primary"
+              >
+                <FileText className="size-3.5 shrink-0 text-primary/80" />
+                <span className="min-w-0 flex-1 truncate">{cand}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : file.kind === 'image' ? (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
           <img
             src={file.data_url}
@@ -985,6 +1034,10 @@ export function FilePreviewSheet({
         <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
           <MarkdownRenderer content={file.content} />
         </div>
+      ) : isHtml && rendered ? (
+        <div className="min-h-0 flex-1 bg-white">
+          <HtmlPreviewFrame html={file.content} title={`HTML 预览：${shownPath}`} testId="file-preview-html-iframe" />
+        </div>
       ) : (
         <TextView content={file.content} line={target.line} />
       )
@@ -1018,14 +1071,19 @@ export function FilePreviewSheet({
               {shownPath}
             </div>
           </div>
-          {file && file.kind !== 'image' ? (
+          {file && file.kind !== 'image' && file.kind !== 'ambiguous' ? (
             <span className="hidden shrink-0 text-[11px] text-muted-foreground md:inline">
               {formatBytes(file.size)}
               {file.kind === 'text' && file.truncated ? ' · 已截断' : ''}
             </span>
           ) : null}
-          {isMarkdown && file?.kind === 'text' ? (
-            <button type="button" className={btn} onClick={() => setRendered((v) => !v)}>
+          {supportsRenderedView && file?.kind === 'text' ? (
+            <button
+              type="button"
+              data-testid="preview-mode-toggle"
+              className={btn}
+              onClick={() => setRendered((v) => !v)}
+            >
               {rendered ? '源码' : '渲染'}
             </button>
           ) : null}

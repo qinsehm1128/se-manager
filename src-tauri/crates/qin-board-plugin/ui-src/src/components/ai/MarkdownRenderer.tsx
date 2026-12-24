@@ -1,13 +1,25 @@
-import { Check, Copy, FileText, FolderOpen, ImageOff, Loader2 } from 'lucide-react'
+import { Check, Code2, Copy, Eye, FileText, FolderOpen, ImageOff, Loader2, Maximize2, X } from 'lucide-react'
 import React, { createContext, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { type Components, Streamdown } from 'streamdown'
-import { type FilesApi, parseFileRef, relativeToRoot, splitTextWithFileRefs } from '@qb/core/files'
+import {
+  type FileExistenceResolver,
+  type FilesApi,
+  type PathResolutionItem,
+  isHtmlFenceLanguage,
+  parseFileRef,
+  relativeToRoot,
+  splitTextWithFileRefs
+} from '@qb/core/files'
 import { isDirectImageUrl, isMermaidLanguage, isWorkspaceImagePath } from '@qb/core/mermaid'
 import { HighlightText, highlightReactNode } from './HighlightText'
+import { HtmlPreviewFrame } from './HtmlPreviewFrame'
 import { MediaLightboxContext } from './MediaLightbox'
 
 /** Opens a local/workspace file preview; provided by the chat view, absent elsewhere. */
 export const FileLinkContext = createContext<((path: string, line: number | null) => void) | null>(null)
+
+/** Optional batched workspace path existence resolver; suppresses chips for non-existent files like remote `run.sh`. */
+export const FileExistenceContext = createContext<FileExistenceResolver | null>(null)
 
 /** Reveals a local file in Finder (desktop only; null on remote/iOS clients). */
 export const FileRevealContext = createContext<((path: string) => void) | null>(null)
@@ -119,15 +131,29 @@ function extractCodeText(node: React.ReactNode, astNode?: unknown): string {
 function CodeBlockCard({
   lang,
   raw,
+  streaming,
   highlightQuery,
   activeHighlight
 }: {
   lang: string
   raw: string
+  streaming?: boolean
   highlightQuery?: string
   activeHighlight?: boolean
 }) {
+  const isHtml = isHtmlFenceLanguage(lang)
   const [copied, setCopied] = useState(false)
+  const [mode, setMode] = useState<'rendered' | 'source'>(() => (isHtml && !streaming ? 'rendered' : 'source'))
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    if (!expanded) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [expanded])
 
   const onCopy = useCallback(() => {
     if (!raw) return
@@ -137,31 +163,197 @@ function CodeBlockCard({
     })
   }, [raw])
 
+  const showHtmlRender = isHtml && mode === 'rendered'
+
   return (
-    <div className="my-2.5 overflow-hidden rounded-lg border border-border/80 bg-[color-mix(in_srgb,var(--qb-page)_82%,var(--qb-surface))]">
-      <div className="flex items-center justify-between border-b border-border/60 bg-secondary/40 px-3 py-1 text-[11px] text-muted-foreground">
-        <span className="font-mono uppercase tracking-wide">{lang || 'code'}</span>
-        <button
-          type="button"
-          onClick={onCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          title="复制代码"
-          aria-label="复制代码"
-        >
-          {copied ? <Check className="size-3 text-[var(--qb-run)]" /> : <Copy className="size-3" />}
-          <span>{copied ? '已复制' : '复制'}</span>
-        </button>
+    <>
+      <div className="my-2.5 overflow-hidden rounded-lg border border-border/80 bg-[color-mix(in_srgb,var(--qb-page)_82%,var(--qb-surface))]">
+        <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-secondary/40 px-3 py-1 text-[11px] text-muted-foreground">
+          <span className="font-mono uppercase tracking-wide">{lang || 'code'}</span>
+          <div className="flex items-center gap-1">
+            {isHtml ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="html-codeblock-toggle"
+                  onClick={() => setMode((m) => (m === 'rendered' ? 'source' : 'rendered'))}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  title={showHtmlRender ? '查看 HTML 源码' : '渲染 HTML 预览'}
+                >
+                  {showHtmlRender ? <Code2 className="size-3" /> : <Eye className="size-3" />}
+                  <span>{showHtmlRender ? '源码' : '渲染'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="html-codeblock-expand"
+                  onClick={() => setExpanded(true)}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  title="放大预览 HTML"
+                  aria-label="放大预览 HTML"
+                >
+                  <Maximize2 className="size-3" />
+                  <span>放大</span>
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              onClick={onCopy}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              title="复制代码"
+              aria-label="复制代码"
+            >
+              {copied ? <Check className="size-3 text-[var(--qb-run)]" /> : <Copy className="size-3" />}
+              <span>{copied ? '已复制' : '复制'}</span>
+            </button>
+          </div>
+        </div>
+        {showHtmlRender ? (
+          <div className="h-[340px] w-full bg-white">
+            <HtmlPreviewFrame html={raw} title="HTML 代码块预览" testId="html-codeblock-iframe" />
+          </div>
+        ) : (
+          <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed">
+            <code>
+              {highlightQuery ? (
+                <HighlightText text={raw} query={highlightQuery} active={activeHighlight} />
+              ) : (
+                raw
+              )}
+            </code>
+          </pre>
+        )}
       </div>
-      <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed">
-        <code>
-          {highlightQuery ? (
-            <HighlightText text={raw} query={highlightQuery} active={activeHighlight} />
-          ) : (
-            raw
-          )}
+
+      {expanded && isHtml ? (
+        <div
+          data-testid="html-codeblock-modal"
+          className="fixed inset-0 z-50 flex justify-end bg-background/60 backdrop-blur-[1px]"
+          onClick={() => setExpanded(false)}
+        >
+          <section
+            role="dialog"
+            aria-label="HTML 代码块放大预览"
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full flex-col border-l border-border bg-card shadow-2xl sm:w-[min(960px,82vw)]"
+          >
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+              <span className="font-mono text-[12px] font-medium text-foreground">HTML 渲染预览</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={onCopy}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  {copied ? <Check className="size-3.5 text-[var(--qb-run)]" /> : <Copy className="size-3.5" />}
+                  <span>{copied ? '已复制' : '复制源码'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(false)}
+                  className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  aria-label="关闭 HTML 预览"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            </header>
+            <div className="min-h-0 flex-1 bg-white">
+              <HtmlPreviewFrame html={raw} title="HTML 代码块放大预览" testId="html-codeblock-modal-iframe" />
+            </div>
+          </section>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+function useVerifiedPath(path: string, resolver: FileExistenceResolver | null): PathResolutionItem | null | undefined {
+  const [item, setItem] = useState<PathResolutionItem | undefined>(() => resolver?.peek(path))
+  useEffect(() => {
+    if (!resolver) {
+      setItem(undefined)
+      return
+    }
+    setItem(resolver.peek(path))
+    return resolver.subscribe(path, (next) => setItem(next))
+  }, [path, resolver])
+  return resolver ? item : null
+}
+
+function VerifiedInlineCodeFile({
+  label,
+  path,
+  line,
+  className,
+  cleanRest,
+  rendered
+}: {
+  label: string
+  path: string
+  line: number | null
+  className?: string
+  cleanRest: Record<string, unknown>
+  rendered: React.ReactNode
+}) {
+  const resolver = useContext(FileExistenceContext)
+  const resolution = useVerifiedPath(path, resolver)
+
+  // When a workspace existence resolver is active, keep unverified/missing/blocked files
+  // (like remote `run.sh`) as plain inline `<code>` instead of broken clickable chips.
+  if (resolver) {
+    if (!resolution || !resolution.exists || resolution.blocked) {
+      return (
+        <code className={className} {...cleanRest}>
+          {rendered}
         </code>
-      </pre>
-    </div>
+      )
+    }
+    const targetPath = resolution.resolved || path
+    return (
+      <FileChip label={label} path={targetPath} line={line}>
+        {rendered}
+      </FileChip>
+    )
+  }
+
+  return (
+    <FileChip label={label} path={path} line={line}>
+      {rendered}
+    </FileChip>
+  )
+}
+
+function VerifiedProseFileRef({
+  label,
+  path,
+  line,
+  rendered
+}: {
+  label: string
+  path: string
+  line: number | null
+  rendered: React.ReactNode
+}) {
+  const resolver = useContext(FileExistenceContext)
+  const resolution = useVerifiedPath(path, resolver)
+
+  if (resolver) {
+    if (!resolution || !resolution.exists || resolution.blocked) {
+      return <>{rendered}</>
+    }
+    const targetPath = resolution.resolved || path
+    return (
+      <FileChip label={label} path={targetPath} line={line}>
+        {rendered}
+      </FileChip>
+    )
+  }
+
+  return (
+    <FileChip label={label} path={path} line={line}>
+      {rendered}
+    </FileChip>
   )
 }
 
@@ -205,6 +397,7 @@ function MarkdownCode({
       <CodeBlockCard
         lang={lang}
         raw={raw}
+        streaming={meta.streaming}
         highlightQuery={meta.highlightQuery}
         activeHighlight={meta.activeHighlight}
       />
@@ -226,9 +419,14 @@ function MarkdownCode({
   }
 
   return (
-    <FileChip label={text} path={ref.path} line={ref.line}>
-      {rendered}
-    </FileChip>
+    <VerifiedInlineCodeFile
+      label={text}
+      path={ref.path}
+      line={ref.line}
+      className={className}
+      cleanRest={cleanRest}
+      rendered={rendered}
+    />
   )
 }
 
@@ -248,13 +446,19 @@ function linkifyLocalPathsNode(
     }
     return segs.map((seg, idx) =>
       seg.kind === 'file' ? (
-        <FileChip key={idx} label={seg.text} path={seg.path} line={seg.line}>
-          {highlightQuery ? (
-            <HighlightText text={seg.text} query={highlightQuery} active={activeHighlight} />
-          ) : (
-            seg.text
-          )}
-        </FileChip>
+        <VerifiedProseFileRef
+          key={idx}
+          label={seg.text}
+          path={seg.path}
+          line={seg.line}
+          rendered={
+            highlightQuery ? (
+              <HighlightText text={seg.text} query={highlightQuery} active={activeHighlight} />
+            ) : (
+              seg.text
+            )
+          }
+        />
       ) : (
         <React.Fragment key={idx}>
           {highlightQuery ? (

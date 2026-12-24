@@ -27,7 +27,7 @@ import {
 } from '@qb/core/board-model'
 import type { BoardSession, CommanderConfig } from '@qb/core/types'
 import { cn, relTime, stateInfo } from '@qb/core/utils'
-import { CopyResumeButton } from './CopyResumeButton'
+import { CopyResumeButton, OpenTerminalButton, SessionDirChip } from './CopyResumeButton'
 
 function StatusDot({ tone }: { tone: 'run' | 'wait' | 'done' | 'fail' | 'idle' }) {
   return (
@@ -137,6 +137,7 @@ function SubAgentRow({
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground/85">{display.subtitle}</span>
         <span className="shrink-0 text-[10.5px] text-muted-foreground/80">{relTime(sub.session.last_active_ms, now)}</span>
       </button>
+      <OpenTerminalButton session={sub.session} onNotice={onNotice} size="xs" />
       <CopyResumeButton session={sub.session} onNotice={onNotice} size="xs" />
     </div>
   )
@@ -222,14 +223,20 @@ function SessionCard({
             <span className="shrink-0 text-[11px] text-muted-foreground/80">{relTime(s.last_active_ms, now)}</span>
           </div>
 
-          {display.subtitle || (s.todo_total || 0) > 0 ? (
-            <div className="flex items-center justify-between gap-3 pl-4">
+          {display.subtitle || s.working_dir || (s.todo_total || 0) > 0 ? (
+            <div className="flex items-center justify-between gap-2 pl-4">
               <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground/85">{display.subtitle}</span>
+              {s.working_dir ? (
+                <SessionDirChip session={s} onNotice={onNotice} maxWidthClass="max-w-[150px]" className="hidden sm:inline-flex" />
+              ) : null}
               <ProgressPill session={s} />
             </div>
           ) : null}
         </button>
-        <CopyResumeButton session={s} onNotice={onNotice} size="xs" />
+        <div className="flex shrink-0 items-center gap-0.5">
+          <OpenTerminalButton session={s} onNotice={onNotice} size="xs" />
+          <CopyResumeButton session={s} onNotice={onNotice} size="xs" />
+        </div>
       </div>
 
       {activeSubs.length > 0 || historySubs.length > 0 ? (
@@ -708,7 +715,12 @@ export function BoardView({
                 </button>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {cmd ? <CopyResumeButton session={cmd.root} onNotice={onNotice} size="md" /> : null}
+                  {cmd ? (
+                    <>
+                      <OpenTerminalButton session={cmd.root} onNotice={onNotice} size="md" showLabel />
+                      <CopyResumeButton session={cmd.root} onNotice={onNotice} size="md" />
+                    </>
+                  ) : null}
                   <button
                     type="button"
                     onClick={onOpenCommanderSettings}

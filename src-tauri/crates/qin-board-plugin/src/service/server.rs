@@ -140,11 +140,13 @@ pub fn dispatch_http_api(
         }
         ("POST", "/api/open-url")
         | ("POST", "/api/file-preview")
+        | ("POST", "/api/resolve-paths")
         | ("POST", "/api/reveal-file")
         | ("POST", "/api/open-file") => {
             let m = match path {
                 "/api/open-url" => "open_url",
                 "/api/file-preview" => "file_preview",
+                "/api/resolve-paths" => "resolve_paths",
                 "/api/reveal-file" => "reveal_file",
                 _ => "open_file",
             };
@@ -388,6 +390,25 @@ mod tests {
         assert_eq!(st, "200 OK");
         let get_parsed: Value = serde_json::from_str(&get_body.unwrap()).unwrap();
         assert_eq!(get_parsed["result"]["content"], "# hi\n");
+
+        // POST /api/resolve-paths validates existing vs missing files
+        let resolve_body = json!({
+            "root": dir.to_string_lossy(),
+            "paths": ["hello.md", "does_not_exist.sh"]
+        })
+        .to_string();
+        let (st, res_body) = dispatch_http_api(
+            "POST",
+            "/api/resolve-paths?token=deadbeef01234567",
+            None,
+            resolve_body.as_bytes(),
+            tok,
+        );
+        assert_eq!(st, "200 OK");
+        let res_parsed: Value = serde_json::from_str(&res_body.unwrap()).unwrap();
+        assert_eq!(res_parsed["ok"], true);
+        assert_eq!(res_parsed["result"]["items"][0]["exists"], true);
+        assert_eq!(res_parsed["result"]["items"][1]["exists"], false);
 
         // Unknown route -> 404
         let (st, _) =

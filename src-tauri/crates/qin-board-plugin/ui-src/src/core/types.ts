@@ -542,7 +542,14 @@ export interface SeHostWindowBridge {
 
 export interface SeHostBridge {
   ready: Promise<void>
-  host?: { embedded?: boolean; platform?: string }
+  host?: {
+    embedded?: boolean
+    platform?: string
+    invoke?: <T = any>(
+      op: string,
+      params?: Record<string, unknown>
+    ) => Promise<{ op?: string; exposure?: string; data: T }>
+  }
   invoke: (cmd: string, args: Record<string, unknown>) => Promise<any>
   theme: {
     get: () => Promise<{ appearance?: 'dark' | 'light' } | null>

@@ -12,6 +12,10 @@ const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DIR_ENTRIES: usize = 2000;
 const MAX_SEARCH_RESULTS: usize = 200;
 const MAX_SEARCH_VISITS: usize = 60_000;
+const MAX_RESOLVE_BATCH: usize = 100;
+const MAX_RESOLVE_DEPTH: usize = 6;
+const MAX_RESOLVE_VISITS: usize = 8_000;
+const MAX_RESOLVE_CANDIDATES: usize = 12;
 const MAX_GIT_FILES: usize = 1000;
 const MAX_GIT_OUTPUT: usize = 1024 * 1024;
 const HIDDEN_NAMES: &[&str] = &[".git", ".DS_Store"];
@@ -21,6 +25,7 @@ const SKIP_DIRS: &[&str] = &[
     "target",
     "dist",
     "build",
+    ".build",
     ".next",
     ".turbo",
     ".cache",
@@ -52,6 +57,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, String> {
     match method {
         "open_url" => open_url(required(params, "url")?),
         "file_preview" => file_preview(params["root"].as_str(), required(params, "path")?),
+        "resolve_paths" => resolve_paths(params["root"].as_str(), params.get("paths")),
         "reveal_file" => reveal_file(params["root"].as_str(), required(params, "path")?),
         "open_file" => open_file(params["root"].as_str(), required(params, "path")?),
         _ => {
@@ -395,14 +401,333 @@ fn preview_payload(path: &Path, display_path: String) -> Result<Value, String> {
     }))
 }
 
+fn strip_line_col_suffix(raw: &str) -> &str {
+    let mut s = raw.trim();
+    for _ in 0..2 {
+        let Some((head, tail)) = s.rsplit_once(':') else {
+            break;
+        };
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) && !head.is_empty() {
+            s = head;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn canonical_safe_root(raw: Option<&str>) -> Option<PathBuf> {
+    workspace_root(raw).ok()
+}
+
+/// Bounded recursive lookup under `root` for one or more unresolved relative paths / bare filenames.
+/// Automatically skips heavy build/vendor/VCS directories and credential files/directories.
+fn find_relative_candidates_batch(root: &Path, queries: &[String]) -> Vec<Vec<String>> {
+    let mut matches: Vec<Vec<String>> = vec![Vec::new(); queries.len()];
+    if queries.is_empty() {
+        return matches;
+    }
+
+    let normalized: Vec<(bool, String, String)> = queries
+        .iter()
+        .map(|q| {
+            let clean = q
+                .trim()
+                .trim_start_matches("./")
+                .trim_start_matches('/')
+                .to_owned();
+            let has_slash = clean.contains('/');
+            let suffix = format!("/{clean}");
+            (has_slash, clean, suffix)
+        })
+        .collect();
+
+    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
+    let mut visits = 0usize;
+
+    'walk: while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            visits += 1;
+            if visits > MAX_RESOLVE_VISITS {
+                break 'walk;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let is_dir = kind.is_dir();
+            if is_dir {
+                if depth < MAX_RESOLVE_DEPTH
+                    && !SKIP_DIRS.contains(&name.as_str())
+                    && !SECRET_DIRS.iter().any(|d| name.eq_ignore_ascii_case(d))
+                    && !HIDDEN_NAMES.contains(&name.as_str())
+                {
+                    queue.push_back((entry.path(), depth + 1));
+                }
+                continue;
+            }
+            if !kind.is_file() || HIDDEN_NAMES.contains(&name.as_str()) || is_secret_name(&name) {
+                continue;
+            }
+            let rel = rel_string(root, &entry.path());
+            if rel.is_empty() || is_secret_rel(Path::new(&rel)) {
+                continue;
+            }
+            for (idx, (has_slash, clean, suffix)) in normalized.iter().enumerate() {
+                if matches[idx].len() >= MAX_RESOLVE_CANDIDATES {
+                    continue;
+                }
+                let hit = if *has_slash {
+                    rel == *clean || rel.ends_with(suffix.as_str())
+                } else {
+                    name == *clean
+                };
+                if hit {
+                    matches[idx].push(rel.clone());
+                }
+            }
+        }
+    }
+
+    for list in &mut matches {
+        list.sort_by(|a, b| {
+            let da = a.bytes().filter(|&c| c == b'/').count();
+            let db = b.bytes().filter(|&c| c == b'/').count();
+            da.cmp(&db).then(a.len().cmp(&b.len())).then(a.cmp(b))
+        });
+        list.dedup();
+        list.truncate(MAX_RESOLVE_CANDIDATES);
+    }
+    matches
+}
+
+/// Batch-checks existence and resolves workspace-relative, bare-filename, `~/`, or absolute paths.
+pub fn resolve_paths(root: Option<&str>, paths_val: Option<&Value>) -> Result<Value, String> {
+    let raw_list = paths_val
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| String::from("缺少参数：paths"))?;
+
+    let base_root = canonical_safe_root(root);
+    let root_str = base_root
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+
+    let mut items: Vec<Value> = Vec::with_capacity(raw_list.len().min(MAX_RESOLVE_BATCH));
+    let mut pending_indices: Vec<usize> = Vec::new();
+    let mut pending_queries: Vec<String> = Vec::new();
+
+    for entry in raw_list.iter().take(MAX_RESOLVE_BATCH) {
+        let raw_query = entry.as_str().unwrap_or("").trim();
+        let cleaned = strip_line_col_suffix(raw_query);
+        if cleaned.is_empty() {
+            items.push(json!({
+                "query": raw_query,
+                "exists": false,
+                "candidates": []
+            }));
+            continue;
+        }
+
+        let expanded = match expand_tilde(cleaned) {
+            Ok(p) => p,
+            Err(_) => {
+                items.push(json!({
+                    "query": raw_query,
+                    "exists": false,
+                    "candidates": []
+                }));
+                continue;
+            }
+        };
+
+        if expanded.is_absolute() {
+            if is_secret_rel(&expanded) {
+                items.push(json!({
+                    "query": raw_query,
+                    "exists": false,
+                    "blocked": true,
+                    "candidates": []
+                }));
+                continue;
+            }
+            match fs::canonicalize(&expanded) {
+                Ok(real) if real.is_file() => {
+                    if is_secret_rel(&real) {
+                        items.push(json!({
+                            "query": raw_query,
+                            "exists": false,
+                            "blocked": true,
+                            "candidates": []
+                        }));
+                    } else {
+                        let abs = real.to_string_lossy().into_owned();
+                        let display = base_root
+                            .as_ref()
+                            .filter(|base| real.starts_with(base))
+                            .map(|base| rel_string(base, &real))
+                            .unwrap_or_else(|| abs.clone());
+                        items.push(json!({
+                            "query": raw_query,
+                            "exists": true,
+                            "resolved": display,
+                            "abs_path": abs,
+                            "candidates": [display]
+                        }));
+                    }
+                }
+                _ => {
+                    items.push(json!({
+                        "query": raw_query,
+                        "exists": false,
+                        "candidates": []
+                    }));
+                }
+            }
+            continue;
+        }
+
+        // Relative path or bare filename: reject secrets upfront before touching disk.
+        let rel_path = Path::new(cleaned);
+        if is_secret_rel(rel_path) {
+            items.push(json!({
+                "query": raw_query,
+                "exists": false,
+                "blocked": true,
+                "candidates": []
+            }));
+            continue;
+        }
+
+        let Some(ref base) = base_root else {
+            items.push(json!({
+                "query": raw_query,
+                "exists": false,
+                "candidates": []
+            }));
+            continue;
+        };
+
+        // Try exact path under workspace root first.
+        let exact_candidate = base.join(rel_path);
+        if let Ok(real) = fs::canonicalize(&exact_candidate) {
+            if real.starts_with(base) && real.is_file() {
+                let rel = rel_string(base, &real);
+                if is_secret_rel(Path::new(&rel)) {
+                    items.push(json!({
+                        "query": raw_query,
+                        "exists": false,
+                        "blocked": true,
+                        "candidates": []
+                    }));
+                } else {
+                    items.push(json!({
+                        "query": raw_query,
+                        "exists": true,
+                        "resolved": rel,
+                        "abs_path": real.to_string_lossy().into_owned(),
+                        "candidates": [rel]
+                    }));
+                }
+                continue;
+            }
+        }
+
+        // Queue for shared bounded recursive lookup (only for clean relative paths without `..`).
+        let safe_for_search = !rel_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir));
+        let idx = items.len();
+        items.push(json!({
+            "query": raw_query,
+            "exists": false,
+            "candidates": []
+        }));
+        if safe_for_search {
+            pending_indices.push(idx);
+            pending_queries.push(cleaned.to_owned());
+        }
+    }
+
+    if let Some(ref base) = base_root {
+        if !pending_queries.is_empty() {
+            let found = find_relative_candidates_batch(base, &pending_queries);
+            for (slot, candidates) in pending_indices.into_iter().zip(found.into_iter()) {
+                let raw_query = items[slot]["query"].as_str().unwrap_or("").to_owned();
+                if candidates.len() == 1 {
+                    let only = &candidates[0];
+                    let abs = base.join(only).to_string_lossy().into_owned();
+                    items[slot] = json!({
+                        "query": raw_query,
+                        "exists": true,
+                        "resolved": only,
+                        "abs_path": abs,
+                        "candidates": candidates
+                    });
+                } else if candidates.len() > 1 {
+                    items[slot] = json!({
+                        "query": raw_query,
+                        "exists": true,
+                        "ambiguous": true,
+                        "candidates": candidates
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "root": root_str,
+        "items": items
+    }))
+}
+
 fn file_preview(root: Option<&str>, raw: &str) -> Result<Value, String> {
-    let real = resolve_local_path(root, raw, true)?;
-    let display_path = root
-        .and_then(|r| fs::canonicalize(r).ok())
-        .filter(|base| real.starts_with(base))
-        .map(|base| rel_string(&base, &real))
-        .unwrap_or_else(|| real.to_string_lossy().into_owned());
-    preview_payload(&real, display_path)
+    let trimmed = strip_line_col_suffix(raw);
+    match resolve_local_path(root, trimmed, true) {
+        Ok(real) => {
+            let display_path = root
+                .and_then(|r| fs::canonicalize(r).ok())
+                .filter(|base| real.starts_with(base))
+                .map(|base| rel_string(&base, &real))
+                .unwrap_or_else(|| real.to_string_lossy().into_owned());
+            preview_payload(&real, display_path)
+        }
+        Err(exact_err) => {
+            // If a relative path / bare filename wasn't found at workspace root, try bounded subdir lookup.
+            let expanded = expand_tilde(trimmed).unwrap_or_else(|_| PathBuf::from(trimmed));
+            if !expanded.is_absolute() && !is_secret_rel(Path::new(trimmed)) {
+                let safe_rel = !Path::new(trimmed)
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::RootDir));
+                if safe_rel {
+                    if let Some(base) = canonical_safe_root(root) {
+                        let batch = find_relative_candidates_batch(&base, &[trimmed.to_owned()]);
+                        let candidates = batch.into_iter().next().unwrap_or_default();
+                        if candidates.len() == 1 {
+                            let hit = base.join(&candidates[0]);
+                            if let Ok(real) = fs::canonicalize(&hit) {
+                                if real.starts_with(&base) && !is_secret_rel(&real) {
+                                    let rel = rel_string(&base, &real);
+                                    return preview_payload(&real, rel);
+                                }
+                            }
+                        } else if candidates.len() > 1 {
+                            return Ok(json!({
+                                "kind": "ambiguous",
+                                "path": trimmed,
+                                "root": base.to_string_lossy().into_owned(),
+                                "candidates": candidates
+                            }));
+                        }
+                    }
+                }
+            }
+            Err(exact_err)
+        }
+    }
 }
 
 fn reveal_file(root: Option<&str>, raw: &str) -> Result<Value, String> {
@@ -767,6 +1092,81 @@ mod tests {
         assert_eq!(files[1]["status"], "renamed");
         assert_eq!(files[2]["status"], "untracked");
         assert_eq!(files[2]["locked"], true);
+    }
+
+    #[test]
+    fn resolve_paths_handles_unique_ambiguous_missing_heavy_dirs_and_secrets() {
+        let root = scratch("resolve");
+        // Unique subdirectory match
+        fs::create_dir_all(root.join("scripts/deploy")).unwrap();
+        fs::write(root.join("scripts/deploy/unique_run.sh"), "#!/bin/sh\n").unwrap();
+        // Ambiguous duplicate bare filename across two subdirectories
+        fs::create_dir_all(root.join("apps/a")).unwrap();
+        fs::create_dir_all(root.join("apps/b")).unwrap();
+        fs::write(root.join("apps/a/index.html"), "<h1>A</h1>").unwrap();
+        fs::write(root.join("apps/b/index.html"), "<h1>B</h1>").unwrap();
+        // Ignored heavy directories (.build, node_modules, target)
+        fs::create_dir_all(root.join(".build/out")).unwrap();
+        fs::write(root.join(".build/out/ignored.sh"), "#!/bin/sh\n").unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::write(root.join("node_modules/pkg/dep_only.js"), "module.exports={}\n").unwrap();
+
+        let res = resolve_paths(
+            root.to_str(),
+            Some(&json!([
+                "unique_run.sh",
+                "index.html",
+                "missing_remote.sh",
+                "ignored.sh",
+                "dep_only.js",
+                ".env",
+                "src/main.rs:10"
+            ])),
+        )
+        .unwrap();
+        let items = res["items"].as_array().unwrap();
+        assert_eq!(items.len(), 7);
+
+        // Unique subdir hit resolves directly
+        assert_eq!(items[0]["exists"], true);
+        assert_eq!(items[0]["resolved"], "scripts/deploy/unique_run.sh");
+
+        // Ambiguous hit returns both candidates
+        assert_eq!(items[1]["exists"], true);
+        assert_eq!(items[1]["ambiguous"], true);
+        let cands: Vec<&str> = items[1]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(cands, vec!["apps/a/index.html", "apps/b/index.html"]);
+
+        // Missing & heavy-dir files report exists: false
+        assert_eq!(items[2]["exists"], false);
+        assert_eq!(items[3]["exists"], false);
+        assert_eq!(items[4]["exists"], false);
+
+        // Secret file blocked
+        assert_eq!(items[5]["exists"], false);
+        assert_eq!(items[5]["blocked"], true);
+
+        // Exact relative path with :line suffix resolves directly
+        assert_eq!(items[6]["exists"], true);
+        assert_eq!(items[6]["resolved"], "src/main.rs");
+
+        // file_preview automatically resolves unique subdir hit and returns ambiguous payload for multi-hit
+        let unique_prev = file_preview(root.to_str(), "unique_run.sh").unwrap();
+        assert_eq!(unique_prev["kind"], "text");
+        assert_eq!(unique_prev["path"], "scripts/deploy/unique_run.sh");
+
+        let amb_prev = file_preview(root.to_str(), "index.html").unwrap();
+        assert_eq!(amb_prev["kind"], "ambiguous");
+        assert_eq!(amb_prev["candidates"].as_array().unwrap().len(), 2);
+
+        assert!(file_preview(root.to_str(), "missing_remote.sh").is_err());
+
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

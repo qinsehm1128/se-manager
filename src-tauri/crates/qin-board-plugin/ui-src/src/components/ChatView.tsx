@@ -45,7 +45,7 @@ import {
   type ScrollPrependAnchor,
   searchEntries
 } from '@qb/core/chat-nav'
-import { type FilesApi, relativeToRoot } from '@qb/core/files'
+import { createFileExistenceResolver, type FilesApi, relativeToRoot } from '@qb/core/files'
 import { computeOrgSummary, type OrgTopologyState } from '@qb/core/org-store'
 import { isRemoteProxyLocation } from '@qb/core/transport'
 import type {
@@ -63,14 +63,21 @@ import type {
   TodoItem
 } from '@qb/core/types'
 import { triggerCopyResumeCommand } from '@qb/core/resume-command'
+import { openSessionInTerminal } from '@qb/core/terminal-jump'
 import { basename, cn, errorMessage, stateInfo } from '@qb/core/utils'
-import { CopyResumeButton } from './CopyResumeButton'
+import { CopyResumeButton, OpenTerminalButton, SessionDirChip } from './CopyResumeButton'
 import { NodeInspectDrawer } from './NodeInspectDrawer'
 import { OrgCapsule } from './OrgCapsule'
 import { AskCard } from './ai/AskCard'
 import { ChainOfThought } from './ai/ChainOfThought'
 import { MessageItem, SilentPatrolGroup } from './ai/MessageItem'
-import { ExternalUrlContext, FileLinkContext, FileRevealContext, WorkspaceImageContext } from './ai/MarkdownRenderer'
+import {
+  ExternalUrlContext,
+  FileExistenceContext,
+  FileLinkContext,
+  FileRevealContext,
+  WorkspaceImageContext
+} from './ai/MarkdownRenderer'
 import { MediaLightboxContext, MediaLightboxModal, type MediaLightboxTarget } from './ai/MediaLightbox'
 import { PromptComposer } from './ai/PromptComposer'
 import { FilePreviewSheet, type PanelTab, type PreviewTarget, SidePanel } from './SidePanel'
@@ -646,6 +653,13 @@ export function ChatView({
   }, [openSearch, preview, lightbox, inspectNodeId])
 
   const workspaceImageCtx = useMemo(() => ({ root, api: filesApi }), [root, filesApi])
+  const fileExistenceResolver = useMemo(
+    () => createFileExistenceResolver(filesApi, root),
+    [filesApi, root]
+  )
+  useEffect(() => {
+    if (sideRefreshKey > 0) fileExistenceResolver?.invalidate()
+  }, [fileExistenceResolver, sideRefreshKey])
 
   const toggleSideTab = useCallback(
     (targetTab: PanelTab) => {
@@ -856,13 +870,26 @@ export function ChatView({
                   <button
                     type="button"
                     onClick={(e) => {
+                      e.stopPropagation()
+                      setHeaderMoreOpen(false)
+                      void openSessionInTerminal(meta, { isRemote: isRemoteClient, onNotice })
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] hover:bg-secondary"
+                    aria-label="在终端中打开会话"
+                  >
+                    <Terminal className="size-3.5 text-primary" />
+                    <span>打开终端</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
                       setHeaderMoreOpen(false)
                       void triggerCopyResumeCommand(e, meta, { onNotice })
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] hover:bg-secondary"
                     aria-label="复制终端恢复命令"
                   >
-                    <Terminal className="size-3.5 text-muted-foreground" />
+                    <ClipboardCopy className="size-3.5 text-muted-foreground" />
                     <span>复制终端恢复命令</span>
                   </button>
                   <button
@@ -944,13 +971,13 @@ export function ChatView({
               </span>
 
               {meta.working_dir ? (
-                <span
-                  className="hidden max-w-[160px] items-center gap-1 truncate rounded-md bg-secondary/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-flex"
-                  title={meta.working_dir}
-                >
-                  <Folder className="size-3 shrink-0" />
-                  <span className="truncate">{basename(meta.working_dir)}</span>
-                </span>
+                <SessionDirChip
+                  session={meta}
+                  isRemote={isRemoteClient}
+                  onNotice={onNotice}
+                  maxWidthClass="max-w-[180px]"
+                  className="hidden sm:inline-flex"
+                />
               ) : null}
 
               {cmdFlag ? (
@@ -1031,6 +1058,7 @@ export function ChatView({
                 )}
               </button>
 
+              <OpenTerminalButton session={meta} isRemote={isRemoteClient} onNotice={onNotice} showLabel />
               <CopyResumeButton session={meta} onNotice={onNotice} />
 
               <button
@@ -1300,6 +1328,7 @@ export function ChatView({
           <MediaLightboxContext.Provider value={setLightbox}>
           <ExternalUrlContext.Provider value={openExternalUrl}>
           <WorkspaceImageContext.Provider value={workspaceImageCtx}>
+          <FileExistenceContext.Provider value={fileExistenceResolver}>
           <FileRevealContext.Provider value={!isRemoteClient && filesApi ? revealLocalFile : null}>
           <FileLinkContext.Provider value={filesApi ? openFileRef : null}>
           <div
@@ -1398,6 +1427,7 @@ export function ChatView({
           </div>
           </FileLinkContext.Provider>
           </FileRevealContext.Provider>
+          </FileExistenceContext.Provider>
           </WorkspaceImageContext.Provider>
           </ExternalUrlContext.Provider>
           </MediaLightboxContext.Provider>
