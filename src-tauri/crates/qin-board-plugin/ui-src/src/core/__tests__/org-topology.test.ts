@@ -571,6 +571,7 @@ describe('org-store protocol, resync, projections & action routing', () => {
       error: null,
       rev: 3,
       generatedAtMs: 1000,
+      units: [],
       nodes: [
         makeNode({ session_id: 'ses-cmd', tier: 'L0_Commander', state: 'idle' }),
         makeNode({ session_id: 'ses-win', tier: 'Manual_Terminal', state: 'waiting_approval' }),
@@ -786,6 +787,7 @@ describe('org-store protocol, resync, projections & action routing', () => {
         error: null,
         rev: 1,
         generatedAtMs: 500_000,
+        units: [],
         nodes,
         edges,
         actionQueue: [makeAction({ action_id: 'a1', session_id: 'ses-sub-a', created_at_ms: 200_000 })],
@@ -983,6 +985,7 @@ describe('org-store protocol, resync, projections & action routing', () => {
       error: null,
       rev: 1,
       generatedAtMs: 1000,
+      units: [],
       nodes: [
         makeNode({ session_id: 'manual-A', tier: 'Manual_Terminal', state: 'idle' }),
         makeNode({ session_id: 'manual-B', tier: 'Manual_Terminal', state: 'waiting_approval' })
@@ -1023,6 +1026,7 @@ describe('org-store protocol, resync, projections & action routing', () => {
       error: null,
       rev: 1,
       generatedAtMs: 1000,
+      units: [],
       nodes: [
         makeNode({ session_id: 'cmd-1', tier: 'L0_Commander', state: 'idle' }),
         makeNode({ session_id: 'cmd-2', tier: 'L0_Commander', state: 'idle' }),

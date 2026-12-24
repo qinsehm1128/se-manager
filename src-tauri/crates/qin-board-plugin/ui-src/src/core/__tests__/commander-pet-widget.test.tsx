@@ -816,7 +816,7 @@ describe('CommanderPetWidget floating primitives (setBounds, popupMenu, setHitRe
       let resolveCursor!: (v: any) => void
       const getCursor = vi.fn(
         () =>
-          new Promise((resolve) => {
+          new Promise<any>((resolve) => {
             resolveCursor = resolve
           })
       )

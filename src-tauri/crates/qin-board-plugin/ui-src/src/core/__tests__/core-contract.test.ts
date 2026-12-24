@@ -162,6 +162,9 @@ function makeMockTransport() {
     async listSlash() {
       return { skills: [], commands: [] }
     },
+    async files() {
+      return {}
+    },
     dispose() {}
   }
   return { transport, sent, closed }
@@ -526,6 +529,9 @@ function makeManualTransport() {
     },
     async listSlash() {
       return { skills: [], commands: [] }
+    },
+    async files() {
+      return {}
     },
     dispose() {}
   }

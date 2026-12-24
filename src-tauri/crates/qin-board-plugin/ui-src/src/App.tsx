@@ -1715,7 +1715,7 @@ export function App() {
           id: `restored-${itemId}-${idx}-${Date.now()}`,
           name: removed.images?.[idx]?.name || `图片 ${idx + 1}`,
           mediaType,
-          data,
+          base64: data,
           previewUrl: removed.images?.[idx]?.dataUrl || `data:${mediaType};base64,${data}`,
           size: Math.round((data.length * 3) / 4)
         })

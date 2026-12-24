@@ -8,8 +8,10 @@ import {
   FileLinkContext,
   MarkdownRenderer
 } from '../../components/ai/MarkdownRenderer'
+import { ChatView } from '../../components/ChatView'
 import { FilePreviewSheet } from '../../components/SidePanel'
 import { createFileExistenceResolver, type FilesApi } from '../files'
+import type { BoardSession } from '../types'
 
 afterEach(() => {
   cleanup()
@@ -19,14 +21,14 @@ function makeFilesApi(overrides: Partial<FilesApi> = {}): FilesApi {
   return {
     listDir: vi.fn(async () => ({ path: '', entries: [], truncated: false })),
     readFile: vi.fn(async () => ({
-      kind: 'text',
+      kind: 'text' as const,
       path: 'a.txt',
       size: 1,
       truncated: false,
       content: 'a'
     })),
     filePreview: vi.fn(async () => ({
-      kind: 'text',
+      kind: 'text' as const,
       path: 'report.html',
       abs_path: '/repo/report.html',
       name: 'report.html',
@@ -39,8 +41,8 @@ function makeFilesApi(overrides: Partial<FilesApi> = {}): FilesApi {
     revealFile: vi.fn(async (path) => ({ revealed: true, path })),
     openFile: vi.fn(async (path) => ({ opened: true, path })),
     searchFiles: vi.fn(async () => ({ results: [], truncated: false })),
-    gitStatus: vi.fn(async () => ({ repo: false })),
-    gitDiff: vi.fn(async (path) => ({ kind: 'diff', path, diff: '', truncated: false })),
+    gitStatus: vi.fn(async () => ({ repo: false as const })),
+    gitDiff: vi.fn(async (_root: string, path: string) => ({ kind: 'diff' as const, path, diff: '', truncated: false })),
     ...overrides
   }
 }
@@ -206,5 +208,126 @@ describe('Sandboxed HTML rendering preview (FilePreviewSheet + chat ```html code
     expect(modalFrame.getAttribute('sandbox')).not.toContain('allow-top-navigation')
     fireEvent.click(screen.getByLabelText('关闭 HTML 预览'))
     expect(screen.queryByTestId('html-codeblock-modal')).toBeNull()
+  })
+
+  it('mounts full ChatView with working_dir, messages, file chips, HTML code block, and fsRev invalidation without any ReferenceError', async () => {
+    const resolvePaths = vi.fn(async (paths: string[]) => ({
+      root: '/Users/qs/project/demo',
+      items: paths.map((q) =>
+        q === 'unique_run.sh'
+          ? {
+              query: q,
+              exists: true,
+              resolved: 'scripts/unique_run.sh',
+              abs_path: '/Users/qs/project/demo/scripts/unique_run.sh',
+              candidates: ['scripts/unique_run.sh']
+            }
+          : { query: q, exists: false, candidates: [] }
+      )
+    }))
+    const filesApi = makeFilesApi({ resolvePaths })
+    const meta: BoardSession = {
+      session_id: 'ses-chat-smoke',
+      kind: 'root',
+      title: 'Chat Smoke',
+      working_dir: '/Users/qs/project/demo',
+      state: 'idle',
+      live: true
+    }
+
+    const baseProps = {
+      meta,
+      chatState: {
+        rev: 1,
+        status: 'idle',
+        title: 'Chat Smoke',
+        provider: 'openai',
+        model: 'gpt-5',
+        effort: 'medium',
+        permissionMode: 'auto' as const,
+        routes: [],
+        busy: false,
+        phase: null,
+        statusDetail: null,
+        bgTask: null,
+        bgTasks: [],
+        usage: { input: 0, output: 0 },
+        permissions: [],
+        asks: [],
+        items: [
+          {
+            id: 1,
+            rev: 1,
+            kind: 'assistant' as const,
+            streaming: false,
+            text: '已检查 `run.sh` 与 `unique_run.sh`。\n\n```html\n<div id="ok">Hello HTML</div>\n```'
+          }
+        ]
+      },
+      linkState: 'ready' as const,
+      linkError: null,
+      connTone: 'run' as const,
+      connLabel: '已连接',
+      models: ['gpt-5'],
+      routes: [],
+      permissionMode: 'auto' as const,
+      skills: [],
+      commands: [],
+      todos: [],
+      todoError: null,
+      todoOpen: false,
+      panelTab: 'org' as const,
+      panelWidth: 320,
+      chatWidth: 'normal' as const,
+      filesApi,
+      fsRev: 0,
+      bookmarks: [],
+      onToggleBookmark: vi.fn(),
+      onRemoveBookmark: vi.fn(),
+      parentSession: null,
+      onToggleTodo: vi.fn(),
+      onPanelTab: vi.fn(),
+      onPanelWidth: vi.fn(),
+      onChatWidth: vi.fn(),
+      onReferencePath: vi.fn(),
+      onOpenParent: vi.fn(),
+      onOpenCommanderSettings: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onCancelSoftInterrupts: vi.fn(),
+      onSendPendingSoft: vi.fn(),
+      onWithdrawPendingSoft: vi.fn(),
+      onRewind: vi.fn(),
+      onUndoRewind: vi.fn(),
+      onNotice: vi.fn(),
+      onRespondPermission: vi.fn(),
+      onRespondAsk: vi.fn(),
+      onSelectModel: vi.fn(),
+      onSelectEffort: vi.fn(),
+      onTogglePermission: vi.fn(),
+      onCompact: vi.fn(),
+      onClear: vi.fn(),
+      onRename: vi.fn()
+    }
+
+    const { rerender } = render(<ChatView {...baseProps} />)
+
+    // Header renders clickable working directory chip & open-terminal button
+    expect(screen.getByTestId('session-dir-chip').textContent).toContain('demo')
+    expect(screen.getByTestId('open-terminal-btn')).toBeTruthy()
+
+    // Batched existence probe filters out non-existent run.sh while upgrading unique_run.sh
+    await waitFor(() => expect(resolvePaths).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('button', { name: 'unique_run.sh' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'run.sh' })).toBeNull()
+
+    // HTML code block renders in strict sandbox iframe
+    const frame = screen.getByTestId('html-codeblock-iframe')
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin')
+
+    // Incrementing fsRev invalidates cache and re-triggers resolvePaths cleanly without crashing
+    rerender(<ChatView {...baseProps} fsRev={1} />)
+    await waitFor(() => expect(resolvePaths).toHaveBeenCalledTimes(2))
   })
 })

@@ -658,8 +658,8 @@ export function ChatView({
     [filesApi, root]
   )
   useEffect(() => {
-    if (sideRefreshKey > 0) fileExistenceResolver?.invalidate()
-  }, [fileExistenceResolver, sideRefreshKey])
+    if (fsRev > 0) fileExistenceResolver?.invalidate()
+  }, [fileExistenceResolver, fsRev])
 
   const toggleSideTab = useCallback(
     (targetTab: PanelTab) => {

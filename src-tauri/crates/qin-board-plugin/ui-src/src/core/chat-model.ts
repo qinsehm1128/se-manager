@@ -219,8 +219,11 @@ export function createChatModel(): ChatModel {
     return item
   }
 
-  function add<T extends Omit<ChatItem, 'id' | 'rev'>>(draft: T, live: boolean): ChatItem {
-    const item = { ...draft, id: ++seq, rev: 1 } as ChatItem
+  function add<T extends ChatItem extends infer U ? (U extends ChatItem ? Omit<U, 'id' | 'rev'> : never) : never>(
+    draft: T,
+    live: boolean
+  ): ChatItem {
+    const item = { ...draft, id: ++seq, rev: 1 } as unknown as ChatItem
     s.items.push(item)
     if (live) liveTail.push(item)
     s.rev += 1
@@ -291,7 +294,7 @@ export function createChatModel(): ChatModel {
 
   function rollbackLiveAttempt() {
     if (liveTail.length) {
-      const drop = new Set(liveTail.filter((it) => it.kind !== 'user'))
+      const drop = new Set<ChatItem>(liveTail.filter((it) => it.kind !== 'user'))
       s.items = s.items.filter((it) => !drop.has(it))
       liveTail = liveTail.filter((it) => !drop.has(it))
       tools.forEach((val, key) => {

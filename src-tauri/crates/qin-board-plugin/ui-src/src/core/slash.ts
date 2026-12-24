@@ -58,7 +58,11 @@ function stripTagBlocks(text: string, tagName: string): string {
   return out
 }
 
-type DraftBlock = Omit<ChatItem, 'id' | 'rev'>
+export type DraftBlock = ChatItem extends infer U
+  ? U extends ChatItem
+    ? Omit<U, 'id' | 'rev'>
+    : never
+  : never
 
 function parseRequirementCard(rawBlock: string): DraftBlock {
   const openTag = '<requirement-evidence>'
@@ -715,12 +719,14 @@ export function buildSlashSections(
     return sections
   }
 
-  const actions: SlashEntry[] = [
-    { kind: 'action', key: 'act:model', title: '/model', sub: '切换当前会话模型', insert: '/model ', action: 'model' },
-    { kind: 'action', key: 'act:effort', title: '/effort', sub: '调整推理思考强度', insert: '/effort ', action: 'effort' },
-    { kind: 'action', key: 'act:compact', title: '/compact', sub: '压缩当前对话上下文', action: 'compact' },
-    { kind: 'action', key: 'act:clear', title: '/clear', sub: '清空当前对话历史', action: 'clear' }
-  ].filter((a) => !head || a.title.slice(1).includes(head) || (a.sub || '').includes(head))
+  const actions: SlashEntry[] = (
+    [
+      { kind: 'action', key: 'act:model', title: '/model', sub: '切换当前会话模型', insert: '/model ', action: 'model' },
+      { kind: 'action', key: 'act:effort', title: '/effort', sub: '调整推理思考强度', insert: '/effort ', action: 'effort' },
+      { kind: 'action', key: 'act:compact', title: '/compact', sub: '压缩当前对话上下文', action: 'compact' },
+      { kind: 'action', key: 'act:clear', title: '/clear', sub: '清空当前对话历史', action: 'clear' }
+    ] satisfies SlashEntry[]
+  ).filter((a) => !head || a.title.slice(1).includes(head) || (a.sub || '').includes(head))
 
   if (actions.length) sections.push({ title: '会话控制', items: actions })
 
