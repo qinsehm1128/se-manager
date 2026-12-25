@@ -336,7 +336,8 @@ export async function deliverToAgentTarget(
     let existing = ''
     try {
       const res = await persistenceApi.read<string>(draftKey)
-      if (selectionDraft && !res.success) throw new Error('Draft unavailable')
+      if (selectionDraft && !res.success && res.code !== 'KEY_NOT_FOUND')
+        throw new Error('Draft unavailable')
       if (res.success && typeof res.data === 'string') {
         existing = res.data
       }

@@ -408,6 +408,21 @@ describe('SendToAgentMenu', () => {
     )
   })
 
+  it.each([
+    ['KEY_NOT_FOUND', 1],
+    ['READ_ERROR', 0]
+  ])('starts a missing draft but never replaces an unreadable one: %s', async (code, writes) => {
+    mockPersistRead.mockClear()
+    mockPersistWrite.mockClear()
+    mockPersistRead.mockResolvedValue({ success: false, error: code, code })
+    render(
+      <SelectionDraftMenu filePath="/repo/a.ts" excerpts={[{ start: 1, end: 1, text: 'x' }]} />
+    )
+    fireEvent.click(screen.getByRole('menuitem', { name: /Codex Review/ }))
+    await waitFor(() => expect(mockPersistRead).toHaveBeenCalled())
+    await waitFor(() => expect(mockPersistWrite).toHaveBeenCalledTimes(writes))
+  })
+
   it('reports no draft targets for an unrelated path', () => {
     render(
       <SelectionDraftMenu filePath="/other/file.ts" excerpts={[{ start: 1, end: 1, text: 'x' }]} />
