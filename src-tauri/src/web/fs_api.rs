@@ -758,6 +758,43 @@ pub async fn image(
     }
 }
 
+/// `GET /fs/data?path=...` — one read-only page of a SQLite, CSV or JSON Lines
+/// file. Shares `/fs/read` provenance/project-boundary policy.
+pub async fn data(
+    State(state): State<AppState>,
+    axum::Extension(provenance): axum::Extension<IngressProvenance>,
+    Query(request): Query<super::db_browser::DataPageRequest>,
+) -> impl IntoResponse {
+    type Body = IpcBody<super::db_browser::DataPage>;
+    let format = match super::db_browser::data_format(Path::new(&request.path)) {
+        Ok(format) => format,
+        Err(error) => return (StatusCode::OK, Json(Body::err(error.error, error.code))),
+    };
+    let path = match resolve_request_path(Path::new(&request.path)) {
+        Ok(path) => path,
+        Err((error, code)) => return (StatusCode::OK, Json(Body::err(error, code))),
+    };
+    if let Some(forbidden) = check_project_boundary(&state, provenance, &path) {
+        return (StatusCode::OK, Json(forbidden));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        super::db_browser::load_data_page(&path, format, &request)
+    })
+    .await;
+    let body = match result {
+        Ok(Ok(page)) => Body::ok(page),
+        Ok(Err(error)) => {
+            tracing::warn!(code = error.code, "data page failed");
+            Body::err(error.error, error.code)
+        }
+        Err(error) => {
+            tracing::error!(%error, "data page task failed");
+            Body::err(format!("Data task failed: {error}"), "READ_ERROR")
+        }
+    };
+    (StatusCode::OK, Json(body))
+}
+
 /// `GET /fs/asset?path=...` — read-only static asset preview (HTML + its
 /// same-directory CSS/JS/images/fonts, up to [`MAX_ASSET_PREVIEW_BYTES`]).
 ///
@@ -1647,6 +1684,7 @@ mod tests {
             .route("/fs/browse", axum::routing::get(browse))
             .route("/fs/read", axum::routing::get(read))
             .route("/fs/image", axum::routing::get(image))
+            .route("/fs/data", axum::routing::get(data))
             .route("/fs/asset", axum::routing::get(asset))
             .route("/fs/info", axum::routing::get(info))
             .route("/fs/delete", axum::routing::post(delete))
@@ -2722,6 +2760,41 @@ mod tests {
         assert!(!response.status().is_success());
         let body: IpcBody<()> = body_as_json(response.into_body()).await;
         assert_eq!(body.code.as_deref(), Some("READ_ERROR"));
+    }
+
+    #[tokio::test]
+    async fn data_pages_stay_inside_the_project_for_remote_clients() {
+        let root = TempDir::new("data-root");
+        let outside = TempDir::new("data-outside");
+        let inside = root.path().join("a b.csv");
+        let secret = outside.path().join("secret.csv");
+        fs::write(&inside, "name,age\nAnn,30\nBob,25\n").unwrap();
+        fs::write(&secret, "name\nhidden\n").unwrap();
+        let remote = SocketAddr::from(([10, 0, 0, 5], 1234));
+        let get = |path: &Path, query: &str| {
+            let uri = format!(
+                "/fs/data?path={}{query}",
+                urlencoding(&path.to_string_lossy())
+            );
+            let state = test_state_with_root(root.path());
+            async move {
+                let response = get_request_from(state, &uri, remote).await;
+                body_as_json::<serde_json::Value>(response.into_body()).await
+            }
+        };
+
+        let body = get(&inside, "&sort=1&descending=false&limit=1").await;
+        assert_eq!(body["data"]["rows"], serde_json::json!([["Bob", "25"]]));
+        assert_eq!(body["data"]["hasMore"], true);
+        assert_eq!(get(&secret, "").await["code"], "OUTSIDE_PROJECT_ROOT");
+        let traversal = root.path().join("..").join("secret.csv");
+        assert_eq!(get(&traversal, "").await["code"], "PATH_TRAVERSAL");
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link.csv");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            assert_eq!(get(&link, "").await["code"], "OUTSIDE_PROJECT_ROOT");
+        }
     }
 
     #[tokio::test]

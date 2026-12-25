@@ -128,3 +128,17 @@ describe('html preview kind', () => {
     expect(injectHtmlBaseHref(alreadyHasBase, '/Users/qs/demo/report.html')).toBe(alreadyHasBase)
   })
 })
+
+describe('data file preview kind', () => {
+  it.each([true, false])('opens data files as tables (desktop: %s)', (desktop) => {
+    runtime.desktop = desktop
+    for (const ext of ['csv', 'TSV', 'jsonl', 'ndjson']) {
+      expect(getPreviewKind(`/p/file.${ext}`)).toBe('table')
+    }
+    expect(isTextPreview('table')).toBe(true)
+    for (const ext of ['db', 'db3', 'sqlite', 'SQLITE3']) {
+      expect(getPreviewKind(`/p/file.${ext}`)).toBe('sqlite')
+    }
+    expect(isDiskPreview('sqlite')).toBe(true)
+  })
+})

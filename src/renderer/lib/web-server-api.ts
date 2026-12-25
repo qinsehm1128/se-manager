@@ -40,6 +40,7 @@ import {
   parseCliSessionListResult,
   parseCliSessionResolveResult
 } from '@shared/types/cli-session.types'
+import type { DataPage, DataPageRequest } from '@shared/types/data-browser.types'
 import type { EditorWorkspaceList } from '@shared/types/editor-workspace.types'
 import type {
   ResolveFilePathsRequest,
@@ -269,6 +270,14 @@ async function parseBody<T>(res: Response): Promise<IpcResult<T>> {
 export const webServerFilesystem = {
   async createDirectory(dirPath: string): Promise<IpcResult<void>> {
     return postJson<void>('/fs/mkdir', { path: dirPath })
+  },
+
+  async readDataPage(request: DataPageRequest): Promise<IpcResult<DataPage>> {
+    const params = new URLSearchParams()
+    for (const [name, value] of Object.entries(request)) {
+      if (value !== undefined) params.set(name, String(value))
+    }
+    return getJson<DataPage>(`/fs/data?${params}`)
   },
 
   async createFile(filePath: string, content = ''): Promise<IpcResult<void>> {

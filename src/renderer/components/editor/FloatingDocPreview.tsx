@@ -28,6 +28,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { DataFileView } from '@/components/db/DataFileView'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -105,8 +106,12 @@ function isSvgPath(path: string): boolean {
   return getPreviewKind(path) === 'svg'
 }
 
+function isTablePath(path: string): boolean {
+  return getPreviewKind(path) === 'table'
+}
+
 function hasRenderableView(path: string): boolean {
-  return isMarkdownPath(path) || isHtmlPath(path) || isSvgPath(path)
+  return isMarkdownPath(path) || isHtmlPath(path) || isSvgPath(path) || isTablePath(path)
 }
 
 function defaultRenderMode(path: string): RenderMode {
@@ -1018,7 +1023,8 @@ export function FloatingDocPreview(): React.JSX.Element {
               {resolvedActiveDocPath &&
               (isHtmlPath(resolvedActiveDocPath) ||
                 isSvgPath(resolvedActiveDocPath) ||
-                isDiskPreview(getPreviewKind(resolvedActiveDocPath))) ? (
+                (isDiskPreview(getPreviewKind(resolvedActiveDocPath)) &&
+                  getPreviewKind(resolvedActiveDocPath) !== 'sqlite')) ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1031,7 +1037,9 @@ export function FloatingDocPreview(): React.JSX.Element {
                   <Globe size={14} />
                 </Button>
               ) : null}
-              {resolvedActiveDocPath && hasRenderableView(resolvedActiveDocPath) ? (
+              {resolvedActiveDocPath &&
+              hasRenderableView(resolvedActiveDocPath) &&
+              !activeFile?.sourceUnavailable ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1310,6 +1318,20 @@ function DocumentBody({
   const updateCursorPosition = useEditorStore((state) => state.updateCursorPosition)
   const updateScrollTop = useEditorStore((state) => state.updateScrollTop)
   const previewKind = getPreviewKind(filePath)
+
+  if (
+    previewKind === 'sqlite' ||
+    (previewKind === 'table' && (renderMode === 'rendered' || file.sourceUnavailable))
+  ) {
+    return (
+      <DataFileView
+        key={filePath}
+        filePath={filePath}
+        version={file.lastModified}
+        unsaved={file.isDirty}
+      />
+    )
+  }
 
   if (isDiskPreview(previewKind) && previewKind) {
     return previewKind === 'image' ? (

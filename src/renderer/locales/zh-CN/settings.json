@@ -156,6 +156,19 @@
     "floatingBallGlow": "悬浮球亮度与光晕",
     "floatingBallGlowHint": "调节悬浮球的亮度与外发光强度（0–100%）。"
   },
+  "dataFile": {
+    "table": "数据表",
+    "filter": "筛选行",
+    "refresh": "刷新",
+    "rows": "共 {{total}} 行",
+    "rowsAtLeast": "至少 {{total}} 行",
+    "empty": "没有数据",
+    "partial": "文件过大，只显示了一部分。",
+    "skippedLines": "有 {{lines}} 行不是有效的 JSON，已跳过。",
+    "notDatabase": "这不是 SQLite 数据库，或数据库已加密。",
+    "timeout": "查询用时过长，已停止。",
+    "busy": "数据库正被其他程序占用。"
+  },
   "editor": {
     "source": "源代码",
     "switchToSource": "切换到源代码模式",

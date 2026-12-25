@@ -28,6 +28,8 @@ pub mod devices_api;
 pub mod editor_workspaces_api;
 #[path = "../file_preview.rs"]
 pub mod file_preview;
+#[path = "../db_browser.rs"]
+pub mod db_browser;
 pub mod fs_api;
 pub mod memory_index_api;
 // Rust 1.95 diagnoses three legacy callback adapters inside this pre-existing

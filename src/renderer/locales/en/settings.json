@@ -156,6 +156,19 @@
     "floatingBallGlow": "Floating ball glow",
     "floatingBallGlowHint": "Adjust floating ball brightness and luminous glow intensity (0–100%)."
   },
+  "dataFile": {
+    "table": "Table",
+    "filter": "Filter rows",
+    "refresh": "Refresh",
+    "rows": "Rows: {{total}}",
+    "rowsAtLeast": "Rows: {{total}}+",
+    "empty": "No rows",
+    "partial": "Only part of this file is shown.",
+    "skippedLines": "Lines that are not valid JSON: {{lines}}.",
+    "notDatabase": "This is not a SQLite database, or it is encrypted.",
+    "timeout": "The query took too long.",
+    "busy": "Another program is using this database."
+  },
   "editor": {
     "source": "Source",
     "switchToSource": "Switch to source mode",

@@ -68,15 +68,27 @@ function getDefaultViewMode(filePath: string): EditorViewMode {
 async function readEditorSource(
   path: string
 ): Promise<
-  { success: true; content: string; modifiedAt: number } | { success: false; error: string }
+  | { success: true; content: string; modifiedAt: number; sourceUnavailable?: true }
+  | { success: false; error: string }
 > {
-  if (isDiskPreview(getPreviewKind(path))) {
+  const kind = getPreviewKind(path)
+  if (isDiskPreview(kind)) {
     const info = await filesystemApi.getFileInfo(path)
     if (!info.success) return { success: false, error: info.error }
     return { success: true, content: '', modifiedAt: info.data.modifiedAt }
   }
   const result = await filesystemApi.readFile(path)
-  if (!result.success) return { success: false, error: result.error }
+  if (!result.success) {
+    // Too large or not text for the editor, but the table reads it page by page.
+    const info = kind === 'table' ? await filesystemApi.getFileInfo(path) : null
+    if (!info?.success) return { success: false, error: result.error }
+    return {
+      success: true,
+      content: '',
+      modifiedAt: info.data.modifiedAt,
+      sourceUnavailable: true
+    }
+  }
   return { success: true, content: result.data.content, modifiedAt: result.data.modifiedAt }
 }
 
@@ -91,6 +103,8 @@ export interface EditorFileState {
   cursorPosition: { line: number; col: number }
   scrollTop: number
   operationStatus: 'idle' | 'saving' | 'reloading' | 'saved'
+  /** The buffer does not hold the file's text, so it must never be edited or written back. */
+  sourceUnavailable?: true
 }
 
 export interface EditorState {
@@ -192,7 +206,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       viewMode: getDefaultViewMode(path),
       cursorPosition: { line: 1, col: 1 },
       scrollTop: 0,
-      operationStatus: 'idle'
+      operationStatus: 'idle',
+      sourceUnavailable: result.sourceUnavailable
     }
 
     newFiles.set(path, fileState)
@@ -243,7 +258,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   updateContent: (path: string, content: string): void => {
     const { openFiles } = get()
     const file = openFiles.get(path)
-    if (!file) return
+    if (!file || file.sourceUnavailable) return
 
     const newFiles = new Map(openFiles)
     const isDirty = content !== file.originalContent
@@ -272,6 +287,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { openFiles } = get()
     const file = openFiles.get(path)
     if (!file) return false
+    // Nothing to save: writing the empty buffer would erase the file.
+    if (file.sourceUnavailable || isDiskPreview(getPreviewKind(path))) return true
 
     const snapshotContent = file.content
     const newFiles = new Map(get().openFiles)
@@ -416,7 +433,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           originalContent: result.content,
           isDirty: false,
           lastModified: result.modifiedAt,
-          operationStatus: 'idle'
+          operationStatus: 'idle',
+          sourceUnavailable: result.sourceUnavailable
         })
       } else {
         updatedFiles.set(path, {

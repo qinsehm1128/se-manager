@@ -134,7 +134,9 @@ describe('Remote access center transport parity', () => {
       const handler = `"/${path}",\n                get(super::remote_desktop::get_settings).put(super::remote_desktop::set_settings)`
       expect(operatorRoutes).toContain(handler)
     }
-    expect(devices).toContain("request('remote_devices_disconnect_all', '/remote/devices/disconnect-all', 'POST')")
+    expect(devices).toContain(
+      "request('remote_devices_disconnect_all', '/remote/devices/disconnect-all', 'POST')"
+    )
     expect(deviceRoutes).toContain('.route("/remote/devices/disconnect-all", post(disconnect_all))')
     expect(existsSync(join(LIB_DIR, 'remote-desktop-api.test.ts'))).toBe(true)
     expect(existsSync(join(LIB_DIR, 'remote-devices-api.test.ts'))).toBe(true)
@@ -146,9 +148,18 @@ describe('Remote access center transport parity', () => {
       expect(root.match(/<RemoteDesktopBanner\s*\/>/g)).toHaveLength(1)
       expect(root).toContain('createPortableRouter()')
     }
-    const preferences = readFileSync(join(ROOT_DIR, 'src/renderer/pages/AppPreferences.tsx'), 'utf-8')
-    const model = readFileSync(join(ROOT_DIR, 'src/renderer/stores/remote-access-model.ts'), 'utf-8')
-    const banner = readFileSync(join(ROOT_DIR, 'src/renderer/components/RemoteDesktopBanner.tsx'), 'utf-8')
+    const preferences = readFileSync(
+      join(ROOT_DIR, 'src/renderer/pages/AppPreferences.tsx'),
+      'utf-8'
+    )
+    const model = readFileSync(
+      join(ROOT_DIR, 'src/renderer/stores/remote-access-model.ts'),
+      'utf-8'
+    )
+    const banner = readFileSync(
+      join(ROOT_DIR, 'src/renderer/components/RemoteDesktopBanner.tsx'),
+      'utf-8'
+    )
     expect(preferences).toContain('<RemoteAccessCenter')
     expect(model.match(/remoteDesktopApi\s*\.subscribeState\(/g)).toHaveLength(1)
     expect(banner).toContain('.retainDesktopListener()')
@@ -2318,6 +2329,21 @@ describe('Parity Checklist Automation', () => {
       expect(ownership).toContain('late desktop response after cancellation')
       expect(ownership).toContain('disposing stale results cannot revoke newer previews')
       expect(routing).toContain('does not expand PDF, web HTML, audio or video')
+    })
+  })
+
+  describe('Data file page transport parity', () => {
+    it('reads pages through the desktop command and the HTTP route', () => {
+      const root = join(LIB_DIR, '..', '..', '..', 'src-tauri', 'src')
+      const api = readFileSync(join(LIB_DIR, 'data-browser-api.ts'), 'utf-8')
+      const web = readFileSync(join(LIB_DIR, 'web-server-api.ts'), 'utf-8')
+      expect(api).toContain("invoke<DataPage>('read_data_page', { request })")
+      expect(api).toContain('webServerFilesystem.readDataPage(request)')
+      expect(web).toContain('getJson<DataPage>(`/fs/data?')
+      expect(readFileSync(join(root, 'lib.rs'), 'utf-8')).toContain('db_browser::read_data_page')
+      expect(readFileSync(join(root, 'web', 'router.rs'), 'utf-8')).toContain(
+        '.route("/fs/data", get(fs_api::data))'
+      )
     })
   })
 
