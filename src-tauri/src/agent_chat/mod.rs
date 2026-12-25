@@ -318,9 +318,10 @@ impl Session {
             return;
         };
         let tx = tx.clone();
-        match notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+        let on_event = move |_: notify::Result<notify::Event>| {
             let _ = tx.try_send(Request::Wake);
-        }) {
+        };
+        match RecommendedWatcher::new(on_event, crate::fs_watcher::watch_config()) {
             Ok(mut watcher) => {
                 let watched = path.parent().unwrap_or(path.as_path());
                 if watcher.watch(watched, RecursiveMode::NonRecursive).is_ok() {

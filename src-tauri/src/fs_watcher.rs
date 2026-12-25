@@ -29,7 +29,7 @@
 //! * **Never join on the UI thread.** Editing the path set joins the stream's
 //!   thread, so root changes run on the blocking pool.
 
-use notify::{Config, EventKind, PathOp, RecommendedWatcher, Watcher};
+use notify::{Config, EventKind, EventKindMask, PathOp, RecommendedWatcher, Watcher};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -206,6 +206,12 @@ pub fn dedupe_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     sorted
+}
+
+/// Changes only. By default notify also reports every file that is opened on
+/// Linux, so a listener that reads what it watches would wake itself forever.
+pub(crate) fn watch_config() -> Config {
+    Config::default().with_event_kinds(EventKindMask::CORE)
 }
 
 fn classify(kind: &EventKind) -> FileChangeKind {
@@ -527,7 +533,7 @@ impl FsWatcherService {
                             let _ = tx.send(change);
                         }
                     },
-                    Config::default(),
+                    watch_config(),
                 )
                 .map_err(|err| format!("failed to create fs watcher: {err}"))?
             }
@@ -1229,6 +1235,13 @@ mod tests {
             wait_for_path(&seen, "three.txt"),
             "an added root delivers events"
         );
+    }
+
+    #[test]
+    fn watching_never_reports_reads() {
+        let kinds = watch_config().event_kinds();
+        assert!(kinds.contains(EventKindMask::CORE));
+        assert!(!kinds.intersects(EventKindMask::ALL_ACCESS));
     }
 
     #[test]

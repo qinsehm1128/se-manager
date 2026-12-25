@@ -25,7 +25,7 @@ impl SkillsWatcher {
         let callback_sender = sender.clone();
         let backpressure = Arc::new(AtomicBool::new(false));
         let callback_backpressure = Arc::clone(&backpressure);
-        let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+        let on_event = move |result: notify::Result<Event>| {
             let event = match result {
                 Ok(event) => SkillsWatchEvent::Changed { paths: event.paths },
                 Err(error) => SkillsWatchEvent::Stale {
@@ -39,8 +39,9 @@ impl SkillsWatcher {
                 }
                 Err(TrySendError::Disconnected(_)) => {}
             }
-        })
-        .map_err(|error| format!("create skills watcher: {error}"))?;
+        };
+        let watcher = RecommendedWatcher::new(on_event, crate::fs_watcher::watch_config())
+            .map_err(|error| format!("create skills watcher: {error}"))?;
         let mut result = Self {
             watcher,
             receiver,
