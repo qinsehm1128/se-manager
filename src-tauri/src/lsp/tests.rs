@@ -13,7 +13,7 @@ fn locked_commands_and_permissions() {
     for method in [Method::GET, Method::POST] {
         assert_eq!(
             RemoteRouteClass::Processes.required_scope(&method),
-            Some("terminal.create")
+            Some("terminal.input")
         );
     }
     let mut value = json!({"action":"sync","language":"rust","editor":"e","version":1,"root":"/","path":"/a.rs"});

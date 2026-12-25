@@ -683,7 +683,7 @@ fn sniff_delimiter(text: &str) -> u8 {
         sample = &sample[..sample.rfind('\n').map_or(end, |at| at + 1)];
     }
     let mut best = (b',', (false, 1));
-    for delimiter in [b',', b';', b'\t', b'|'] {
+    for delimiter in *b",;\t|" {
         let widths: Vec<usize> = csv_reader(sample, delimiter)
             .records()
             .take(20)

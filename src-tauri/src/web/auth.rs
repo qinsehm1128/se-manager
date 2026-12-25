@@ -226,8 +226,9 @@ impl RemoteRouteClass {
             Self::RemoteAccess | Self::AgentHooksManage | Self::LocalOperator => Some("manage"),
             Self::AgentHooksStatus => Some("view"),
             Self::AgentHooksResume => Some("terminal.create"),
-            // Reading too: a terminal could run `ps` and `kill`, `view` could not.
-            Self::Processes => Some("terminal.create"),
+            // Reading too. Whoever types into a terminal can run `ps`, `kill` and
+            // compilers anyway; opening one alone runs nothing.
+            Self::Processes => Some("terminal.input"),
             Self::AgentChat => Some(if read { "view" } else { "terminal.input" }),
             // Plugin UI and action dispatch need a dedicated, grantable scope;
             // install/enable/reload/config/processes are manage-only and never

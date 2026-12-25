@@ -3,6 +3,7 @@ import type { JsonValue } from '@shared/types/plugin-web.types'
 import { lspApi, type Revision } from '@/lib/lsp-api'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useProjectStore } from '@/stores/project-store'
+import { saveSettings } from './save-settings'
 
 export async function executeLsp(
   op: string,
@@ -19,6 +20,7 @@ export async function executeLsp(
   if (op === 'se.lsp.configure') {
     if (typeof params.enabled !== 'boolean' || Object.keys(params).length !== 1) return invalid
     useAppSettingsStore.getState().updateSetting('languageServers', params.enabled)
+    saveSettings()
     return { success: true, data: params.enabled }
   }
   const { path, language, action, line, character } = params

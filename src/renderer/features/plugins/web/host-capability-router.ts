@@ -55,6 +55,7 @@ import {
   MIN_FRAME_WIDTH
 } from '@/types/terminal-canvas'
 import { diagnosticsFile, executeLsp } from './lsp-capability'
+import { saveSettings } from './save-settings'
 import {
   getSpatialCanvasAdapter,
   type SpatialCanvasEvent,
@@ -1416,6 +1417,7 @@ function executeRendererCapability(
         }
       }
       useAppSettingsStore.getState().updateSettings(patch)
+      saveSettings()
       return {
         success: true,
         data: {
@@ -1426,6 +1428,7 @@ function executeRendererCapability(
     }
     case 'se.settings.reset': {
       useAppSettingsStore.getState().resetToDefaults()
+      saveSettings()
       return {
         success: true,
         data: useAppSettingsStore.getState().settings as unknown as JsonValue
@@ -1485,6 +1488,7 @@ function executeRendererCapability(
         }
       }
       useAppSettingsStore.getState().updateSettings(updates)
+      saveSettings()
       const next = useAppSettingsStore.getState().settings
       const effectiveThemeId = getEffectiveThemeId(next.colorTheme, next.appearanceMode)
       if (typeof document !== 'undefined') {
@@ -2409,6 +2413,7 @@ export async function handleHostGatewayRequest(
           return { success: false, code: 'CAPABILITY_FORBIDDEN', error: 'Not authorized' }
         }
         useAppSettingsStore.getState().updateSetting('desktopPreventSleep', opParams.active)
+        saveSettings()
         return {
           success: true,
           data: { op: canonicalOp, exposure: 'OPEN', data: { active: opParams.active } }

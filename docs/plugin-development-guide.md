@@ -2,7 +2,7 @@
 
 | 元信息 | 当前值 |
 |---|---|
-| **文档版本** | **`v1.10.1`** |
+| **文档版本** | **`v1.10.2`** |
 | **适用宿主版本** | `Se Manager v0.19.5+`（插件 ABI `v1`） |
 | **能力目录修订** | `2026-12-26.workbench.v1`（Rust 注册表；渲染端回退目录为 `2026-12-15.canvas.v2`） |
 | **最后更新** | `2026-12-26` |
@@ -16,6 +16,7 @@
 
 | 文档版本 | 日期 | 对应宿主版本 | 变更摘要 |
 |---|---|---|---|
+| `v1.10.2` | 2026-12-26 | `v0.20.0` | 插件对应用设置的修改（`se.settings.*`、`se.theme.set`、`se.lsp.configure` 等）会写入磁盘，重启后保留。远程设备调用 `se.process.*` 与 `se.lsp.*` 需 `terminal.input` 权限。 |
 | `v1.10.1` | 2026-12-26 | `v0.20.0` | Git 安装的地址规则：接受 `https://`、`ssh://` 与 `git@host:path`；地址含密码、令牌、查询串或片段时返回 `PLUGIN_INVALID_REQUEST`，私有仓库请用本机已配置的 Git 凭据。克隆限时 120 秒，磁盘占用（含 `.git`）上限 512 MiB。开发目录在文件静止 1 秒后才重载；重载期间用户改动的启用状态与配置会保留。 |
 | `v1.10.0` | 2026-12-26 | `v0.20.0` | 新增可调用能力：`se.git.blame`、`se.fs.writeChecked`（`per-call`，内容与 `expectedContent` 不符时返回 `FILE_CHANGED`）、`se.fs.readDataPage`、`se.fs.listArchiveEntries`、`se.fs.readArchiveEntry`、`se.process.list`、`se.process.end`（`per-call`）、`se.editor.quoteSelection`（`per-call`，只写入草稿）、`se.settings.terminalClipboard`、`se.settings.terminalBackground`（只返回是否已设置与不透明度）。文件类能力限已授权项目根目录。`se.fs.readPdfPreview` 已登记，但插件网关尚未接通，调用返回 `CAPABILITY_UNAVAILABLE`。`se.settings.set` 增加 `shellIntegration`、`tabBarPosition`、`vimMode`。新增事件主题 `terminal.longCommandFinished`、`terminal.notify`、`lsp.diagnostics`，事件命名空间增加 `lsp.*`。同步能力计数（579 项注册 / 540 项可调用）。 |
 | `v1.9.0` | 2026-12-26 | `v0.20.0` | 仅桌面：`se.system.desktopCapabilitiesState` 查询支持性、断言和热键；`se.system.setAgentSleepPrevention({active})` 更改偏好，实际断言由主界面按工作状态管理；`se.system.setQuickTerminalGlobalHotkey({shortcut})` 切换本次运行热键，`null` 清除。按下推送 `shortcuts.quickTerminal`，不含键值。 |

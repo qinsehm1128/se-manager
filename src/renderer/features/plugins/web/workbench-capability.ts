@@ -4,6 +4,7 @@ import { logFrontendError } from '@/lib/log-api'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { useProjectStore } from '@/stores/project-store'
+import { saveSettings } from './save-settings'
 
 const CLIPBOARD_KEYS = ['confirmMultilinePaste', 'copyOnSelect', 'allowOsc52'] as const
 
@@ -44,7 +45,10 @@ function terminalClipboard(params: Record<string, unknown>): IpcResult<JsonValue
     )
   )
     return invalid()
-  if (entries.length) useAppSettingsStore.getState().updateSettings(params)
+  if (entries.length) {
+    useAppSettingsStore.getState().updateSettings(params)
+    saveSettings()
+  }
   const { settings } = useAppSettingsStore.getState()
   return {
     success: true,
@@ -71,6 +75,7 @@ async function terminalBackground(params: Record<string, unknown>): Promise<IpcR
   }
   if (typeof opacity === 'number')
     useAppSettingsStore.getState().updateSetting('terminalBackgroundOpacity', opacity)
+  if (clear || opacity !== undefined) saveSettings()
   const { settings } = useAppSettingsStore.getState()
   return {
     success: true,

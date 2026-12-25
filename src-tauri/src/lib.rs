@@ -14,8 +14,8 @@ mod browser_tab_manager;
 pub mod cli;
 mod cli_session;
 mod commands;
-pub mod doctor;
 mod desktop_capabilities;
+pub mod doctor;
 pub mod github;
 pub mod plugin_capability_gateway;
 pub mod plugin_capability_registry;
@@ -36,13 +36,13 @@ mod editor_workspaces;
 pub mod external_open;
 mod file_pasteboard;
 mod fs_checked_write;
-mod write_lock;
 mod fs_copy;
 /// Batch resolution of reported file paths (diff headers, stack traces,
 /// terminal links) into existing absolute paths.
 mod fs_resolver;
 mod fs_watcher;
 mod git_clone;
+mod write_lock;
 use se_foundation::host_admission;
 pub mod conversation_host;
 #[cfg(test)]
@@ -91,10 +91,10 @@ pub mod skills;
 pub mod ssh;
 pub mod system_hotkeys;
 use se_pty::trackers;
-mod updater_api;
-pub mod usage;
 pub mod search_filter;
 pub mod search_replace;
+mod updater_api;
+pub mod usage;
 pub mod web;
 pub use web::db_browser;
 pub use web::document_preview;
@@ -2220,12 +2220,8 @@ async fn core_runtime_status(app: tauri::AppHandle) -> Result<CoreRuntimeStatus,
             build_id: crate::core::component_build_id(crate::core::CoreRole::Gui),
             version: app.package_info().version.to_string(),
         },
-        acp_core: core_process_status(
-            &profile_root,
-            crate::core::CoreRole::AcpCore,
-            acp_separate,
-        )
-        .await,
+        acp_core: core_process_status(&profile_root, crate::core::CoreRole::AcpCore, acp_separate)
+            .await,
         terminal_core: core_process_status(
             &profile_root,
             crate::core::CoreRole::TerminalCore,

@@ -1,7 +1,7 @@
 //! Process list and "end process" for the task manager, shared by the desktop
 //! commands and the `/processes` routes.
 //!
-//! Remote devices need `terminal.create`: whoever may open a terminal can run
+//! Remote devices need `terminal.input`: whoever may type into one can run
 //! `ps` and `kill` already, and nobody else gets either here.
 
 use std::collections::{HashMap, HashSet};
@@ -449,7 +449,7 @@ mod tests {
         for method in [Method::GET, Method::POST] {
             assert_eq!(
                 RemoteRouteClass::Processes.required_scope(&method),
-                Some("terminal.create")
+                Some("terminal.input")
             );
         }
     }
