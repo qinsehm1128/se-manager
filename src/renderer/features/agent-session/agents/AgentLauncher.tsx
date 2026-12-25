@@ -880,8 +880,7 @@ export function AgentLauncher({
     targetCwd,
     saveAgentConfig,
     selectedConfig,
-    selectedEntry?.status,
-    selectedProjectId
+    selectedEntry?.status
   ])
 
   const handleSelectAgent = useCallback(

@@ -597,13 +597,19 @@ describe('AppPreferences settings controls', () => {
   it('shows durable plan states, the failed error, and a check that does not install', () => {
     updaterFixture.pendingUpdatePlan = pendingPlan('failed', { lastError: 'reconnect timed out' })
     const view = renderPage()
+    // Role queries over the whole page take most of this test's time.
+    const updates = (): ReturnType<typeof within> => {
+      const section = view.container.querySelector<HTMLElement>('[data-settings-section="updates"]')
+      if (!section) throw new Error('Missing updates section')
+      return within(section)
+    }
 
     expect(
       screen.getByText('Saved update plan failed. Review the error, then check again.')
     ).toBeInTheDocument()
     expect(screen.getByText('reconnect timed out')).toBeInTheDocument()
     expect(screen.queryByText('live-build-not-for-ui')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    fireEvent.click(updates().getByRole('button', { name: 'Check again' }))
     expect(updaterActions.checkForUpdates).toHaveBeenCalledTimes(1)
     expect(updaterActions.installAndRestart).not.toHaveBeenCalled()
 
@@ -619,7 +625,7 @@ describe('AppPreferences settings controls', () => {
         'Saved update plan: components are reconnecting. This is not a zero-interruption swap.'
       )
     ).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+    expect(updates().queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
 
     updaterFixture.pendingUpdatePlan = pendingPlan('deferred', {
       deferredComponents: ['terminalCore']
@@ -635,7 +641,7 @@ describe('AppPreferences settings controls', () => {
         'Saved update plan: replacement of Terminal Core is waiting because a terminal or AI session is still running. Restarting the app window does not interrupt them; to apply it now, use “Quit Se and End All Terminals” and reopen the app.'
       )
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(updates().getByRole('button', { name: 'Check again' })).toBeInTheDocument()
 
     updaterFixture.pendingUpdatePlan = pendingPlan('completed')
     view.rerender(
@@ -649,7 +655,7 @@ describe('AppPreferences settings controls', () => {
         'Saved update plan finished. Matching Cores stayed running and were reconnected.'
       )
     ).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+    expect(updates().queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
 
     updaterFixture.pendingUpdatePlan = pendingPlan('prepared')
     view.rerender(
