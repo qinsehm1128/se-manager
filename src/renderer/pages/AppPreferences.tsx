@@ -1491,7 +1491,7 @@ export default function AppPreferences(): React.JSX.Element {
                       step={UI_ZOOM_STEP}
                       value={uiZoomLevel}
                       onChange={(e) => handleUiZoomChange(parseFloat(e.target.value))}
-                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-secondary accent-primary"
+                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-muted-foreground/30 accent-primary"
                     />
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {Math.round(uiZoomLevel * 100)}%
@@ -1517,7 +1517,7 @@ export default function AppPreferences(): React.JSX.Element {
                       step={1}
                       value={sidebarFontSize}
                       onChange={(e) => handleSidebarFontSizeChange(Number(e.target.value))}
-                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-secondary accent-primary"
+                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-muted-foreground/30 accent-primary"
                     />
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {sidebarFontSize}px
@@ -1543,7 +1543,7 @@ export default function AppPreferences(): React.JSX.Element {
                       step={1}
                       value={uiContrast}
                       onChange={(e) => handleUiContrastChange(Number(e.target.value))}
-                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-secondary accent-primary"
+                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-muted-foreground/30 accent-primary"
                     />
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {uiContrast}%
@@ -1591,7 +1591,7 @@ export default function AppPreferences(): React.JSX.Element {
                       value={floatingBallGlow}
                       disabled={!floatingBallVisible}
                       onChange={(e) => handleFloatingBallGlowChange(Number(e.target.value))}
-                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-secondary accent-primary disabled:cursor-not-allowed disabled:opacity-45"
+                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-muted-foreground/30 accent-primary disabled:cursor-not-allowed disabled:opacity-45"
                     />
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {floatingBallGlow}%
@@ -1647,7 +1647,7 @@ export default function AppPreferences(): React.JSX.Element {
                 </SettingsRow>
 
                 <SettingsRow
-                  label={tSettings('appearance.fontSize', { size: fontSize })}
+                  label={tSettings('appearance.fontSizeLabel')}
                   onReset={resetTo(
                     fontSize,
                     DEFAULT_APP_SETTINGS.terminalFontSize,
@@ -1661,7 +1661,7 @@ export default function AppPreferences(): React.JSX.Element {
                       max={24}
                       value={fontSize}
                       onChange={(e) => handleFontSizeChange(parseInt(e.target.value, 10))}
-                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-secondary accent-primary"
+                      className="h-2 w-32 cursor-pointer appearance-none rounded-lg bg-muted-foreground/30 accent-primary"
                     />
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {fontSize}px
@@ -2576,28 +2576,21 @@ export default function AppPreferences(): React.JSX.Element {
                 ) : (
                   <div className="space-y-6">
                     {shortcutGroups.map(({ category, items }) => (
-                      <div key={category} className="space-y-3">
-                        <div className="flex items-center justify-between">
-                          <h3 className="text-2xs font-semibold text-muted-foreground">
-                            {tShell(`shortcuts.categories.${category}`)}
-                          </h3>
-                          <span className="font-mono tabular-nums text-2xs text-muted-foreground">
-                            {items.length}
-                          </span>
-                        </div>
-                        <div className="space-y-4">
-                          {items.map((shortcut) => (
-                            <ShortcutRecorder
-                              key={shortcut.id}
-                              shortcut={shortcut}
-                              allShortcuts={shortcuts}
-                              onUpdate={updateShortcut}
-                              onReset={resetShortcut}
-                              conflicts={shortcutConflicts[shortcut.id]}
-                            />
-                          ))}
-                        </div>
-                      </div>
+                      <SettingsGroup
+                        key={category}
+                        title={tShell(`shortcuts.categories.${category}`)}
+                      >
+                        {items.map((shortcut) => (
+                          <ShortcutRecorder
+                            key={shortcut.id}
+                            shortcut={shortcut}
+                            allShortcuts={shortcuts}
+                            onUpdate={updateShortcut}
+                            onReset={resetShortcut}
+                            conflicts={shortcutConflicts[shortcut.id]}
+                          />
+                        ))}
+                      </SettingsGroup>
                     ))}
                   </div>
                 )}

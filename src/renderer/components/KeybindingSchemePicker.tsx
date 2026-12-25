@@ -1,6 +1,7 @@
 import { FolderOpen, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { SettingsGroup, SettingsRow } from '@/components/settings/SettingsGroup'
 import {
   reloadUserKeybindingSchemes,
   useApplyKeybindingScheme
@@ -48,19 +49,17 @@ export function KeybindingSchemePicker(): React.JSX.Element {
   }
 
   return (
-    <div className="space-y-2 rounded-md border border-border/70 bg-secondary/20 p-3">
-      <label
+    <SettingsGroup>
+      <SettingsRow
+        label={t('shortcuts.scheme')}
+        hint={t('shortcuts.schemeHint')}
         htmlFor="keybinding-scheme"
-        className="block text-sm font-medium text-secondary-foreground"
       >
-        {t('shortcuts.scheme')}
-      </label>
-      <div className="flex items-center gap-2">
         <select
           id="keybinding-scheme"
           value={schemeId}
           onChange={(event) => handleSelect(event.target.value)}
-          className="h-8 flex-1 rounded-md border border-input/80 bg-secondary/35 px-2.5 text-sm text-foreground outline-none transition-[border-color,background-color] duration-150 focus-visible:border-ring/70 focus-visible:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-ring/35"
+          className="h-8 rounded-md border border-input/80 bg-secondary/35 px-2.5 text-xs text-foreground outline-none transition-[border-color,background-color] duration-150 focus-visible:border-ring/70 focus-visible:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-ring/35"
         >
           {schemes.map((scheme) => (
             <option key={scheme.id} value={scheme.id}>
@@ -92,10 +91,9 @@ export function KeybindingSchemePicker(): React.JSX.Element {
             </button>
           </>
         )}
-      </div>
-      <p className="text-xs text-muted-foreground">{t('shortcuts.schemeHint')}</p>
+      </SettingsRow>
       {canUseFiles && (
-        <details className="text-xs text-muted-foreground">
+        <details className="px-4 py-2.5 text-xs text-muted-foreground">
           <summary className="cursor-pointer">{t('shortcuts.schemeFileHint')}</summary>
           <pre className="mt-1 overflow-x-auto rounded bg-secondary/50 p-2 font-mono text-2xs">
             {SCHEME_FILE_EXAMPLE}
@@ -103,7 +101,7 @@ export function KeybindingSchemePicker(): React.JSX.Element {
         </details>
       )}
       {schemeIssues.length > 0 && (
-        <ul className="space-y-0.5 text-xs text-warning">
+        <ul className="space-y-0.5 px-4 py-2.5 text-xs text-warning">
           {schemeIssues.map((issue) => (
             <li key={`${issue.file}:${issue.message}`}>
               {issue.file ? `${issue.file}: ${issue.message}` : issue.message}
@@ -111,6 +109,6 @@ export function KeybindingSchemePicker(): React.JSX.Element {
           ))}
         </ul>
       )}
-    </div>
+    </SettingsGroup>
   )
 }

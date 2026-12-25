@@ -2,6 +2,7 @@ import { RotateCcw, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { beginShortcutCapture, endShortcutCapture } from '@/lib/shortcut-capture'
+import { cn } from '@/lib/utils'
 import {
   findConflictingShortcut,
   findReservedShortcut,
@@ -298,172 +299,96 @@ export function ShortcutRecorder({
     }
   }, [isRecording, handleKeyDown])
 
-  if (variant === 'compact') {
-    return (
-      <div className="rounded-md px-2 py-1.5 hover:bg-secondary/40">
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-medium text-secondary-foreground">
-              {shortcutLabel}
-            </div>
-            <div className="truncate text-2xs text-muted-foreground">{shortcutDescription}</div>
-          </div>
-
-          {isCustomized && (
-            <button
-              type="button"
-              onClick={handleReset}
-              className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-              title={t('shortcuts.reset')}
-              aria-label={t('shortcuts.resetAria', { label: shortcutLabel })}
-            >
-              <RotateCcw size={13} />
-            </button>
-          )}
-
-          {activeKey.length > 0 && (
-            <button
-              type="button"
-              onClick={handleUnbind}
-              className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-              title={t('shortcuts.unbind')}
-              aria-label={t('shortcuts.unbindAria', { label: shortcutLabel })}
-            >
-              <X size={13} />
-            </button>
-          )}
-
-          <div
-            ref={inputRef}
-            tabIndex={0}
-            role="button"
-            data-shortcut-recorder="true"
-            aria-label={t('shortcuts.recordAria', { label: shortcutLabel })}
-            onClick={handleClick}
-            onBlur={handleBlur}
-            onKeyDown={handleKeyboardActivate}
-            className={`
-              min-w-[88px] shrink-0 rounded-md border px-2 py-1 text-center font-mono text-2xs transition-colors cursor-pointer
-              ${
-                isRecording
-                  ? 'border-primary bg-primary/10 ring-2 ring-primary/30'
-                  : 'border-border bg-secondary/50 hover:bg-secondary'
-              }
-              ${conflict || reservedConflict ? 'border-destructive' : savedConflictMessages.length > 0 ? 'border-warning' : ''}
-              ${isCustomized ? 'text-primary' : 'text-foreground'}
-            `}
-          >
-            {isRecording && !pendingKey ? (
-              <span className="text-muted-foreground">{t('shortcuts.pressKeys')}</span>
-            ) : (
-              keyLabel
-            )}
-          </div>
-        </div>
-
-        {savedConflictMessages.map((message) => (
-          <div key={message} className="mt-1 text-2xs text-warning">
-            {message}
-          </div>
-        ))}
-
-        {pendingConflictMessage && (
-          <div className="mt-1 text-2xs text-destructive">
-            {pendingConflictMessage}{' '}
-            <button
-              type="button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={handleConfirmWithConflict}
-              className="underline hover:no-underline"
-            >
-              {t('shortcuts.useAnyway')}
-            </button>
-          </div>
-        )}
-      </div>
-    )
-  }
+  const isCompact = variant === 'compact'
 
   return (
-    <div className="flex items-center gap-2">
-      <div className="flex-1">
-        <div className="flex items-center justify-between mb-1">
-          <span className="text-sm font-medium text-secondary-foreground">{shortcutLabel}</span>
-          {isCustomized && (
-            <button
-              type="button"
-              onClick={handleReset}
-              className="p-1 hover:bg-secondary rounded text-muted-foreground hover:text-foreground transition-colors"
-              title={t('shortcuts.reset')}
-              aria-label={t('shortcuts.resetAria', { label: shortcutLabel })}
-            >
-              <RotateCcw size={14} />
-            </button>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground mb-2">{shortcutDescription}</p>
-
-        <div className="flex items-center gap-1.5">
+    <div className={isCompact ? 'rounded-md px-2 py-1.5 hover:bg-secondary/40' : 'px-4 py-2.5'}>
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
           <div
-            ref={inputRef}
-            tabIndex={0}
-            role="button"
-            data-shortcut-recorder="true"
-            aria-label={t('shortcuts.recordAria', { label: shortcutLabel })}
-            onClick={handleClick}
-            onBlur={handleBlur}
-            onKeyDown={handleKeyboardActivate}
-            className={`
-              min-w-0 flex-1 rounded-md border px-3 py-2 text-sm font-mono cursor-pointer transition-colors
-              ${
-                isRecording
-                  ? 'border-primary bg-primary/10 ring-2 ring-primary/30'
-                  : 'border-border bg-secondary/50 hover:bg-secondary'
-              }
-              ${conflict || reservedConflict ? 'border-destructive' : savedConflictMessages.length > 0 ? 'border-warning' : ''}
-              ${isCustomized ? 'text-primary' : 'text-foreground'}
-            `}
-          >
-            {isRecording && !pendingKey ? (
-              <span className="text-muted-foreground">{t('shortcuts.pressKeys')}</span>
-            ) : (
-              keyLabel
+            className={cn(
+              'truncate font-medium',
+              isCompact ? 'text-xs text-secondary-foreground' : 'text-sm text-foreground'
             )}
+          >
+            {shortcutLabel}
           </div>
-
-          {activeKey.length > 0 && (
-            <button
-              type="button"
-              onClick={handleUnbind}
-              className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-              title={t('shortcuts.unbind')}
-              aria-label={t('shortcuts.unbindAria', { label: shortcutLabel })}
-            >
-              <X size={14} />
-            </button>
-          )}
+          <div className={cn('truncate text-muted-foreground', isCompact ? 'text-2xs' : 'text-xs')}>
+            {shortcutDescription}
+          </div>
         </div>
 
-        {savedConflictMessages.map((message) => (
-          <div key={message} className="mt-2 text-xs text-warning">
-            {message}
-          </div>
-        ))}
-
-        {pendingConflictMessage && (
-          <div className="mt-2 text-xs text-destructive">
-            {pendingConflictMessage}{' '}
-            <button
-              type="button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={handleConfirmWithConflict}
-              className="underline hover:no-underline"
-            >
-              {t('shortcuts.useAnyway')}
-            </button>
-          </div>
+        {isCustomized && (
+          <button
+            type="button"
+            onClick={handleReset}
+            className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            title={t('shortcuts.reset')}
+            aria-label={t('shortcuts.resetAria', { label: shortcutLabel })}
+          >
+            <RotateCcw size={13} />
+          </button>
         )}
+
+        {activeKey.length > 0 && (
+          <button
+            type="button"
+            onClick={handleUnbind}
+            className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            title={t('shortcuts.unbind')}
+            aria-label={t('shortcuts.unbindAria', { label: shortcutLabel })}
+          >
+            <X size={13} />
+          </button>
+        )}
+
+        <div
+          ref={inputRef}
+          tabIndex={0}
+          role="button"
+          data-shortcut-recorder="true"
+          aria-label={t('shortcuts.recordAria', { label: shortcutLabel })}
+          onClick={handleClick}
+          onBlur={handleBlur}
+          onKeyDown={handleKeyboardActivate}
+          className={`
+            min-w-[88px] shrink-0 rounded-md border px-2 py-1 text-center font-mono text-2xs transition-colors cursor-pointer
+            ${
+              isRecording
+                ? 'border-primary bg-primary/10 ring-2 ring-primary/30'
+                : 'border-border bg-secondary/50 hover:bg-secondary'
+            }
+            ${conflict || reservedConflict ? 'border-destructive' : savedConflictMessages.length > 0 ? 'border-warning' : ''}
+            ${isCustomized ? 'text-primary' : 'text-foreground'}
+          `}
+        >
+          {isRecording && !pendingKey ? (
+            <span className="text-muted-foreground">{t('shortcuts.pressKeys')}</span>
+          ) : (
+            keyLabel
+          )}
+        </div>
       </div>
+
+      {savedConflictMessages.map((message) => (
+        <div key={message} className="mt-1 text-2xs text-warning">
+          {message}
+        </div>
+      ))}
+
+      {pendingConflictMessage && (
+        <div className="mt-1 text-2xs text-destructive">
+          {pendingConflictMessage}{' '}
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={handleConfirmWithConflict}
+            className="underline hover:no-underline"
+          >
+            {t('shortcuts.useAnyway')}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

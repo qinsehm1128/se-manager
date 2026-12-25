@@ -230,7 +230,7 @@ export function SettingsLayout({
                       className={cn(
                         'flex h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ring md:h-8 md:text-xs',
                         isActive
-                          ? 'text-foreground md:bg-secondary md:font-medium'
+                          ? 'text-foreground md:bg-foreground/10 md:font-medium'
                           : 'text-foreground hover:bg-secondary/60 md:text-muted-foreground md:hover:text-foreground'
                       )}
                     >

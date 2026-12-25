@@ -99,7 +99,7 @@
     "system": "System"
   },
   "categories": {
-    "appearance": "Terminal Appearance",
+    "appearance": "Appearance",
     "shell": "Default Shell",
     "behavior": "Behavior",
     "projectDefaults": "New Project Defaults",
@@ -131,7 +131,6 @@
     "zoomHint": "Zoom the entire interface (50–300%). Also adjustable with Ctrl+=, Ctrl+-, Ctrl+0.",
     "fontFamily": "Font Family",
     "fontFamilyHint": "Choose a monospace font for terminal text.",
-    "fontSize": "Font Size: {{size}}px",
     "fontSizeLabel": "Font Size",
     "fontSizeHint": "Adjust terminal text size (10–24px).",
     "bufferSize": "Scrollback Buffer Size",

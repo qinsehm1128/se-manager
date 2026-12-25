@@ -99,7 +99,7 @@
     "system": "系统"
   },
   "categories": {
-    "appearance": "终端外观",
+    "appearance": "外观",
     "shell": "默认 Shell",
     "behavior": "行为",
     "projectDefaults": "新项目默认值",
@@ -131,7 +131,6 @@
     "zoomHint": "缩放整个界面（50–300%）。也可使用 Ctrl+=、Ctrl+-、Ctrl+0 调整。",
     "fontFamily": "字体系列",
     "fontFamilyHint": "为终端文本选择等宽字体。",
-    "fontSize": "字体大小：{{size}}px",
     "fontSizeLabel": "字体大小",
     "fontSizeHint": "调整终端文本大小（10–24px）。",
     "bufferSize": "回滚缓冲区大小",
