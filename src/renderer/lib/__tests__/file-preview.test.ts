@@ -31,9 +31,9 @@ describe('file preview kinds', () => {
     expect(getPreviewKind('/p/png')).toBeNull()
   })
 
-  it('previews only svg in a web client, which has no asset protocol', () => {
+  it('leaves kinds that need the asset protocol out of a web client', () => {
     tauri.inDesktop = false
-    expect(getPreviewKind('/p/logo.png')).toBeNull()
+    expect(getPreviewKind('/p/logo.png')).toBe('image')
     expect(getPreviewKind('/p/clip.mp4')).toBeNull()
     expect(getPreviewKind('/p/icon.svg')).toBe('svg')
   })

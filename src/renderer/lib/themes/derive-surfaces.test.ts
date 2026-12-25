@@ -36,7 +36,7 @@ describe('deriveSurfaces', () => {
     const palette = BUNDLED_COLOR_THEMES[brandCanonical().themeFamilyLight].dark.palette
     const surfaces = deriveSurfaces(palette, 'light')
     expect(surfaces.popover).not.toBe(surfaces.card)
-    expect(lightness(surfaces.popover)).toBeLessThan(lightness(surfaces.card))
-    expect(lightness(surfaces.popover)).toBeGreaterThan(lightness(surfaces.secondary))
+    expect(lightness(surfaces.popover)).toBeGreaterThan(lightness(surfaces.card))
+    expect(lightness(surfaces.card)).toBeGreaterThan(lightness(surfaces.sidebar))
   })
 })

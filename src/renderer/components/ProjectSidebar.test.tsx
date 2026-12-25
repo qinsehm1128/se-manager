@@ -4,9 +4,9 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useConversationStore } from '@/features/agent-session/stores/conversation-store'
 import * as toastModule from '@/hooks/use-toast'
+import { WORKTREE_EVENTS } from '@/hooks/use-worktree-shortcuts'
 import { dialogApi, worktreeApi } from '@/lib/api'
 import { filesystemApi } from '@/lib/filesystem-api'
-import { useAgentHookStateStore } from '@/stores/agent-hook-state-store'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -314,6 +314,15 @@ const renderWithRouter = (props = {}) => {
       <ProjectSidebar {...defaultProps} {...props} />
     </MemoryRouter>
   )
+}
+
+/** Radix opens the menu on pointerdown, not click. */
+function openHeaderMenu(): void {
+  fireEvent.pointerDown(screen.getByTestId('header-new-project'), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: 'mouse'
+  })
 }
 
 describe('ProjectSidebar text size', () => {
@@ -662,13 +671,12 @@ describe('ProjectSidebar', () => {
     expect(useTerminalStore.getState().terminals[0].ptyId).toBe('pty-live')
   })
 
-  it('should call onNewProject when header + button is clicked', () => {
+  it('should call onNewProject from the header + menu', () => {
     const onNewProject = vi.fn()
     renderWithRouter({ onNewProject })
 
-    // Use data-testid for robust button selection
-    const headerButton = screen.getByTestId('header-new-project')
-    fireEvent.click(headerButton)
+    openHeaderMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New Project' }))
 
     expect(onNewProject).toHaveBeenCalled()
   })
@@ -1268,24 +1276,26 @@ describe('ProjectSidebar Folder Grouping', () => {
 })
 
 describe('ProjectSidebar compact rail', () => {
-  it('marks the active project with a 28px row, lichen inset, and color marker', () => {
+  it('marks the active project with a 32px row, a leading bar, and color marker', () => {
     renderWithRouter()
 
     const row = screen.getByTestId('project-item-1').querySelector('[aria-current="page"]')
-    expect(row).toHaveClass('h-7', 'bg-sidebar-accent', 'ring-1')
+    expect(row).toHaveClass('h-8', 'bg-sidebar-accent', 'before:bg-primary')
     expect(row?.querySelector('[data-project-color="blue"]')).toHaveClass('size-1.5')
   })
 
-  it('keeps header actions discoverable as compact rail icons', () => {
+  it('keeps the header actions in one compact + menu', () => {
     renderWithRouter()
 
     expect(screen.getByTestId('header-new-project')).toHaveClass('size-7')
-    expect(screen.getByLabelText('New Group Folder')).toHaveClass('size-7')
+    openHeaderMenu()
+    expect(screen.getByRole('menuitem', { name: 'New Group Folder' })).toBeInTheDocument()
   })
 
   it('exposes the editor-import header action when a handler is provided', () => {
     const onImportFromEditor = vi.fn()
     renderWithRouter({ onImportFromEditor })
+    openHeaderMenu()
     fireEvent.click(screen.getByTestId('header-import-editors'))
     expect(onImportFromEditor).toHaveBeenCalledTimes(1)
   })
@@ -1350,7 +1360,7 @@ describe('ProjectSidebar cross-project file drop', () => {
 
     fireEvent.dragOver(row('2'), { dataTransfer: dataTransfer() })
 
-    expect(row('2')).toHaveClass('ring-primary')
+    expect(row('2')).toHaveClass('bg-primary/15')
   })
 
   it('should clear the drag once the drop is handled', () => {
@@ -1712,12 +1722,20 @@ describe('ProjectSidebar worktree menu', () => {
   })
 
   it('starts the new-worktree flow from the menu', async () => {
-    renderWithRouter({ projects: [gitProject], onOpenWorktreeTerminal: vi.fn() })
+    // WorkspaceLayout owns the dialog and opens it on this event.
+    const onOpenCreate = vi.fn()
+    window.addEventListener(WORKTREE_EVENTS.OPEN_CREATE_MODAL, onOpenCreate)
+    try {
+      renderWithRouter({ projects: [gitProject], onOpenWorktreeTerminal: vi.fn() })
 
-    openWorktreeMenu('1')
-    fireEvent.click(await screen.findByRole('menuitem', { name: /New Worktree/ }))
+      openWorktreeMenu('1')
+      fireEvent.click(await screen.findByRole('menuitem', { name: /New Worktree/ }))
 
-    expect(await screen.findByText('New Worktree')).toBeInTheDocument()
+      expect(onOpenCreate).toHaveBeenCalledOnce()
+      expect(onOpenCreate.mock.calls[0][0].detail).toEqual({ projectId: '1' })
+    } finally {
+      window.removeEventListener(WORKTREE_EVENTS.OPEN_CREATE_MODAL, onOpenCreate)
+    }
   })
 })
 
@@ -1784,6 +1802,7 @@ describe('ProjectSidebar import existing project', () => {
     const onNewProject = vi.fn()
     renderWithRouter({ onNewProject })
 
+    openHeaderMenu()
     const button = screen.getByTestId('header-import-existing-project')
     expect(button).toHaveAccessibleName('Import Existing Project')
     expect(button).toBeEnabled()
@@ -1822,6 +1841,7 @@ describe('ProjectSidebar import existing project', () => {
     })
     renderWithRouter({ projects: [] })
 
+    openHeaderMenu()
     fireEvent.click(screen.getByTestId('header-import-existing-project'))
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
@@ -1836,6 +1856,7 @@ describe('ProjectSidebar import existing project', () => {
 
   it('does not add the same path twice after the imported project reaches the sidebar', async () => {
     const { rerender } = renderWithRouter({ projects: [] })
+    openHeaderMenu()
     fireEvent.click(screen.getByTestId('header-import-existing-project'))
     await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
 
@@ -1845,6 +1866,7 @@ describe('ProjectSidebar import existing project', () => {
         <ProjectSidebar {...defaultProps} projects={[importedProject]} />
       </MemoryRouter>
     )
+    openHeaderMenu()
     fireEvent.click(screen.getByTestId('header-import-existing-project'))
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(2))
@@ -1921,81 +1943,12 @@ describe('ProjectSidebar import existing project', () => {
     vi.mocked(dialogApi.selectDirectory).mockResolvedValue(result)
     renderWithRouter({ projects: [] })
 
+    openHeaderMenu()
     fireEvent.click(screen.getByTestId('header-import-existing-project'))
 
     await waitFor(() => expect(dialogApi.selectDirectory).toHaveBeenCalledTimes(1))
     expect(mockAddProject).not.toHaveBeenCalled()
     expect(mockMoveProjectToGroup).not.toHaveBeenCalled()
     expect(mockToast).not.toHaveBeenCalled()
-  })
-})
-
-describe('ProjectSidebar hooks shortcut', () => {
-  function LocationUrlProbe(): React.JSX.Element {
-    const location = useLocation()
-    return (
-      <output data-testid="location-url-probe">{`${location.pathname}${location.search}`}</output>
-    )
-  }
-
-  const hookRow = (
-    terminalId: string,
-    state: HookStateDto['state'],
-    revision: number
-  ): HookStateDto => ({
-    instance_id: 'host-1',
-    terminal_id: terminalId,
-    generation: 1,
-    adapter_install_id: 'install-1',
-    agent_session_id: 'agent-session',
-    project_id: 'project-1',
-    state,
-    ready: true,
-    identity: {
-      adapter_id: 'pi',
-      agent_session_id: 'agent-session',
-      transcript_path: null,
-      cwd: null,
-      source: 'hook',
-      descriptor_id: null,
-      resume_argv: null
-    },
-    restore_state: 'confirmed',
-    revision
-  })
-
-  afterEach(() => {
-    useAgentHookStateStore.getState().reset()
-  })
-
-  it('opens the Hooks settings category from the pinned footer', () => {
-    render(
-      <MemoryRouter initialEntries={['/']}>
-        <ProjectSidebar {...defaultProps} />
-        <LocationUrlProbe />
-      </MemoryRouter>
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: 'Hooks' }))
-
-    expect(screen.getByTestId('location-url-probe')).toHaveTextContent(
-      '/preferences?section=agent-hooks'
-    )
-  })
-
-  it('badges the number of hook sessions that have not ended', () => {
-    useAgentHookStateStore.getState().applySync({
-      kind: 'snapshot',
-      instance_id: 'host-1',
-      current_revision: 1,
-      states: [hookRow('pty-1', 'idle', 1), hookRow('pty-2', 'ended', 1)],
-      tombstones: []
-    })
-
-    renderWithRouter()
-
-    const shortcut = screen.getByRole('button', { name: 'Hooks' })
-    expect(shortcut).toHaveTextContent('1')
-    expect(shortcut).toHaveAccessibleDescription(/Active hook sessions: 1/)
   })
 })

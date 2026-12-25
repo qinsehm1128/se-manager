@@ -226,6 +226,26 @@ const POST_FREEZE_ENV_SUFFIXES = [
   'SPRING_SNAPPY',
   // Explicit `tailscale` CLI path for tailnet discovery (GUI apps lack PATH).
   'TAILSCALE_PATH',
+  // Idle agent reaping, and what worktree setup scripts receive.
+  'ACP_IDLE_REAP_SECS',
+  'ROOT_PATH',
+  'WORKSPACE_NAME',
+  'WORKTREE_PATH',
+  // Relay, wire and remote desktop: overrides, live-test settings, and the
+  // constants and error codes the scan picks up with them.
+  'DESKTOP_LTR',
+  'OPUS_ENCODER_UNAVAILABLE',
+  'RELAY',
+  'RELAY_BIN_DIR',
+  'RELAY_DEPLOY_FAILED',
+  'RELAY_LIVE_HOST',
+  'RELAY_LIVE_KEY',
+  'RELAY_LIVE_PORT',
+  'RELAY_LIVE_SSH_PORT',
+  'RELAY_LIVE_USER',
+  'RELAY_PORT',
+  'RELAY_PROBE_FAILED',
+  'WIRE',
   '_'
 ]
 

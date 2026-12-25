@@ -20,25 +20,33 @@ vi.mock('@/features/plugins/PluginStatusItems', () => ({
   )
 }))
 
+const navigateToPath = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/router-navigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/router-navigate')>()),
+  navigateToPath
+}))
+
 const recovery = vi.hoisted(() => ({ recover: vi.fn(), recovering: false }))
 vi.mock('@/hooks/use-terminal-recovery', () => ({ useTerminalRecovery: () => recovery }))
 
 vi.mock('@/stores/terminal-store', () => ({
-  useActiveTerminal: vi.fn(() => ({
-    id: 'test-terminal',
-    cwd: '/home/user/project',
-    gitBranch: 'feature-branch',
-    gitStatus: {
-      hasChanges: true,
-      modified: 2,
-      staged: 1,
-      untracked: 3
-    },
-    lastExitCode: 0
-  })),
   useTerminalStore: vi.fn((selector: (state: unknown) => unknown) =>
     selector({
       activeTerminalId: 'test-terminal',
+      terminals: [
+        {
+          id: 'test-terminal',
+          cwd: '/home/user/project',
+          gitBranch: 'feature-branch',
+          gitStatus: {
+            hasChanges: true,
+            modified: 2,
+            staged: 1,
+            untracked: 3
+          },
+          lastExitCode: 0
+        }
+      ],
       updateTerminalGitBranch: vi.fn()
     })
   )
@@ -308,17 +316,16 @@ describe('StatusBar', () => {
     })
   })
 
-  describe('notifications popover', () => {
-    it('renders an interactive notifications button and opens the popover on click', () => {
+  describe('downloaded update', () => {
+    it('shows the ready version and opens the updates settings on click', () => {
       useUpdaterStore.setState({ downloaded: true, version: '2.0.0' })
       renderWithProviders(<StatusBar project={mockProject} />)
 
-      const bell = screen.getByRole('button', { name: 'Notifications' })
-      expect(bell).toBeVisible()
-      expect(screen.getByTestId('status-bar-notification-dot')).toBeInTheDocument()
+      const update = screen.getByTestId('status-bar-update-ready')
+      expect(update).toHaveTextContent('v2.0.0')
 
-      fireEvent.click(bell)
-      expect(screen.getByText(/2\.0\.0/)).toBeInTheDocument()
+      fireEvent.click(update)
+      expect(navigateToPath).toHaveBeenCalledExactlyOnceWith('/preferences?section=updates')
     })
   })
 

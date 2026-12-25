@@ -124,7 +124,10 @@ vi.mock('@/features/agent-session/conversation/ConversationSidebar', () => ({
 
 vi.mock('@/components/ProjectSidebar', () => ({ ProjectSidebar: () => null }))
 vi.mock('@/components/ResizeEdges', () => ({ ResizeEdges: () => null }))
-vi.mock('@/components/StatusBar', () => ({ StatusBar: () => null }))
+vi.mock('@/components/StatusBar', () => ({
+  OPEN_GIT_CHANGES_EVENT: 'se:open-git-changes',
+  StatusBar: () => null
+}))
 vi.mock('@/components/TitleBar', () => ({ TitleBar: () => null }))
 
 vi.mock('@/components/workspace/PaneRenderer', () => ({

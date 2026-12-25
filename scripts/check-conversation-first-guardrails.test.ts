@@ -44,7 +44,6 @@ const hooks = [
   'useAcpListeners',
   'useAcpAgents',
   'useAcpHistory',
-  'useAcpSessionResume',
   'useAcpMcp',
   'usePreventFileDropNavigation',
   'usePreventNativeContextMenu'

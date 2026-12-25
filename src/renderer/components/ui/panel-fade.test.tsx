@@ -39,12 +39,12 @@ describe('PanelFade', () => {
 
     const panel = screen.getByTestId('sidebar-panel-fade')
     expect(panel).toHaveAttribute('data-state', 'open')
-    expect(panel).toHaveClass('duration-150', 'opacity-100', 'overflow-hidden')
+    expect(panel).toHaveClass('transition-opacity', 'opacity-100', 'overflow-hidden')
     expect(panel.className).not.toMatch(/scale-/)
     expect(screen.getByText('Rail')).toBeInTheDocument()
   })
 
-  it('keeps the panel mounted through a 150ms opacity exit, then unmounts', () => {
+  it('keeps the panel shown through a 140ms opacity exit, then hides it without unmounting', () => {
     const { rerender } = render(
       <PanelFade open>
         <div>Rail</div>
@@ -63,14 +63,16 @@ describe('PanelFade', () => {
     expect(screen.getByText('Rail')).toBeInTheDocument()
 
     act(() => {
-      vi.advanceTimersByTime(149)
+      vi.advanceTimersByTime(139)
     })
-    expect(screen.getByText('Rail')).toBeInTheDocument()
+    expect(panel).not.toHaveAttribute('hidden')
 
     act(() => {
       vi.advanceTimersByTime(1)
     })
-    expect(screen.queryByTestId('panel-fade')).not.toBeInTheDocument()
+    expect(panel).toHaveAttribute('hidden')
+    expect(panel).toHaveAttribute('inert')
+    expect(screen.getByText('Rail')).toBeInTheDocument()
   })
 
   it('skips the fade duration when reduced motion is requested', () => {
@@ -82,7 +84,7 @@ describe('PanelFade', () => {
       </PanelFade>
     )
 
-    expect(screen.getByTestId('panel-fade')).not.toHaveClass('duration-150')
+    expect(screen.getByTestId('panel-fade')).not.toHaveClass('transition-opacity')
 
     rerender(
       <PanelFade open={false}>
@@ -90,6 +92,6 @@ describe('PanelFade', () => {
       </PanelFade>
     )
 
-    expect(screen.queryByTestId('panel-fade')).not.toBeInTheDocument()
+    expect(screen.getByTestId('panel-fade')).toHaveAttribute('hidden')
   })
 })

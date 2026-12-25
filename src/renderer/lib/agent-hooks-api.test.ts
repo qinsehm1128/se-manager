@@ -234,7 +234,8 @@ describe('shared push connector', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(fetcher).toHaveBeenCalledTimes(baseline + 1)
     connection({ transportReconnecting: false }, { transportReconnecting: true })
-    await flush()
+    // The reconcile after a reconnect reads a Response, which outlasts a few microtasks.
+    await vi.advanceTimersByTimeAsync(0)
     expect(vi.getTimerCount()).toBe(0)
     mocks.getTerminalState.mockReturnValue({ code: 'REAUTHENTICATION_REQUIRED' })
     connection({ transportReconnecting: false }, { transportReconnecting: true })

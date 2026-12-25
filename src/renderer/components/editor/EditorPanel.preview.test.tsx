@@ -221,9 +221,11 @@ describe('EditorPanel previews', () => {
     render(<EditorPanel filePath="/p/report.html" isVisible />)
 
     const frame = screen.getByTitle('Rendered report.html')
-    expect(frame).toHaveAttribute('src', 'asset://localhost/p/report.html?v=5')
-    // Scripts run, but without the app's origin: no IPC, no storage, no file reads.
-    expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+    // Its own origin, so scripts and relative files work without reaching the app's IPC or storage.
+    expect(frame).toHaveAttribute('src', 'se-preview://localhost/p/report.html?v=5')
+    const sandbox = frame.getAttribute('sandbox')?.split(' ')
+    expect(sandbox).toEqual(expect.arrayContaining(['allow-scripts', 'allow-same-origin']))
+    expect(sandbox).not.toContain('allow-top-navigation')
     expect(screen.queryByText(/Unsaved edits appear after saving/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTitle('Switch to source mode'))

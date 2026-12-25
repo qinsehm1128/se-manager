@@ -140,7 +140,7 @@ vi.mock('@/stores/terminal-store', () => ({
   useTerminalStore: Object.assign(
     (selector?: (state: typeof mockTerminalStoreState) => unknown) =>
       selector ? selector(mockTerminalStoreState) : mockTerminalStoreState,
-    { getState: () => mockTerminalStoreState }
+    { getState: () => mockTerminalStoreState, subscribe: () => () => undefined }
   ),
   useTerminals: () => [],
   useActiveTerminal: () => null,
@@ -287,6 +287,7 @@ vi.mock('@/components/file-explorer/FileExplorer', () => ({
 }))
 
 vi.mock('@/components/StatusBar', () => ({
+  OPEN_GIT_CHANGES_EVENT: 'se:open-git-changes',
   StatusBar: () => <div data-testid="status-bar" />
 }))
 

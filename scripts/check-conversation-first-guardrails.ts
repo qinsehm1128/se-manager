@@ -105,7 +105,6 @@ const PORTABLE_EFFECT_HOOKS = [
   'useAcpListeners',
   'useAcpAgents',
   'useAcpHistory',
-  'useAcpSessionResume',
   'useAcpMcp',
   'usePreventFileDropNavigation',
   'usePreventNativeContextMenu'

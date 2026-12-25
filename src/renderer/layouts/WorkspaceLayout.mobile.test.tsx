@@ -68,7 +68,8 @@ vi.mock('@/stores/terminal-store', () => ({
   useTerminalStore: Object.assign(
     vi.fn((selector) => selector({ terminals: [] })),
     {
-      getState: () => ({ terminals: [], findTerminalByPtyId: () => undefined })
+      getState: () => ({ terminals: [], findTerminalByPtyId: () => undefined }),
+      subscribe: () => () => undefined
     }
   ),
   useTerminals: () => [],
@@ -215,8 +216,11 @@ vi.mock('@/lib/conversation-api', () => ({
 }))
 vi.mock('@/components/git/GitDiffView', () => ({ GitDiffView: () => null }))
 vi.mock('@/features/agent-session/stores/acp-store', () => ({
-  useAcpStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ selectedAgentConfigId: 'cfg-1', agentConfigs: [{ id: 'cfg-1' }] })
+  useAcpStore: Object.assign(
+    (selector: (s: Record<string, unknown>) => unknown) =>
+      selector({ selectedAgentConfigId: 'cfg-1', agentConfigs: [{ id: 'cfg-1' }] }),
+    { getState: () => ({ pendingPermissions: {} }), subscribe: () => () => undefined }
+  )
 }))
 const { gitState } = vi.hoisted(() => ({
   gitState: {

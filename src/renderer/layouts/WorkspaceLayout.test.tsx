@@ -823,7 +823,7 @@ describe('WorkspaceLayout - Empty States', () => {
 
     const strip = document.querySelector('[data-testid="macos-titlebar-strip"]')
     expect(strip).not.toBeNull()
-    expect(strip?.className).toContain('h-8')
+    expect(strip?.className).toContain('h-9')
     // Panel-visibility toggles were relocated into the macOS titlebar strip.
     expect(strip?.querySelector('button[title="Toggle sidebar"]')).not.toBeNull()
     expect(strip?.querySelector('button[title="Toggle file explorer"]')).not.toBeNull()
@@ -2035,14 +2035,14 @@ describe('WorkspaceLayout panel fade structure', () => {
 
     const sidebar = screen.getByTestId('sidebar-panel-fade')
     const explorer = screen.getByTestId('file-explorer-panel-fade')
-    expect(sidebar).toHaveClass('duration-150', 'overflow-hidden', 'opacity-100')
-    expect(explorer).toHaveClass('duration-150', 'overflow-hidden', 'opacity-100')
+    expect(sidebar).toHaveClass('transition-opacity', 'overflow-hidden', 'opacity-100')
+    expect(explorer).toHaveClass('transition-opacity', 'overflow-hidden', 'opacity-100')
     expect(sidebar.className).not.toMatch(/scale-/)
     expect(explorer.className).not.toMatch(/scale-/)
     expect(screen.getByTestId('file-explorer')).toBeInTheDocument()
   })
 
-  it('unmounts faded rails after the visibility store turns them off', async () => {
+  it('hides faded rails after the visibility store turns them off', async () => {
     const project = createProject('a', '/workspace/a', 'blue')
     mockUseProjects.mockReturnValue([project])
     mockUseActiveProject.mockReturnValue(project)
@@ -2065,8 +2065,8 @@ describe('WorkspaceLayout panel fade structure', () => {
     })
 
     await waitFor(() => {
-      expect(screen.queryByTestId('sidebar-panel-fade')).not.toBeInTheDocument()
-      expect(screen.queryByTestId('file-explorer-panel-fade')).not.toBeInTheDocument()
+      expect(screen.getByTestId('sidebar-panel-fade')).toHaveAttribute('hidden')
+      expect(screen.getByTestId('file-explorer-panel-fade')).toHaveAttribute('hidden')
     })
   })
 

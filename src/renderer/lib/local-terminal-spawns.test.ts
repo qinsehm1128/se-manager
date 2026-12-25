@@ -87,7 +87,12 @@ describe('terminalApi.spawn', () => {
     )
     vi.doMock('./tauri-runtime', () => ({ isTauriContext: () => true }))
     vi.doMock('./tauri-terminal-api', () => ({
-      createTauriTerminalApi: () => ({ spawn: runtimeSpawn }),
+      createTauriTerminalApi: () => ({
+        spawn: runtimeSpawn,
+        attach: vi.fn(),
+        resume: vi.fn(),
+        terminate: vi.fn()
+      }),
       addRendererRef: vi.fn(),
       removeRendererRef: vi.fn(),
       setTerminalProtected: vi.fn()

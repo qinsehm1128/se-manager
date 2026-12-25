@@ -97,6 +97,10 @@
       "migrations": "referenced only by GUI Tauri commands in commands.rs; the ACP Core never runs them",
       "remote": "referenced only by GUI Tauri commands in commands.rs; the ACP Core never runs them",
       "worktree": "referenced only by GUI Tauri commands in commands.rs; the ACP Core never runs them",
+      "search_filter": "referenced only by GUI Tauri commands in commands.rs; the ACP Core never runs them",
+      "search_replace": "referenced only by GUI Tauri commands in commands.rs; the ACP Core never runs them",
+      "ssh": "referenced only by the mcp_core host services, which the GUI and se-server construct; the ACP Core only reads mcp_core paths and settings",
+      "credentials": "referenced only by mcp_core/host_adapters.rs, which the GUI and se-server construct; the ACP Core only reads mcp_core paths and settings",
       "core::plugin": "referenced only by the --plugin-core branch of core/process.rs; the ACP Core never runs it (Plugin Core has its own pluginCore identity)"
     }
   }
