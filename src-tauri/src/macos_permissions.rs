@@ -989,11 +989,12 @@ mod tests {
         // No route says nothing about permission; reporting it as denied would
         // send the user to a settings pane that cannot fix anything.
         assert_eq!(
-            classify_local_network_probe(-1, libc::ENETUNREACH).0,
+            classify_local_network_probe(-1, ENETUNREACH).0,
             PermissionState::Unknown
         );
+        const ETIMEDOUT: i32 = 60; // Darwin's value, like the constants above.
         assert_eq!(
-            classify_local_network_probe(-1, libc::ETIMEDOUT).0,
+            classify_local_network_probe(-1, ETIMEDOUT).0,
             PermissionState::Unknown
         );
     }

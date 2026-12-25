@@ -2575,6 +2575,7 @@ mod tests {
         assert_eq!(METHOD_MEMORY_SESSION, "memorySession");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn acp_core_answers_later_requests_while_an_earlier_one_is_still_running() {
         let (server, mut client) = tokio::net::UnixStream::pair().expect("socket pair");

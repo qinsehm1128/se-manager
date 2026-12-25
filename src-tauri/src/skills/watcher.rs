@@ -1,4 +1,4 @@
-use notify::{Event, EventKind, PathOp, RecommendedWatcher, Watcher};
+use notify::{Config, Event, EventKind, EventKindMask, PathOp, RecommendedWatcher, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, TrySendError};
@@ -40,7 +40,10 @@ impl SkillsWatcher {
                 Err(TrySendError::Disconnected(_)) => {}
             }
         };
-        let watcher = RecommendedWatcher::new(on_event, crate::fs_watcher::watch_config())
+        // Changes only: on Linux the default also reports reads, and a rescan
+        // reads the very files it watches.
+        let config = Config::default().with_event_kinds(EventKindMask::CORE);
+        let watcher = RecommendedWatcher::new(on_event, config)
             .map_err(|error| format!("create skills watcher: {error}"))?;
         let mut result = Self {
             watcher,

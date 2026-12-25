@@ -760,7 +760,7 @@ fn sync_parent_namespace(parent: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn sync_parent_namespace(_parent: &Path) -> io::Result<()> {
-    // Windows exposes no portable parent-directory fsync. MOVEFILE_WRITE_THROUGH above provides
+    // Windows has no portable parent-directory fsync. MOVEFILE_WRITE_THROUGH above provides
     // the documented bounded move guarantee; recovery classifies the namespace as old/new complete.
     Ok(())
 }
