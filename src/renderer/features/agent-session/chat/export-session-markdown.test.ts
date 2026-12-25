@@ -319,6 +319,22 @@ describe('exportSessionToMarkdown', () => {
     expect(mockWriteTextFile).not.toHaveBeenCalled()
   })
 
+  it('exports a new session although other sessions already used the lower seq values', async () => {
+    mockAcpState.messages = {
+      's-1': [msg('m-1', 'user', 'First question', 120), msg('m-2', 'agent', 'First answer', 121)]
+    }
+    mockAcpState.sessionIndex = []
+    mockAcpState.historyBackfill = {}
+    mockLoadSessionPayload.mockResolvedValue(null)
+    mockSaveDialog.mockResolvedValue('/tmp/new.md')
+    mockWriteTextFile.mockResolvedValue(undefined)
+
+    await expect(exportSessionToMarkdown({ sessionId: 's-1' })).resolves.toMatchObject({
+      status: 'exported'
+    })
+    expect(mockWriteTextFile.mock.calls[0]?.[1]).toContain('First question')
+  })
+
   it('does not pass mismatched index metadata or export another session when live session id differs from index id', async () => {
     mockAcpState.sessions = {
       's-reopened': {
