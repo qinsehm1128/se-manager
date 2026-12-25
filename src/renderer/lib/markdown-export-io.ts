@@ -4,19 +4,27 @@ import { isTauriContext } from './tauri-runtime'
 
 export type SaveMarkdownOutcome = { status: 'exported'; path?: string } | { status: 'cancelled' }
 
+const OBJECT_URL_REVOKE_DELAY_MS = 1000
+
 function triggerBrowserMarkdownDownload(fileName: string, content: string): void {
   const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
   const url = URL.createObjectURL(blob)
+  let clicked = false
+  const anchor = document.createElement('a')
   try {
-    const anchor = document.createElement('a')
     anchor.href = url
     anchor.download = fileName
     anchor.style.display = 'none'
     document.body.appendChild(anchor)
     anchor.click()
-    document.body.removeChild(anchor)
+    clicked = true
   } finally {
-    URL.revokeObjectURL(url)
+    anchor.remove()
+    if (clicked) {
+      setTimeout(() => URL.revokeObjectURL(url), OBJECT_URL_REVOKE_DELAY_MS)
+    } else {
+      URL.revokeObjectURL(url)
+    }
   }
 }
 

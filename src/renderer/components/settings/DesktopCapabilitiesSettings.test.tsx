@@ -87,7 +87,9 @@ describe('DesktopCapabilitiesSettings', () => {
     expect(invoke).toHaveBeenCalledWith('set_quick_terminal_global_hotkey', {
       shortcut: 'Control+Shift+Alt+J'
     })
-    fireEvent.click(screen.getByRole('button', { name: 'actions.reset' }))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'actions.reset desktop.quickTerminalHotkey' })
+    )
     await waitFor(() => expect(update).toHaveBeenCalledWith('desktopQuickTerminalHotkey', ''))
     expect(invoke).toHaveBeenLastCalledWith('set_quick_terminal_global_hotkey', { shortcut: null })
   })
@@ -104,5 +106,18 @@ describe('DesktopCapabilitiesSettings', () => {
     )
     expect(login).not.toHaveBeenCalled()
     expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('tolerates a non-string persisted hotkey without crashing', async () => {
+    useAppSettingsStore.setState({
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        desktopQuickTerminalHotkey: 123 as unknown as string
+      },
+      isLoaded: true
+    })
+
+    render(<DesktopCapabilitiesSettings />)
+    expect(screen.getByText('desktop.quickTerminalHotkey')).toBeInTheDocument()
   })
 })

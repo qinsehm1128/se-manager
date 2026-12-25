@@ -29,7 +29,11 @@ const {
   mockSetSessionReopenTimeout,
   mockSetFirstPromptWarmupTimeout,
   mockSetPreferLocalNpmInstall,
-  mockSetLogRetentionDays
+  mockSetLogRetentionDays,
+  mockIsTauriContext,
+  mockSetQuickTerminalHotkey,
+  mockLogFrontendError,
+  mockToast
 } = vi.hoisted(() => ({
   mockPersistenceRead: vi.fn(),
   mockPersistenceWrite: vi.fn(),
@@ -41,7 +45,29 @@ const {
   mockSetSessionReopenTimeout: vi.fn(),
   mockSetFirstPromptWarmupTimeout: vi.fn(),
   mockSetPreferLocalNpmInstall: vi.fn(),
-  mockSetLogRetentionDays: vi.fn()
+  mockSetLogRetentionDays: vi.fn(),
+  mockIsTauriContext: vi.fn(() => false),
+  mockSetQuickTerminalHotkey: vi.fn(),
+  mockLogFrontendError: vi.fn(),
+  mockToast: vi.fn()
+}))
+
+vi.mock('@/lib/tauri-runtime', () => ({
+  isTauriContext: () => mockIsTauriContext()
+}))
+
+vi.mock('@/lib/desktop-capabilities-api', () => ({
+  desktopCapabilitiesApi: {
+    setQuickTerminalHotkey: (...args: unknown[]) => mockSetQuickTerminalHotkey(...args)
+  }
+}))
+
+vi.mock('@/lib/log-api', () => ({
+  logFrontendError: (...args: unknown[]) => mockLogFrontendError(...args)
+}))
+
+vi.mock('@/hooks/use-toast', () => ({
+  toast: (...args: unknown[]) => mockToast(...args)
 }))
 
 vi.mock('@/lib/api', () => ({
@@ -90,6 +116,14 @@ describe('use-app-settings', () => {
     mockSetFirstPromptWarmupTimeout.mockResolvedValue(undefined)
     mockSetPreferLocalNpmInstall.mockResolvedValue(undefined)
     mockSetLogRetentionDays.mockResolvedValue(undefined)
+    mockIsTauriContext.mockReturnValue(false)
+    mockSetQuickTerminalHotkey.mockResolvedValue({
+      agentSleepPrevention: false,
+      agentSleepSupported: true,
+      quickTerminalGlobalHotkey: null
+    })
+    mockLogFrontendError.mockResolvedValue(undefined)
+    mockToast.mockReset()
   })
 
   /** The host deletes no log until it hears this, so it must go out on load. */
@@ -647,6 +681,113 @@ describe('use-app-settings', () => {
 
     expect(useTerminalListPanelStore.getState().isVisible).toBe(
       DEFAULT_APP_SETTINGS.terminalListPanelVisible
+    )
+  })
+
+  it('normalizes invalid types and out-of-range values for newly added settings while keeping valid fields', async () => {
+    mockPersistenceRead.mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...DEFAULT_APP_SETTINGS,
+        terminalFontSize: 18,
+        defaultProjectColor: 'purple',
+        tabBarPosition: 'bottom',
+        shellIntegration: 'false',
+        confirmMultilinePaste: 0,
+        copyOnSelect: 'yes',
+        allowOsc52: null,
+        vimMode: 1,
+        languageServers: {},
+        acpCollapseWorkProcess: 'no',
+        desktopPreventSleep: 'true',
+        terminalBackground: 123,
+        terminalBackgroundOpacity: 99,
+        desktopQuickTerminalHotkey: 456
+      }
+    })
+
+    renderHook(() => useAppSettingsLoader())
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().isLoaded).toBe(true)
+    })
+
+    const loaded = useAppSettingsStore.getState().settings
+    expect(loaded.terminalFontSize).toBe(18)
+    expect(loaded.defaultProjectColor).toBe('purple')
+    expect(loaded.tabBarPosition).toBe(DEFAULT_APP_SETTINGS.tabBarPosition)
+    expect(loaded.shellIntegration).toBe(DEFAULT_APP_SETTINGS.shellIntegration)
+    expect(loaded.confirmMultilinePaste).toBe(DEFAULT_APP_SETTINGS.confirmMultilinePaste)
+    expect(loaded.copyOnSelect).toBe(DEFAULT_APP_SETTINGS.copyOnSelect)
+    expect(loaded.allowOsc52).toBe(DEFAULT_APP_SETTINGS.allowOsc52)
+    expect(loaded.vimMode).toBe(DEFAULT_APP_SETTINGS.vimMode)
+    expect(loaded.languageServers).toBe(DEFAULT_APP_SETTINGS.languageServers)
+    expect(loaded.acpCollapseWorkProcess).toBe(DEFAULT_APP_SETTINGS.acpCollapseWorkProcess)
+    expect(loaded.desktopPreventSleep).toBe(DEFAULT_APP_SETTINGS.desktopPreventSleep)
+    expect(loaded.terminalBackground).toBe(DEFAULT_APP_SETTINGS.terminalBackground)
+    expect(loaded.terminalBackgroundOpacity).toBe(DEFAULT_APP_SETTINGS.terminalBackgroundOpacity)
+    expect(loaded.desktopQuickTerminalHotkey).toBe(DEFAULT_APP_SETTINGS.desktopQuickTerminalHotkey)
+    expect(mockPersistenceWriteDebounced).toHaveBeenCalledWith(
+      APP_SETTINGS_KEY,
+      expect.objectContaining({
+        terminalFontSize: 18,
+        defaultProjectColor: 'purple',
+        terminalBackground: null,
+        terminalBackgroundOpacity: DEFAULT_APP_SETTINGS.terminalBackgroundOpacity,
+        desktopQuickTerminalHotkey: ''
+      })
+    )
+  })
+
+  it('unregisters the desktop quick terminal global hotkey when resetting all settings', async () => {
+    mockIsTauriContext.mockReturnValue(true)
+    useAppSettingsStore.setState({
+      settings: { ...DEFAULT_APP_SETTINGS, desktopQuickTerminalHotkey: 'Alt+Shift+T' },
+      isLoaded: true
+    })
+
+    const { result } = renderHook(() => useResetAppSettings())
+    await result.current()
+
+    expect(mockSetQuickTerminalHotkey).toHaveBeenCalledWith(null)
+    expect(useAppSettingsStore.getState().settings.desktopQuickTerminalHotkey).toBe('')
+    expect(mockToast).not.toHaveBeenCalled()
+  })
+
+  it('notifies, logs, and preserves the hotkey when unregistering fails during desktop reset', async () => {
+    mockIsTauriContext.mockReturnValue(true)
+    mockSetQuickTerminalHotkey.mockRejectedValueOnce(new Error('unregister failed'))
+    useAppSettingsStore.setState({
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        terminalFontSize: 20,
+        desktopQuickTerminalHotkey: 'Alt+Shift+T'
+      },
+      isLoaded: true
+    })
+
+    const { result } = renderHook(() => useResetAppSettings())
+    await result.current()
+
+    expect(mockSetQuickTerminalHotkey).toHaveBeenCalledWith(null)
+    expect(mockLogFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warn',
+        source: 'useResetAppSettings'
+      })
+    )
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variant: 'destructive'
+      })
+    )
+    expect(useAppSettingsStore.getState().settings.desktopQuickTerminalHotkey).toBe('Alt+Shift+T')
+    expect(useAppSettingsStore.getState().settings.terminalFontSize).toBe(
+      DEFAULT_APP_SETTINGS.terminalFontSize
+    )
+    expect(mockPersistenceWrite).toHaveBeenCalledWith(
+      APP_SETTINGS_KEY,
+      expect.objectContaining({ desktopQuickTerminalHotkey: 'Alt+Shift+T' })
     )
   })
 })

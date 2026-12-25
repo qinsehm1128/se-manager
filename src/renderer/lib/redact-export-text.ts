@@ -38,24 +38,38 @@ function stripSentinels(text: string): string {
 }
 
 const PEM_BLOCK =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g
 
-const PASSWORD_COMMAND =
-  /\b(?:mysql|mysqldump|mariadb|psql|redis-cli|mongosh|mongo|sqlite3)\b[^\r\n]*/gi
-const GLUED_PASSWORD = /(\s)(-[pw])([^\s'"`]+)/g
+const MYSQL_MONGO_COMMAND =
+  /\b(?:mysql|mysqldump|mariadb|mysqladmin|mongosh|mongo|mongodump)\b(?:[^;&|\r\n]|&(?!&))*/gi
+const MYSQL_MONGO_GLUED_PASSWORD =
+  /(\s)(-p|--password=)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"`]+))/g
+const MYSQL_MONGO_SPACED_PASSWORD =
+  /(\s)(-p|--password)(\s+)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s-][^\s'"`]*))/g
+
+const REDIS_COMMAND = /\bredis-cli\b(?:[^;&|\r\n]|&(?!&))*/gi
+const REDIS_GLUED_PASSWORD = /(\s)(-a|--pass=)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"`]+))/g
+const REDIS_SPACED_PASSWORD =
+  /(\s)(-a|--pass)(\s+)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s-][^\s'"`]*))/g
+
+const CURL_COMMAND = /\bcurl\b(?:[^;&|\r\n]|&(?!&))*/gi
+const CURL_USER_CRED =
+  /(\s)(-[uU]|--(?:proxy-)?user)(?:(=|\s+)|(?=\S))(?:"([^":\r\n]*):([^"\r\n]+)"|'([^':\r\n]*):([^'\r\n]+)'|([^\s:'"`]*):([^\s'"`]+))/g
 
 const AUTH_HEADER =
   /\b(authorization|proxy-authorization)"?\s*:\s*"?(bearer|basic|token|digest)?\s*[^\r\n,;"]+/gi
 
+const COOKIE_HEADER = /\b(set-cookie|cookie)("?\s*:\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\r\n]+))/gi
+
 const BEARER_VALUE = /\bbearer\s+[A-Za-z0-9._\-+/=]{8,}/gi
 
 const PROVIDER_KEY =
-  /sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xai-[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|pplx-[A-Za-z0-9]{20,}|dop_v1_[A-Za-z0-9]{32,}|nvapi-[A-Za-z0-9_-]{20,}|xox[baprse]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+  /sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xai-[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|pplx-[A-Za-z0-9]{20,}|dop_v1_[A-Za-z0-9]{32,}|nvapi-[A-Za-z0-9_-]{20,}|xox[baprse]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
 
 const ASSIGNMENT =
-  /([A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*)("?\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;}\])"']+))/gi
+  /([A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*)(['"]?\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;}\])"']+))/gi
 
-const URL_USERINFO = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@:]+):([^\s/@]+)@/g
+const URL_USERINFO = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@:]*):([^\s/@]+)@/g
 
 const BLOB = new RegExp(`[A-Za-z0-9+/=_-]{${BLOB_MIN_LEN},}`, 'g')
 
@@ -102,7 +116,11 @@ const SENSITIVE_PAIRS: ReadonlyArray<readonly [string, string]> = [
 ]
 
 export function isSensitiveCredentialName(raw: string): boolean {
-  const normalized = raw.toLowerCase().replaceAll('-', '_')
+  const normalized = raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .replaceAll('-', '_')
   if (SENSITIVE_NAMES.has(normalized)) return true
   const parts = normalized.split('_').filter((part) => part.length > 0)
   const last = parts[parts.length - 1]
@@ -139,12 +157,107 @@ export function redactExportText(input: string): RedactedTextResult {
     return mask('private-key')
   })
 
-  out = out.replace(PASSWORD_COMMAND, (cmd) =>
-    cmd.replace(GLUED_PASSWORD, (match, space: string, flag: string) => {
-      if (alreadyMasked(match)) return match
-      bump()
-      return `${space}${flag}${mask('password')}`
-    })
+  const maskQuotedOrBare = (
+    prefix: string,
+    doubleQuoted: string | undefined,
+    singleQuoted: string | undefined,
+    kind: string
+  ): string => {
+    const masked = mask(kind)
+    if (doubleQuoted !== undefined) return `${prefix}"${masked}"`
+    if (singleQuoted !== undefined) return `${prefix}'${masked}'`
+    return `${prefix}${masked}`
+  }
+
+  out = out.replace(MYSQL_MONGO_COMMAND, (cmd) =>
+    cmd
+      .replace(
+        MYSQL_MONGO_GLUED_PASSWORD,
+        (
+          match,
+          space: string,
+          flag: string,
+          doubleQuoted: string | undefined,
+          singleQuoted: string | undefined
+        ) => {
+          if (alreadyMasked(match)) return match
+          bump()
+          return maskQuotedOrBare(`${space}${flag}`, doubleQuoted, singleQuoted, 'password')
+        }
+      )
+      .replace(
+        MYSQL_MONGO_SPACED_PASSWORD,
+        (
+          match,
+          space: string,
+          flag: string,
+          gap: string,
+          doubleQuoted: string | undefined,
+          singleQuoted: string | undefined
+        ) => {
+          if (alreadyMasked(match)) return match
+          bump()
+          return maskQuotedOrBare(`${space}${flag}${gap}`, doubleQuoted, singleQuoted, 'password')
+        }
+      )
+  )
+
+  out = out.replace(REDIS_COMMAND, (cmd) =>
+    cmd
+      .replace(
+        REDIS_GLUED_PASSWORD,
+        (
+          match,
+          space: string,
+          flag: string,
+          doubleQuoted: string | undefined,
+          singleQuoted: string | undefined
+        ) => {
+          if (alreadyMasked(match)) return match
+          bump()
+          return maskQuotedOrBare(`${space}${flag}`, doubleQuoted, singleQuoted, 'password')
+        }
+      )
+      .replace(
+        REDIS_SPACED_PASSWORD,
+        (
+          match,
+          space: string,
+          flag: string,
+          gap: string,
+          doubleQuoted: string | undefined,
+          singleQuoted: string | undefined
+        ) => {
+          if (alreadyMasked(match)) return match
+          bump()
+          return maskQuotedOrBare(`${space}${flag}${gap}`, doubleQuoted, singleQuoted, 'password')
+        }
+      )
+  )
+
+  out = out.replace(CURL_COMMAND, (cmd) =>
+    cmd.replace(
+      CURL_USER_CRED,
+      (
+        match,
+        space: string,
+        flag: string,
+        sep: string | undefined,
+        dqUser: string | undefined,
+        _dqPass: string | undefined,
+        sqUser: string | undefined,
+        _sqPass: string | undefined,
+        bareUser: string | undefined
+      ) => {
+        if (alreadyMasked(match)) return match
+        bump()
+        const prefix = `${space}${flag}${sep ?? ''}`
+        const masked = mask('password')
+        if (dqUser !== undefined) return `${prefix}"${dqUser}:${masked}"`
+        if (sqUser !== undefined) return `${prefix}'${sqUser}:${masked}'`
+        return `${prefix}${bareUser ?? ''}:${masked}`
+      }
+    )
   )
 
   out = out.replace(AUTH_HEADER, (match, headerName: string, scheme: string | undefined) => {
@@ -153,6 +266,21 @@ export function redactExportText(input: string): RedactedTextResult {
     const masked = mask('credential')
     return scheme ? `${headerName}: ${scheme} ${masked}` : `${headerName}: ${masked}`
   })
+
+  out = out.replace(
+    COOKIE_HEADER,
+    (
+      match,
+      headerName: string,
+      separator: string,
+      doubleQuoted: string | undefined,
+      singleQuoted: string | undefined
+    ) => {
+      if (alreadyMasked(match)) return match
+      bump()
+      return maskQuotedOrBare(`${headerName}${separator}`, doubleQuoted, singleQuoted, 'credential')
+    }
+  )
 
   out = out.replace(BEARER_VALUE, (match) => {
     if (alreadyMasked(match)) return match

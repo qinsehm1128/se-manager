@@ -325,12 +325,13 @@ export function DataFileView({ filePath, version, unsaved }: DataFileViewProps):
           <table
             // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: a table with cell selection is the ARIA grid pattern
             role="grid"
+            aria-label={page.table ?? (filePath.split(/[/\\]/).pop() || t('dataFile.table'))}
             aria-rowcount={page.total === null ? -1 : page.total + 1}
             aria-busy={busy}
             tabIndex={0}
             onClick={onClick}
             onKeyDown={onKeyDown}
-            className="grid text-xs outline-none"
+            className="grid text-xs outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             style={{ width: tableWidth }}
           >
             <thead className="sticky top-0 z-10 grid bg-background">

@@ -138,4 +138,14 @@ describe('DataFileView', () => {
     render(<DataFileView filePath="/p/a.db" version={1} />)
     expect(await screen.findByRole('combobox', { name: 'Table' })).toHaveTextContent('people')
   })
+
+  it('exposes an accessible name and visible keyboard focus style on the data grid', async () => {
+    render(<DataFileView filePath="/p/a.csv" version={1} />)
+    const grid = await screen.findByRole('grid', { name: 'a.csv' })
+    expect(grid).toHaveClass(
+      'focus-visible:ring-1',
+      'focus-visible:ring-inset',
+      'focus-visible:ring-ring'
+    )
+  })
 })

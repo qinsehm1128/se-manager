@@ -83,27 +83,24 @@ export function AttentionNotificationsSettings(): React.JSX.Element {
         />
       </SettingsRow>
 
-      <SettingsRow
-        label={t('behavior.dockBadge')}
-        onReset={
-          isDesktop
-            ? resetTo(
-                soundPrefs.dockBadgeEnabled,
-                DEFAULT_ATTENTION_SOUND_PREFS.dockBadgeEnabled,
-                handleDockBadgeChange
-              )
-            : undefined
-        }
-        htmlFor="attention-dock-badge-switch"
-      >
-        <Switch
-          id="attention-dock-badge-switch"
-          checked={soundPrefs.dockBadgeEnabled}
-          disabled={!isDesktop}
-          aria-label={t('behavior.dockBadge')}
-          onCheckedChange={handleDockBadgeChange}
-        />
-      </SettingsRow>
+      {isDesktop ? (
+        <SettingsRow
+          label={t('behavior.dockBadge')}
+          onReset={resetTo(
+            soundPrefs.dockBadgeEnabled,
+            DEFAULT_ATTENTION_SOUND_PREFS.dockBadgeEnabled,
+            handleDockBadgeChange
+          )}
+          htmlFor="attention-dock-badge-switch"
+        >
+          <Switch
+            id="attention-dock-badge-switch"
+            checked={soundPrefs.dockBadgeEnabled}
+            aria-label={t('behavior.dockBadge')}
+            onCheckedChange={handleDockBadgeChange}
+          />
+        </SettingsRow>
+      ) : null}
     </SettingsGroup>
   )
 }

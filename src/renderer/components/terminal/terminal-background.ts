@@ -1,9 +1,10 @@
 import { persistenceApi } from '@/lib/persistence-api'
+import { TERMINAL_BACKGROUND_OPACITY_MAX } from '@/types/settings'
 
 // Keep image bytes out of settings/app, which is rewritten for every setting change.
 const KEY = 'themes/terminal-background'
 const MAX_URL_LENGTH = 512 * 1024
-export const MAX_OPACITY = 25
+export const MAX_OPACITY = TERMINAL_BACKGROUND_OPACITY_MAX
 
 export function clampOpacity(value: number): number {
   return Number.isFinite(value) ? Math.min(MAX_OPACITY, Math.max(0, value)) : 0

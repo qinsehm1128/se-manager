@@ -534,6 +534,7 @@ const APP_PREF_SEARCH_DEFS = [
   },
   {
     categoryId: 'behavior',
+    desktopOnly: true,
     anchorId: 'attention-notifications',
     labelKey: 'behavior.dockBadge',
     descriptionKey: 'behavior.notifications',
@@ -1174,6 +1175,16 @@ export default function AppPreferences(): React.JSX.Element {
   const location = useLocation()
   const query = new URLSearchParams(location.search)
   const initialSectionId = query.get('section') ?? undefined
+  const rawHash = location.hash.slice(1)
+  const initialAnchorId = rawHash
+    ? (() => {
+        try {
+          return decodeURIComponent(rawHash)
+        } catch {
+          return rawHash
+        }
+      })()
+    : undefined
   const remoteSection = normalizeRemoteAccessSection(query.get('remoteSection'))
   const isRemoteTabSwitch =
     typeof location.state === 'object' &&
@@ -1181,6 +1192,7 @@ export default function AppPreferences(): React.JSX.Element {
     'remoteTabSwitch' in location.state &&
     Boolean((location.state as { remoteTabSwitch?: unknown }).remoteTabSwitch)
   const scrollSectionId = isRemoteTabSwitch ? undefined : initialSectionId
+  const scrollAnchorId = isRemoteTabSwitch ? undefined : initialAnchorId
   const sectionRequestKey = isRemoteTabSwitch ? undefined : location.key
   const { t: tSettings } = useTranslation('settings')
   const { t: tShell } = useTranslation('shell')
@@ -1317,13 +1329,6 @@ export default function AppPreferences(): React.JSX.Element {
     }
   }, [])
 
-  useEffect(() => {
-    if (!location.hash) return
-    const targetId = location.hash.slice(1)
-    if (!targetId) return
-    const element = document.getElementById(targetId)
-    element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [location.hash])
   const shortcutConflicts = useMemo(
     () => ({ ...detectShortcutConflicts(shortcuts), ...pluginConflicts }),
     [shortcuts, pluginConflicts]
@@ -1640,6 +1645,7 @@ export default function AppPreferences(): React.JSX.Element {
           categories={categories}
           searchIndex={searchIndex}
           initialSectionId={scrollSectionId}
+          initialAnchorId={scrollAnchorId}
           sectionRequestKey={sectionRequestKey}
         >
           {/* Terminal Appearance Section */}

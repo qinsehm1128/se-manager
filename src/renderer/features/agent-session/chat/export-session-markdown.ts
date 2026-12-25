@@ -220,9 +220,9 @@ function resolveSessionIdForTarget(target: ExportSessionTarget): {
       (s) => s.conversationId === target.conversationId
     )
     if (liveSession) {
-      const indexEntry = acpState.sessionIndex?.find(
-        (e) => e.id === liveSession.id || e.conversationId === target.conversationId
-      )
+      const indexEntry =
+        acpState.sessionIndex?.find((e) => e.id === liveSession.id) ??
+        acpState.sessionIndex?.find((e) => e.conversationId === target.conversationId)
       return { sessionId: liveSession.id, indexEntry }
     }
     const indexEntry = acpState.sessionIndex?.find(
@@ -278,6 +278,7 @@ export async function loadCompleteSessionForExport(
     throw new SessionExportError('EMPTY_SESSION', 'No session available to export.')
   }
 
+  const matchingIndexEntry = indexEntry?.id === sessionId ? indexEntry : undefined
   const acpState = useAcpStore.getState()
   const liveMessages = acpState.messages?.[sessionId] ?? []
   const liveToolCalls = acpState.toolCalls?.[sessionId] ?? []
@@ -297,7 +298,10 @@ export async function loadCompleteSessionForExport(
   if (mode !== 'live_only') {
     let payload: Awaited<ReturnType<typeof loadSessionPayload>>
     try {
-      payload = await loadSessionPayload(sessionId, indexEntry ? { metadata: indexEntry } : {})
+      payload = await loadSessionPayload(
+        sessionId,
+        matchingIndexEntry ? { metadata: matchingIndexEntry } : {}
+      )
     } catch (error) {
       logExportFailure(`Failed to load full history for session export (${sessionId})`, error)
       throw new SessionExportError(
@@ -307,18 +311,30 @@ export async function loadCompleteSessionForExport(
     }
 
     if (payload) {
+      if (payload.metadata?.id && payload.metadata.id !== sessionId) {
+        logExportFailure(
+          `Loaded history payload id mismatch for session export (expected=${sessionId} got=${payload.metadata.id})`
+        )
+        throw new SessionExportError(
+          'HISTORY_LOAD_FAILED',
+          'Loaded conversation history does not match the requested session.'
+        )
+      }
       persistedMessages = payload.messages ?? []
       persistedToolCalls = payload.toolCalls ?? []
       persistedTitle = payload.metadata?.title
     } else {
-      // Older messages are known to be missing from what is loaded.
-      const isPartlyLoaded = Boolean(backfill && !backfill.complete)
+      // Live `seq` values come from a counter shared by all sessions, so they cannot
+      // show whether the start is missing; only a finished backfill can.
       const expectsPersistedHistory =
-        (indexEntry != null &&
-          ((indexEntry.messageCount ?? 0) > 0 || (indexEntry.lastSeq ?? 0) > 0)) ||
-        (conversationSummary != null && (conversationSummary.lastSeq ?? 0) > 0)
+        (indexEntry?.messageCount ?? 0) > 0 ||
+        (indexEntry?.lastSeq ?? 0) > 0 ||
+        (conversationSummary?.lastSeq ?? 0) > 0
+      const isComplete = backfill
+        ? backfill.complete && (liveMessages.length > 0 || !expectsPersistedHistory)
+        : !expectsPersistedHistory
 
-      if (isPartlyLoaded || (expectsPersistedHistory && liveMessages.length === 0)) {
+      if (!isComplete) {
         logExportFailure(`Durable history missing for session export (${sessionId})`)
         throw new SessionExportError(
           'HISTORY_LOAD_FAILED',
@@ -341,13 +357,13 @@ export async function loadCompleteSessionForExport(
     target.title?.trim() ||
     conversationSummary?.title?.trim() ||
     persistedTitle?.trim() ||
-    indexEntry?.title?.trim() ||
+    matchingIndexEntry?.title?.trim() ||
     session?.title?.trim() ||
     'Untitled Conversation'
 
   return {
     title,
-    agentName: resolveAgentName(sessionId, indexEntry),
+    agentName: resolveAgentName(sessionId, matchingIndexEntry),
     messages,
     toolCalls
   }

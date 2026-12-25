@@ -1,15 +1,15 @@
 import { RotateCcw } from 'lucide-react'
-import type * as React from 'react'
+import { type ReactNode, useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 
 export interface SettingsGroupProps {
   /** External section title rendered above the card (no redundant subtitle prose). */
-  title?: React.ReactNode
+  title?: ReactNode
   /** Optional compact action slot aligned to the right of the external title. */
-  action?: React.ReactNode
+  action?: ReactNode
   /** Card rows — typically `<SettingsRow />` elements separated by hairline dividers. */
-  children: React.ReactNode
+  children: ReactNode
   className?: string
   contentClassName?: string
   id?: string
@@ -56,11 +56,11 @@ export function SettingsGroup({
 
 export interface SettingsRowProps {
   /** Concise setting label. */
-  label: React.ReactNode
+  label: ReactNode
   /** Optional single-line secondary value/hint (omit redundant prose). */
-  hint?: React.ReactNode
+  hint?: ReactNode
   /** Right-aligned control (Switch, Select, Input, Button, etc.). */
-  children: React.ReactNode
+  children: ReactNode
   /** Optional HTML `for` attribute linking the label to a control. */
   htmlFor?: string
   /**
@@ -81,6 +81,8 @@ export function SettingsRow({
   className
 }: SettingsRowProps): React.JSX.Element {
   const { t } = useTranslation('common')
+  const labelId = useId()
+  const resetId = useId()
   return (
     <div
       data-settings-row="true"
@@ -98,21 +100,29 @@ export function SettingsRow({
       ) : null}
       <div className="min-w-0 flex-1 basis-40">
         {htmlFor ? (
-          <label htmlFor={htmlFor} className="block cursor-pointer font-medium text-foreground">
+          <label
+            id={labelId}
+            htmlFor={htmlFor}
+            className="block cursor-pointer font-medium text-foreground"
+          >
             {label}
           </label>
         ) : (
-          <div className="font-medium text-foreground">{label}</div>
+          <div id={labelId} className="font-medium text-foreground">
+            {label}
+          </div>
         )}
         {hint ? <div className="text-pretty text-xs text-muted-foreground">{hint}</div> : null}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {onReset ? (
           <button
+            id={resetId}
             type="button"
             onClick={onReset}
             title={t('actions.reset')}
             aria-label={t('actions.reset')}
+            aria-labelledby={`${resetId} ${labelId}`}
             className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <RotateCcw size={12} aria-hidden="true" />
