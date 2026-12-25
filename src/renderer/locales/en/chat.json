@@ -106,6 +106,9 @@
     "working": "Working…",
     "worked": "Worked",
     "workedFor": "Worked for {{duration}}",
+    "steps_one": "{{count}} step",
+    "steps_other": "{{count}} steps",
+    "awaitingApproval": "· awaiting approval",
     "needsAttention": "· needs attention"
   },
   "queue": {
@@ -121,7 +124,11 @@
     "markdownTable": "Markdown table"
   },
   "diff": {
-    "newFile": "new"
+    "newFile": "new",
+    "inline": "Inline diff",
+    "sideBySide": "Side-by-side diff",
+    "narrowInlineOnly": "Side-by-side diff requires a wider pane",
+    "noChanges": "No line changes"
   },
   "history": {
     "unsupported": "Agent does not support loading or resuming sessions",

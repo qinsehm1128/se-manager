@@ -596,6 +596,7 @@ export function AgentChatPanel({
         sessionId={session.id}
         agentId={session.agentId}
         showRunningIndicator={showRunningIndicator}
+        awaitingApproval={Boolean((pendingPermission || pendingQuestion) && !isClosed)}
         filePathContext={filePathContext}
         onEditMessage={seedComposer}
         onRetry={canRetryLastUserTurn && !session.activeTurn ? handleRetry : undefined}

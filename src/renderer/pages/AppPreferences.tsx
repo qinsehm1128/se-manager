@@ -34,6 +34,7 @@ import {
   shortcutCategory
 } from '@/components/ShortcutRecorder'
 import { AcpAgentsSettings } from '@/components/settings/AcpAgentsSettings'
+import { AgentChatDisplaySettings } from '@/components/settings/AgentChatDisplaySettings'
 import { AgentHookSessionsPanel } from '@/components/settings/AgentHookSessionsPanel'
 import { AgentHooksSettings } from '@/components/settings/AgentHooksSettings'
 import { AttentionNotificationsSettings } from '@/components/settings/AttentionNotificationsSettings'
@@ -448,6 +449,22 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'aiAgents.prewarm',
     descriptionKey: 'aiAgents.prewarmHint',
     keywords: ['prewarm', 'warm', 'startup', 'process', 'memory', 'claude']
+  },
+  {
+    categoryId: 'ai-agents',
+    anchorId: 'agent-chat-display',
+    labelKey: 'aiAgents.collapseWorkProcess',
+    descriptionKey: 'aiAgents.chatDisplay',
+    keywords: [
+      'collapse',
+      'work process',
+      'tool calls',
+      'thinking',
+      'activity',
+      '折叠',
+      '工作过程',
+      '工具调用'
+    ]
   },
   {
     categoryId: 'ai-agents',
@@ -2177,6 +2194,7 @@ export default function AppPreferences(): React.JSX.Element {
               </div>
               <div className="max-w-[720px] space-y-4">
                 <AcpAgentsSettings />
+                <AgentChatDisplaySettings />
                 <CliResumeDefaultsSettings />
                 <SettingsGroup>
                   <SettingsRow

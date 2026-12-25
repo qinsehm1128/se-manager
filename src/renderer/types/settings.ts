@@ -212,6 +212,9 @@ export interface AppSettings {
    * is an agent process (~140 MB for Claude) even when Agent Chat is never
    * used. Opening the Agent launcher still warms it on demand. */
   acpPrewarm: boolean
+  /** Collapse consecutive tool calls and thoughts into a single summary row
+   * once a turn finishes (never collapses active, awaiting-approval, or failed steps). */
+  acpCollapseWorkProcess: boolean
 }
 
 /** Whole-UI zoom bounds â€” match the native View menu semantics (0.5xâ€“3.0x, 10% steps). */
@@ -469,7 +472,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   acpSessionReopenTimeoutSecs: null,
   acpFirstPromptWarmupSecs: null,
   acpPreferLocalNpmInstall: true,
-  acpPrewarm: false
+  acpPrewarm: false,
+  acpCollapseWorkProcess: true
 }
 
 // Persistence key for app settings

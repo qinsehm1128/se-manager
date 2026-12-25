@@ -105,3 +105,5 @@ export const useAcpFirstPromptWarmup = () =>
 export const useAcpPreferLocalNpmInstall = () =>
   useAppSettingsStore((state) => state.settings.acpPreferLocalNpmInstall)
 export const useAcpPrewarm = () => useAppSettingsStore((state) => state.settings.acpPrewarm)
+export const useAcpCollapseWorkProcess = () =>
+  useAppSettingsStore((state) => state.settings.acpCollapseWorkProcess)

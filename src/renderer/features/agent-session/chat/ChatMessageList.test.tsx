@@ -1,5 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
+import { DEFAULT_APP_SETTINGS } from '@/types/settings'
 import type { TimelineItem } from './chat-timeline'
 
 const { mockLoadOlder, mockClearBackfill } = vi.hoisted(() => ({
@@ -118,6 +120,7 @@ describe('ChatMessageList', () => {
   beforeEach(() => {
     mockLoadOlder.mockReset().mockResolvedValue(undefined)
     mockClearBackfill.mockReset()
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
   })
 
   it.each([
@@ -154,7 +157,7 @@ describe('ChatMessageList', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Worked for 3s' })).toHaveAttribute(
+      expect(screen.getByRole('button', { name: 'Worked for 3s · 1 step' })).toHaveAttribute(
         'aria-expanded',
         'false'
       )
@@ -180,7 +183,7 @@ describe('ChatMessageList', () => {
       />
     )
 
-    const trigger = screen.getByRole('button', { name: 'Worked for 3s' })
+    const trigger = screen.getByRole('button', { name: 'Worked for 3s · 1 step' })
     fireEvent.click(trigger)
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Final response')).toBeInTheDocument()
@@ -196,7 +199,7 @@ describe('ChatMessageList', () => {
       />
     )
 
-    const trigger = screen.getByRole('button', { name: 'Worked for 3s' })
+    const trigger = screen.getByRole('button', { name: 'Worked for 3s · 1 step' })
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     trigger.focus()
     // jsdom does not synthesize the click a real browser fires on Enter, so
@@ -243,7 +246,7 @@ describe('ChatMessageList', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Worked for 3s' })).toHaveAttribute(
+      expect(screen.getByRole('button', { name: 'Worked for 3s · 1 step' })).toHaveAttribute(
         'aria-expanded',
         'false'
       )
@@ -323,7 +326,7 @@ describe('ChatMessageList', () => {
     expect(container.innerHTML).toContain('@[400px]:px-5')
   })
 
-  it('collapses a failed tool-only turn but flags it for attention', () => {
+  it('keeps a failed tool-only turn expanded and flags it for attention', () => {
     render(
       <ChatMessageList
         items={[userItem, failedToolItem]}
@@ -333,8 +336,74 @@ describe('ChatMessageList', () => {
       />
     )
 
-    const trigger = screen.getByRole('button', { name: /Worked.*needs attention/ })
+    const trigger = screen.getByRole('button', { name: /Worked.*1 step.*needs attention/ })
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Run checks')).toBeInTheDocument()
+  })
+
+  it('does not collapse a turn awaiting approval', () => {
+    render(
+      <ChatMessageList
+        items={[userItem, completedToolItem, finalAgentItem]}
+        sessionId="session-1"
+        agentId="agent-1"
+        showRunningIndicator={false}
+        awaitingApproval
+      />
+    )
+
+    const trigger = screen.getByRole('button', { name: /Worked for 3s.*1 step.*awaiting approval/ })
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('keeps completed turns expanded when acpCollapseWorkProcess setting is off', () => {
+    useAppSettingsStore.setState({
+      settings: { ...DEFAULT_APP_SETTINGS, acpCollapseWorkProcess: false },
+      isLoaded: true
+    })
+
+    render(
+      <ChatMessageList
+        items={[userItem, completedToolItem, finalAgentItem]}
+        sessionId="session-1"
+        agentId="agent-1"
+        showRunningIndicator={false}
+      />
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Worked for 3s · 1 step' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Reading files')).toBeInTheDocument()
+  })
+
+  it('resets manual expansion override when switching sessions', () => {
+    const { rerender } = render(
+      <ChatMessageList
+        items={[userItem, completedToolItem, finalAgentItem]}
+        sessionId="session-1"
+        agentId="agent-1"
+        showRunningIndicator={false}
+      />
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Worked for 3s · 1 step' })
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+
+    rerender(
+      <ChatMessageList
+        items={[userItem, completedToolItem, finalAgentItem]}
+        sessionId="session-2"
+        agentId="agent-1"
+        showRunningIndicator={false}
+      />
+    )
+
+    expect(screen.getByRole('button', { name: 'Worked for 3s · 1 step' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    )
   })
 })
 

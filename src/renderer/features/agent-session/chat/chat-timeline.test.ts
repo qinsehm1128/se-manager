@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '@/features/agent-session/stores/acp-store'
 import type { ContentBlock, ToolCall } from '@/lib/acp-api'
-import { buildTimeline, consolidateThoughtGroups, groupTurnActivity } from './chat-timeline'
+import {
+  buildTimeline,
+  consolidateThoughtGroups,
+  groupTurnActivity,
+  shouldCollapseTurnActivity
+} from './chat-timeline'
 
 function msg(
   id: string,
@@ -327,5 +332,88 @@ describe('groupTurnActivity', () => {
       expect(activity.active).toBe(true)
       expect(activity.durationMs).toBeNull()
     }
+  })
+
+  it('tracks tool/thought stepCount, awaitingApproval, and hasFailedStep accurately', () => {
+    const items = consolidateThoughtGroups(
+      buildTimeline(
+        [
+          msg('u1', 'user', 1_000, 1),
+          msg('th1', 'thought', 1_100, 2),
+          msg('th2', 'thought', 1_200, 3),
+          msg('final1', 'agent', 2_000, 6, 'Done 1'),
+          msg('u2', 'user', 3_000, 7),
+          msg('final2', 'agent', 4_000, 9, 'Done 2')
+        ],
+        [
+          tool('t1', 1_500, 4, 'completed'),
+          tool('t2', 1_700, 5, 'failed'),
+          tool('t3', 3_500, 8, 'pending')
+        ]
+      )
+    )
+
+    const grouped = groupTurnActivity(items, false, { awaitingApproval: false })
+    const act1 = grouped.find((item) => item.key === 'activity:u1')
+    const act2 = grouped.find((item) => item.key === 'activity:u2')
+
+    expect(act1?.kind).toBe('activity')
+    if (act1?.kind === 'activity') {
+      expect(act1.thoughtCount).toBe(1)
+      expect(act1.toolCount).toBe(2)
+      expect(act1.stepCount).toBe(3)
+      expect(act1.hasFailedStep).toBe(true)
+      expect(act1.awaitingApproval).toBe(false)
+      expect(shouldCollapseTurnActivity(act1, true)).toBe(false)
+    }
+
+    expect(act2?.kind).toBe('activity')
+    if (act2?.kind === 'activity') {
+      expect(act2.stepCount).toBe(1)
+      expect(act2.hasFailedStep).toBe(false)
+      expect(act2.awaitingApproval).toBe(true)
+      expect(shouldCollapseTurnActivity(act2, true)).toBe(false)
+    }
+  })
+
+  it('applies awaitingApproval option only to the latest turn', () => {
+    const items = buildTimeline(
+      [
+        msg('u1', 'user', 1_000, 1),
+        msg('a1', 'agent', 2_000, 3, 'First'),
+        msg('u2', 'user', 3_000, 4),
+        msg('a2', 'agent', 4_000, 6, 'Second')
+      ],
+      [tool('t1', 1_500, 2, 'completed'), tool('t2', 3_500, 5, 'completed')]
+    )
+    const grouped = groupTurnActivity(items, false, { awaitingApproval: true })
+    const act1 = grouped.find((item) => item.key === 'activity:u1')
+    const act2 = grouped.find((item) => item.key === 'activity:u2')
+
+    expect(act1?.kind === 'activity' && act1.awaitingApproval).toBe(false)
+    expect(act1?.kind === 'activity' && shouldCollapseTurnActivity(act1, true)).toBe(true)
+    expect(act2?.kind === 'activity' && act2.awaitingApproval).toBe(true)
+    expect(act2?.kind === 'activity' && shouldCollapseTurnActivity(act2, true)).toBe(false)
+  })
+})
+
+describe('shouldCollapseTurnActivity', () => {
+  const base = {
+    active: false,
+    awaitingApproval: false,
+    hasFailedStep: false,
+    hasFinalResponse: true,
+    stepCount: 2
+  }
+
+  it('collapses completed healthy turns when enabled', () => {
+    expect(shouldCollapseTurnActivity(base, true)).toBe(true)
+  })
+
+  it('never collapses when setting is disabled, active, awaiting approval, or failed', () => {
+    expect(shouldCollapseTurnActivity(base, false)).toBe(false)
+    expect(shouldCollapseTurnActivity({ ...base, active: true }, true)).toBe(false)
+    expect(shouldCollapseTurnActivity({ ...base, awaitingApproval: true }, true)).toBe(false)
+    expect(shouldCollapseTurnActivity({ ...base, hasFailedStep: true }, true)).toBe(false)
   })
 })
