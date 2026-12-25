@@ -50,6 +50,7 @@ import {
   SettingsLayout,
   SettingsSection
 } from '@/components/settings/SettingsLayout'
+import { TerminalBackgroundSettings } from '@/components/settings/TerminalBackgroundSettings'
 import { ThemeLibrary } from '@/components/settings/ThemeLibrary'
 import { UpdateComponentDiff } from '@/components/settings/UpdateComponentDiff'
 import { WorkspaceOpsSettings } from '@/components/settings/WorkspaceOpsSettings'
@@ -94,6 +95,7 @@ import {
   useAcpSessionReopenTimeout,
   useAcpTurnIdleTimeout,
   useAcpTurnTimeout,
+  useAppSettingsStore,
   useConfirmTerminalClose,
   useConfirmTerminalTerminate,
   useDefaultProjectColor,
@@ -109,6 +111,7 @@ import {
   useOrphanDetectionEnabled,
   useOrphanDetectionTimeout,
   useResumeAgentSessionsOnRestore,
+  useShellIntegration,
   useSidebarFontSize,
   useTabBarPosition,
   useTerminalBufferSize,
@@ -358,6 +361,20 @@ const APP_PREF_SEARCH_DEFS = [
   },
   {
     categoryId: 'appearance',
+    labelKey: 'appearance.background',
+    descriptionKey: 'appearance.backgroundOpacity',
+    anchorId: 'terminal-background',
+    keywords: ['wallpaper', 'image', '背景图', '壁纸']
+  },
+  {
+    categoryId: 'appearance',
+    labelKey: 'appearance.backgroundOpacity',
+    descriptionKey: 'appearance.background',
+    anchorId: 'terminal-background-opacity',
+    keywords: ['transparency', 'opacity', '透明度']
+  },
+  {
+    categoryId: 'appearance',
     labelKey: 'appearance.renderer',
     descriptionKey: 'appearance.rendererHint',
     keywords: ['webgl', 'dom', 'gpu']
@@ -375,11 +392,48 @@ const APP_PREF_SEARCH_DEFS = [
     keywords: ['bash', 'zsh', 'powershell', 'fish']
   },
   {
+    categoryId: 'shell',
+    anchorId: 'shell-integration-switch',
+    labelKey: 'shell.shellIntegration',
+    descriptionKey: 'shell.shellIntegrationHint',
+    keywords: [
+      'osc 133',
+      'prompt mark',
+      'command boundary',
+      'integration',
+      'rc',
+      'zshrc',
+      'bashrc',
+      '集成'
+    ]
+  },
+  {
     categoryId: 'open-in-links',
     anchorId: 'terminal-link-behavior',
     labelKey: 'behavior.openLinks',
     descriptionKey: 'behavior.openLinksHint',
     keywords: ['url', 'links', 'browser']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.confirmMultilinePaste',
+    descriptionKey: 'behavior.clipboard',
+    anchorId: 'confirmMultilinePaste',
+    keywords: ['multiline', 'paste', 'clipboard', '粘贴']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.copyOnSelect',
+    descriptionKey: 'behavior.clipboard',
+    anchorId: 'copyOnSelect',
+    keywords: ['selection', 'copy', 'clipboard', '复制']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.allowOsc52',
+    descriptionKey: 'behavior.clipboard',
+    anchorId: 'allowOsc52',
+    keywords: ['osc52', 'osc 52', 'clipboard', '剪贴板']
   },
   {
     categoryId: 'behavior',
@@ -845,9 +899,9 @@ function UpdatesSettingsSection(): React.JSX.Element {
           {/* Release Channel */}
           {!isAurUpdater && (
             <div className="space-y-2">
-              <label className="block text-xs font-medium text-muted-foreground">
+              <div className="block text-xs font-medium text-muted-foreground">
                 {tSettings('updates.releaseChannel')}
-              </label>
+              </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {(['stable', 'insider', 'nightly'] as const).map((channel) => {
                   const active = updateChannel === channel
@@ -1153,6 +1207,8 @@ export default function AppPreferences(): React.JSX.Element {
   const terminalRenderer = useTerminalRenderer()
   const terminalScreenReaderMode = useTerminalScreenReaderMode()
   const terminalImages = useTerminalImages()
+  const shellIntegration = useShellIntegration()
+  const preferences = useAppSettingsStore((state) => state.settings)
   const defaultShell = useDefaultShell()
   const defaultProjectColor = useDefaultProjectColor() as ProjectColor
   const maxTerminals = useMaxTerminalsPerProject()
@@ -1344,6 +1400,10 @@ export default function AppPreferences(): React.JSX.Element {
     updateSetting('terminalImages', enabled)
   }
 
+  const handleShellIntegrationToggle = (enabled: boolean) => {
+    updateSetting('shellIntegration', enabled)
+  }
+
   const handleDefaultShellChange = (value: string) => {
     updateSetting('defaultShell', value)
   }
@@ -1514,6 +1574,7 @@ export default function AppPreferences(): React.JSX.Element {
             {tSettings('page.title')}
           </h1>
           <button
+            type="button"
             onClick={() => {
               navigate('/')
             }}
@@ -1849,6 +1910,7 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
 
+                <TerminalBackgroundSettings />
                 <SettingsRow
                   label={tSettings('appearance.screenReader')}
                   onReset={resetTo(
@@ -1951,6 +2013,23 @@ export default function AppPreferences(): React.JSX.Element {
                     ))}
                   </select>
                 </SettingsRow>
+
+                <SettingsRow
+                  label={tSettings('shell.shellIntegration')}
+                  onReset={resetTo(
+                    shellIntegration,
+                    DEFAULT_APP_SETTINGS.shellIntegration,
+                    handleShellIntegrationToggle
+                  )}
+                  htmlFor="shell-integration-switch"
+                >
+                  <Switch
+                    id="shell-integration-switch"
+                    checked={shellIntegration}
+                    aria-label={tSettings('shell.shellIntegration')}
+                    onCheckedChange={(checked) => handleShellIntegrationToggle(checked)}
+                  />
+                </SettingsRow>
               </SettingsGroup>
             </div>
           </SettingsSection>
@@ -1965,6 +2044,27 @@ export default function AppPreferences(): React.JSX.Element {
                 </h2>
               </div>
 
+              <SettingsGroup title={tSettings('behavior.clipboard')}>
+                {(['confirmMultilinePaste', 'copyOnSelect', 'allowOsc52'] as const).map((key) => {
+                  const label = tSettings(`behavior.${key}`)
+                  const update = (value: boolean) => updateSetting(key, value)
+                  return (
+                    <SettingsRow
+                      key={key}
+                      label={label}
+                      htmlFor={key}
+                      onReset={resetTo(preferences[key], DEFAULT_APP_SETTINGS[key], update)}
+                    >
+                      <Switch
+                        id={key}
+                        checked={preferences[key]}
+                        aria-label={label}
+                        onCheckedChange={update}
+                      />
+                    </SettingsRow>
+                  )
+                })}
+              </SettingsGroup>
               <SettingsGroup title={tSettings('behavior.terminalClose')}>
                 <SettingsRow
                   label={tSettings('behavior.confirmTerminalTerminate')}

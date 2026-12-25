@@ -842,6 +842,18 @@ pub struct SpawnOptions {
     pub kind: Option<String>,
 }
 
+impl SpawnOptions {
+    /// Narrow remote preference: never accept arbitrary environment entries.
+    pub fn with_shell_integration(mut self, enabled: bool) -> Self {
+        if !enabled {
+            self.env
+                .get_or_insert_with(HashMap::new)
+                .insert("SE_SHELL_INTEGRATION".into(), "0".into());
+        }
+        self
+    }
+}
+
 impl Default for SpawnOptions {
     fn default() -> Self {
         Self {
@@ -1957,9 +1969,12 @@ impl PtyManager {
         else {
             return;
         };
+        // Polling was paused while no view watched, but the shell may have
+        // reported its directory over OSC 7 since; the hub snapshot keeps it.
         let cwd = self
             .cwd_tracker
             .get_cwd(terminal_id)
+            .or_else(|| self.terminal_events.snapshot(terminal_id).cwd)
             .unwrap_or_else(|| instance.cwd.clone());
         if self.cwd_tracker.get_cwd(terminal_id).is_none() {
             self.cwd_tracker
@@ -2467,6 +2482,8 @@ impl PtyManager {
         let cols = options.cols.unwrap_or(80);
         let rows = options.rows.unwrap_or(24);
         let mut env = self.merge_environment(options.env.clone());
+        #[cfg(target_os = "windows")]
+        env.remove("SE_SHELL_INTEGRATION");
         // Read the host's current launch endpoint at spawn time, including in
         // the long-lived terminal-core daemon. Never mutate or restart a PTY.
         inject_agent_hook_environment(
@@ -2613,6 +2630,7 @@ impl PtyManager {
             let reader_instance = instance.clone();
             let terminal_events = self.terminal_events.clone();
             let exit_code_tracker = self.exit_code_tracker.clone();
+            let cwd_tracker = Arc::clone(&self.cwd_tracker);
             let terminal_id = id.clone();
 
             // Spawn flusher thread first (it references pending_buf and done_flag)
@@ -2648,6 +2666,7 @@ impl PtyManager {
             // ConPTY exposes no descriptor to wait on, so this reader stays
             // uninterruptible; `force_kill` is the floor for it.
             let reader_poll_fd: Option<RawFd> = None;
+            self.exit_code_tracker.initialize_terminal(&id);
             let reader_task = std::thread::spawn(move || {
                 log::info!(
                     "[PTY {}] Windows ConPTY reader thread starting",
@@ -2658,6 +2677,7 @@ impl PtyManager {
                     reader,
                     terminal_events,
                     exit_code_tracker,
+                    cwd_tracker,
                     terminal_id,
                     pending_buf,
                     done_flag,
@@ -2675,7 +2695,6 @@ impl PtyManager {
             // Initialize tracking
             self.cwd_tracker.start_tracking(&id, pid, &cwd);
             self.git_tracker.initialize_terminal(&id, &cwd);
-            self.exit_code_tracker.initialize_terminal(&id);
 
             Ok(TerminalInfo {
                 id,
@@ -2705,6 +2724,9 @@ impl PtyManager {
                 .openpty(pty_size)
                 .map_err(|e| format!("Failed to open PTY: {}", e))?;
 
+            let integration =
+                crate::shell_integration::prepare(&shell_path, options.program.is_none(), &mut env)
+                    .await;
             let mut cmd = CommandBuilder::new(&shell_path);
             // Login + interactive so ~/.zprofile and ~/.zshrc load (GH-275).
             if options.program.is_none() {
@@ -2734,10 +2756,17 @@ impl PtyManager {
             cmd.env("CLICOLOR_FORCE", "1");
             cmd.cwd(&cwd);
 
-            let child = pty_pair
-                .slave
-                .spawn_command(cmd)
-                .map_err(|e| format!("Failed to spawn shell: {}", e))?;
+            let child = if let Some(hooks) = &integration {
+                let mut integrated = cmd.clone();
+                hooks.install(&mut integrated, &env);
+                pty_pair.slave.spawn_command(integrated).or_else(|err| {
+                    log::warn!("[pty] integrated spawn failed, retrying plain shell: {err}");
+                    pty_pair.slave.spawn_command(cmd)
+                })
+            } else {
+                pty_pair.slave.spawn_command(cmd)
+            }
+            .map_err(|e| format!("Failed to spawn shell: {}", e))?;
 
             let pid = child.process_id().unwrap_or(0);
 
@@ -2877,14 +2906,19 @@ impl PtyManager {
             let reader_instance = instance.clone();
             let terminal_events = self.terminal_events.clone();
             let exit_code_tracker = self.exit_code_tracker.clone();
+            let cwd_tracker = Arc::clone(&self.cwd_tracker);
             let terminal_id = id.clone();
 
+            self.exit_code_tracker.initialize_terminal(&id);
             let reader_task = std::thread::spawn(move || {
+                // The child reads its startup files asynchronously after exec.
+                let _startup_files = integration;
                 Self::reader_loop(
                     reader_instance,
                     reader,
                     terminal_events,
                     exit_code_tracker,
+                    cwd_tracker,
                     terminal_id,
                     pending_buf,
                     done_flag,
@@ -2900,7 +2934,6 @@ impl PtyManager {
 
             self.cwd_tracker.start_tracking(&id, pid, &cwd);
             self.git_tracker.initialize_terminal(&id, &cwd);
-            self.exit_code_tracker.initialize_terminal(&id);
 
             Ok(TerminalInfo {
                 id,
@@ -2975,6 +3008,7 @@ impl PtyManager {
         mut reader: Box<dyn Read + Send>,
         terminal_events: TerminalEventHub,
         exit_code_tracker: Arc<ExitCodeTracker>,
+        cwd_tracker: Arc<CwdTracker>,
         terminal_id: String,
         pending_buf: Arc<Mutex<Vec<u8>>>,
         done_flag: Arc<AtomicBool>,
@@ -2991,6 +3025,12 @@ impl PtyManager {
             crate::trackers::OscTitleTracker::new(id.clone(), terminal_events.clone());
         let mut osc_program_status_tracker =
             crate::trackers::OscProgramStatusTracker::new(id.clone(), terminal_events.clone());
+        // OSC 7 folds into the shared cwd tracker; OSC 9/99/777 leave as
+        // `Notify` events through the same hub as every other terminal event.
+        let mut osc_cwd_tracker =
+            crate::trackers::OscCwdTracker::new(id.clone(), Arc::clone(&cwd_tracker));
+        let mut osc_notify_tracker =
+            crate::trackers::OscNotifyTracker::new(id.clone(), terminal_events.clone());
         // Clone writer Arc for DA filter and OSC 7501 probe replies
         let da_writer = instance.writer.clone();
 
@@ -3019,10 +3059,11 @@ impl PtyManager {
                 Ok(n) => {
                     instance.update_activity();
 
-                    // Scan for OSC 0/2 titles and OSC 7501 program status. Fed raw bytes
-                    // rather than the lossy string below because OSC sequences can straddle
+                    // Scan raw OSC bytes because sequences can straddle
                     // read boundaries and carry non-ASCII status glyphs or UTF-8 messages.
                     osc_title_tracker.observe(&buffer[..n]);
+                    osc_cwd_tracker.observe(&buffer[..n]);
+                    osc_notify_tracker.observe(&buffer[..n]);
                     let status_writer = da_writer.clone();
                     osc_program_status_tracker.observe(&buffer[..n], move |reply| {
                         let mut writer_guard = status_writer.blocking_lock();
@@ -3033,8 +3074,7 @@ impl PtyManager {
                     });
 
                     // Parse exit codes from output
-                    let data_str = String::from_utf8_lossy(&buffer[..n]);
-                    exit_code_tracker.process_data(&id, &data_str);
+                    exit_code_tracker.process_data(&id, &buffer[..n]);
 
                     log::trace!("[PTY {}] Read {} bytes", id, n);
 

@@ -194,9 +194,18 @@ function renderPage(): ReturnType<typeof render> {
   )
 }
 
+/** Queries of one section. Role queries over the whole page, every section mounted, are slow. */
+function inSection(id: string, root: ParentNode = document): ReturnType<typeof within> {
+  const section = root.querySelector<HTMLElement>(`[data-settings-section="${id}"]`)
+  if (!section) throw new Error(`Missing settings section: ${id}`)
+  return within(section)
+}
+
+const HEADING = { selector: 'h1, h2, h3, h4' }
+
 /** The confirm panel is the `tabIndex={-1}` container ConfirmDialog renders. */
 async function findConfirmDialog(title: string): Promise<HTMLElement> {
-  const heading = await screen.findByRole('heading', { name: title })
+  const heading = await screen.findByText(title, HEADING)
   const panel = heading.closest('[tabindex="-1"]')
   if (!(panel instanceof HTMLElement)) throw new Error(`confirm dialog "${title}" has no panel`)
   return panel
@@ -370,6 +379,42 @@ describe('AppPreferences settings controls', () => {
     })
   })
 
+  it('keeps clipboard permissions opt-in and resets each preference independently', async () => {
+    renderPage()
+    for (const key of ['confirmMultilinePaste', 'copyOnSelect', 'allowOsc52'] as const) {
+      const toggle = document.getElementById(key) as HTMLElement
+      const row = toggle.closest('[data-settings-row]') as HTMLElement
+      const initial = key === 'confirmMultilinePaste'
+      expect(toggle).toHaveAttribute('aria-checked', String(initial))
+      fireEvent.click(toggle)
+      expect(useAppSettingsStore.getState().settings[key]).toBe(!initial)
+      fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+      expect(useAppSettingsStore.getState().settings[key]).toBe(initial)
+    }
+  })
+
+  it('turns shell integration off and back on, and offers a reset only while changed', async () => {
+    renderPage()
+
+    const toggle = await screen.findByRole('switch', { name: 'Shell integration' })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    const row = toggle.closest('[data-settings-row]') as HTMLElement
+    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.shellIntegration).toBe(false)
+    })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(mockWriteDebounced).toHaveBeenCalled()
+
+    fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.shellIntegration).toBe(true)
+    })
+    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
   it('keeps logs for the chosen days and tells the host at once', async () => {
     const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: unknown }
     tauriWindow.__TAURI_INTERNALS__ = {}
@@ -402,7 +447,7 @@ describe('AppPreferences settings controls', () => {
     const select = await screen.findByLabelText('Auto save delay')
     expect(select).toBeDisabled()
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Enable auto save' }))
+    fireEvent.click(inSection('behavior').getByRole('switch', { name: 'Enable auto save' }))
     await waitFor(() => {
       expect(screen.getByLabelText('Auto save delay')).toBeEnabled()
     })
@@ -538,7 +583,7 @@ describe('AppPreferences settings controls', () => {
     })
     renderPage()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Safe Install & Restart' }))
+    fireEvent.click(inSection('updates').getByRole('button', { name: 'Safe Install & Restart' }))
     const firstDialog = await findConfirmDialog('Safe update installation')
     expect(firstDialog).toHaveTextContent('The app window always restarts.')
     expect(firstDialog).toHaveTextContent(
@@ -554,9 +599,7 @@ describe('AppPreferences settings controls', () => {
 
     fireEvent.click(within(firstDialog).getByRole('button', { name: 'Not now' }))
     await waitFor(() =>
-      expect(
-        screen.queryByRole('heading', { name: 'Safe update installation' })
-      ).not.toBeInTheDocument()
+      expect(screen.queryByText('Safe update installation', HEADING)).not.toBeInTheDocument()
     )
     cleanup()
 
@@ -565,7 +608,7 @@ describe('AppPreferences settings controls', () => {
       terminalCore: 'defer-if-active'
     })
     renderPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Safe Install & Restart' }))
+    fireEvent.click(inSection('updates').getByRole('button', { name: 'Safe Install & Restart' }))
     const deferredDialog = await findConfirmDialog('Safe update installation')
     expect(deferredDialog).toHaveTextContent(
       'Terminal Core build identity is checked. If it differs, replacement waits while a terminal is active.'
@@ -584,7 +627,7 @@ describe('AppPreferences settings controls', () => {
     updaterFixture.componentPolicy = policyWith({ acpCore: 'preserve', terminalCore: 'preserve' })
     renderPage()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Safe Install & Restart' }))
+    fireEvent.click(inSection('updates').getByRole('button', { name: 'Safe Install & Restart' }))
     const dialog = await findConfirmDialog('Safe update installation')
     expect(updaterActions.installAndRestart).not.toHaveBeenCalled()
     expect(nativeConfirm).not.toHaveBeenCalled()
@@ -678,13 +721,15 @@ describe('AppPreferences settings controls', () => {
 
     isAurUpdateMode.mockReturnValue(false)
     updaterFixture.isManualUpdateMode = true
-    renderPage()
+    const { container } = renderPage()
     expect(
       screen.getByText(
         'Automatic update is unavailable. Please download and install the latest version manually.'
       )
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open Download Page' })).toBeInTheDocument()
+    expect(
+      inSection('updates', container).getByRole('button', { name: 'Open Download Page' })
+    ).toBeInTheDocument()
   })
 })
 
@@ -747,7 +792,7 @@ describe('AppPreferences update component diff and forced install', () => {
   it('names the terminals a forced install ends and installs only after confirmation', async () => {
     renderPage()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Force Update' }))
+    fireEvent.click(inSection('updates').getByRole('button', { name: 'Force Update' }))
     const dialog = await findConfirmDialog('Force update')
     expect(dialog).toHaveTextContent('This ends 3 running terminal(s) and 0 agent session(s).')
     expect(dialog).toHaveTextContent('their private runtime state resets')
@@ -768,13 +813,11 @@ describe('AppPreferences update component diff and forced install', () => {
   it('does not force install when the in-app confirmation is cancelled', async () => {
     renderPage()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Force Update' }))
+    fireEvent.click(inSection('updates').getByRole('button', { name: 'Force Update' }))
     const dialog = await findConfirmDialog('Force update')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Not now' }))
 
-    await waitFor(() =>
-      expect(screen.queryByRole('heading', { name: 'Force update' })).not.toBeInTheDocument()
-    )
+    await waitFor(() => expect(screen.queryByText('Force update', HEADING)).not.toBeInTheDocument())
     expect(updaterActions.forceInstallAndRestart).not.toHaveBeenCalled()
     expect(nativeConfirm).not.toHaveBeenCalled()
   })
@@ -786,8 +829,8 @@ describe('AppPreferences update component diff and forced install', () => {
 
     renderPage()
 
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42')
-    expect(screen.getByRole('button', { name: /42% complete/ })).toBeDisabled()
+    expect(inSection('updates').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42')
+    expect(inSection('updates').getByRole('button', { name: /42% complete/ })).toBeDisabled()
   })
 
   // The choice between a safe and a forced install is the point of the
@@ -799,8 +842,8 @@ describe('AppPreferences update component diff and forced install', () => {
     renderPage()
 
     expect(await screen.findByTestId('update-component-diff')).toBeInTheDocument()
-    const safe = screen.getByRole('button', { name: 'Safe Install & Restart' })
-    const force = screen.getByRole('button', { name: 'Force Update' })
+    const safe = inSection('updates').getByRole('button', { name: 'Safe Install & Restart' })
+    const force = inSection('updates').getByRole('button', { name: 'Force Update' })
     expect(safe).toBeDisabled()
     expect(force).toBeDisabled()
     expect(
@@ -812,10 +855,8 @@ describe('AppPreferences update component diff and forced install', () => {
     fireEvent.click(safe)
     fireEvent.click(force)
     expect(nativeConfirm).not.toHaveBeenCalled()
-    expect(
-      screen.queryByRole('heading', { name: 'Safe update installation' })
-    ).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Force update' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Safe update installation', HEADING)).not.toBeInTheDocument()
+    expect(screen.queryByText('Force update', HEADING)).not.toBeInTheDocument()
     expect(updaterActions.installAndRestart).not.toHaveBeenCalled()
     expect(updaterActions.forceInstallAndRestart).not.toHaveBeenCalled()
   })
@@ -889,8 +930,10 @@ describe('AppPreferences update component diff and forced install', () => {
   it('enables both install choices once the update is downloaded', () => {
     renderPage()
 
-    expect(screen.getByRole('button', { name: 'Safe Install & Restart' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Force Update' })).toBeEnabled()
+    expect(
+      inSection('updates').getByRole('button', { name: 'Safe Install & Restart' })
+    ).toBeEnabled()
+    expect(inSection('updates').getByRole('button', { name: 'Force Update' })).toBeEnabled()
     expect(
       screen.queryByText(
         'Download first, then pick how to install. Nothing restarts until you choose.'

@@ -2,6 +2,7 @@ import { ClipboardPaste, Keyboard, Monitor, Smartphone, ZoomIn, ZoomOut } from '
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useTerminalPastePolicy } from '@/components/terminal/TerminalPastePolicy'
 import { Button } from '@/components/ui/button'
 import { useCompanionTerminalGeometry } from '@/hooks/use-companion-terminal-geometry'
 import { useCompanionTerminalTextScale } from '@/hooks/use-companion-terminal-text-scale'
@@ -32,6 +33,7 @@ export function MobileTerminalControls({
   const [expanded, setExpanded] = useState(true)
   const textScale = useCompanionTerminalTextScale()
   const geometry = useCompanionTerminalGeometry()
+  const confirmPaste = useTerminalPastePolicy()
 
   const write = async (data: string): Promise<void> => {
     const result = await terminalApi.write(terminalId, data)
@@ -47,6 +49,7 @@ export function MobileTerminalControls({
       return
     }
     if (result.data) {
+      if (confirmPaste && !(await confirmPaste(result.data))) return
       const writeResult = await terminalApi.write(terminalId, result.data)
       if (!writeResult.success) {
         toast.error(t('terminalControls.pasteFailed', { message: writeResult.error }))

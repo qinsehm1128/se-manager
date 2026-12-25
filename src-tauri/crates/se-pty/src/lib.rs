@@ -11,6 +11,8 @@ pub mod input_queue;
 pub mod manager;
 pub mod modes;
 pub mod screen;
+#[cfg(unix)]
+mod shell_integration;
 pub mod trackers;
 
 #[cfg(target_os = "windows")]

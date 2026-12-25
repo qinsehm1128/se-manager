@@ -141,7 +141,13 @@ import {
   restoreScrollPosition,
   unregisterTerminal
 } from '../../utils/terminal-registry'
+import { CommandBar } from './CommandBar'
+import { commandBlocks } from './command-blocks'
+import { installOscClipboard } from './osc-clipboard'
 import { dispatchTerminalAgentViewAction } from './TerminalAgentSurface'
+import { useTerminalBackground } from './TerminalBackground'
+import { useAutoCopy, useTerminalPastePolicy } from './TerminalPastePolicy'
+import { searchDecorations, TerminalSearchBar } from './TerminalSearchBar'
 import { cacheTerminal, takeCachedTerminal } from './terminal-cache'
 import { readTerminalCellSize } from './terminal-cell-size'
 import { applyTerminalRenderOptions, getTerminalOptions } from './terminal-config'
@@ -939,7 +945,11 @@ function ConnectedTerminalComponent({
     Math.round(useTerminalFontSize() * (isMobileWebShell ? companionTextScale.scale : 1))
   )
   const bufferSize = useTerminalBufferSize()
-  const rendererPreference = useTerminalRenderer()
+  const background = useTerminalBackground()
+  const preferredRenderer = useTerminalRenderer()
+  // Keep xterm's opaque theme for contrast and inversion. The DOM renderer
+  // can reveal a separate wallpaper layer without recreating the PTY.
+  const rendererPreference = background ? 'dom' : preferredRenderer
   const screenReaderMode = useTerminalScreenReaderMode()
   const imagesEnabled = useTerminalImages()
   const shortcuts = useKeyboardShortcutsStore((state) => state.shortcuts)
@@ -961,6 +971,18 @@ function ConnectedTerminalComponent({
   const terminalRef = useRef<Terminal | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
   const searchAddonRef = useRef<SearchAddon | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  useEffect(() => {
+    if (!isVisible || canvasPreview) {
+      setSearchOpen(false)
+      return
+    }
+    const openSearch = (event: Event) => {
+      if (targetId && (event as CustomEvent<string>).detail === targetId) setSearchOpen(true)
+    }
+    window.addEventListener('terminal:search', openSearch)
+    return () => window.removeEventListener('terminal:search', openSearch)
+  }, [targetId, isVisible, canvasPreview])
   const webglAddonRef = useRef<WebglAddon | null>(null)
   const fileLinkProviderDisposableRef = useRef<IDisposable | null>(null)
   const webglRecoveryAttemptsRef = useRef<number>(0)
@@ -1343,11 +1365,16 @@ function ConnectedTerminalComponent({
     }
   }
 
+  const confirmPaste = useTerminalPastePolicy()
+  const copyOnSelect = useAutoCopy()
   const { copySelection, pasteFromClipboard, hasSelection } = useTerminalClipboard({
     terminal: terminalInstance,
+    copyOnSelect: copyOnSelect && !searchOpen && isVisible,
     pasteText: async (text: string) => {
       const ptyId = ptyIdRef.current
       if (!ptyId) return
+      if (confirmPaste && !(await confirmPaste(text))) return
+      if (ptyId !== ptyIdRef.current || !terminalRef.current || !isVisibleRef.current) return
       try {
         const result = await writeTerminalInput(ptyId, text)
         if (!result.success && onErrorRef.current) {
@@ -1478,8 +1505,9 @@ function ConnectedTerminalComponent({
    * it. `repairNow` wraps both its steps today; anything added here needs the
    * same treatment.
    */
+  const replayWrites = useRef(0)
   const writeToTerminal = useCallback(
-    (terminal: Pick<Terminal, 'write'>, data: string | Uint8Array): Error | null => {
+    (terminal: Pick<Terminal, 'write'>, data: string | Uint8Array, live = false): Error | null => {
       // xterm's WriteBuffer discards its backlog once it passes 50 MB and can
       // throw from the write path. Letting that escape would land inside
       // `dispatchTerminalData`, aborting the sidecar fan-out for every other
@@ -1489,7 +1517,9 @@ function ConnectedTerminalComponent({
         // expensive model-invalidating cases here, then let that event coalesce
         // all writes from the same frame into one repair.
         const chunkMayRequireModelRebuild = webglModelRebuildDetectorRef.current.scan(data)
+        if (!live) replayWrites.current++
         terminal.write(data, () => {
+          if (!live) replayWrites.current--
           const requiresModelRebuild =
             chunkMayRequireModelRebuild || webglModelRebuildDetectorRef.current.flush()
           if (requiresModelRebuild) webglSkipNextParsedRepairRef.current = true
@@ -1504,6 +1534,7 @@ function ConnectedTerminalComponent({
         })
         return null
       } catch (error) {
+        if (!live) replayWrites.current--
         const failure = error instanceof Error ? error : new Error(String(error))
         const now = Date.now()
         if (now - lastWriteFailureWarnAtRef.current >= WRITE_FAILURE_WARN_INTERVAL_MS) {
@@ -1596,6 +1627,7 @@ function ConnectedTerminalComponent({
       terminal.loadAddon(searchAddon)
     }
     terminalRef.current = terminal
+    commandBlocks(terminal)
     setTerminalInstance(terminal)
     fitAddonRef.current = fitAddon
     searchAddonRef.current = searchAddon
@@ -1939,6 +1971,17 @@ function ConnectedTerminalComponent({
       )
     }
 
+    const oscClipboard = installOscClipboard(
+      terminal,
+      () =>
+        !disposed &&
+        !replayWrites.current &&
+        isVisibleRef.current &&
+        !parkedByPhoneRef.current &&
+        document.hasFocus() &&
+        terminal.textarea === document.activeElement
+    )
+
     // Intercept keyboard shortcuts before xterm processes them
     // Return false to prevent xterm from handling, true to let xterm handle
     terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
@@ -1957,6 +2000,7 @@ function ConnectedTerminalComponent({
         }
         // preventDefault keeps a global shortcut on the same key from also firing.
         event.preventDefault()
+        commandBlocks(terminal)?.clear()
         terminal.clear()
         triggerShortcutCaptureToast(
           'clearTerminal',
@@ -2045,7 +2089,7 @@ function ConnectedTerminalComponent({
             if (clipboardOpRateLimited) return false
             lastClipboardOpRef.current = now
             // Use the hook's pasteFromClipboard for consistency
-            void pasteFromClipboard()
+            void pasteFromClipboardRef.current()
             return false
 
           case 'a':
@@ -2310,7 +2354,17 @@ function ConnectedTerminalComponent({
     // textarea and on `terminal.element` inside this container.
     const pasteContainer = containerRef.current
     const handlePasteCapture = (event: ClipboardEvent): void => {
-      if (event.clipboardData?.getData('text/plain')) return
+      const text = event.clipboardData?.getData('text/plain')
+      if (text) {
+        if (!confirmPaste || !/[\r\n]/.test(text)) return
+        event.preventDefault()
+        event.stopPropagation()
+        void confirmPaste(text).then((accepted) => {
+          if (accepted && !disposed && isVisibleRef.current && terminalRef.current === terminal)
+            terminal.paste(text)
+        })
+        return
+      }
       // stopPropagation as well as preventDefault: xterm's handler would
       // otherwise still run and emit a bracketed paste wrapped around nothing.
       event.preventDefault()
@@ -2374,7 +2428,7 @@ function ConnectedTerminalComponent({
     // Set up IPC listeners BEFORE spawning to avoid missing data
     // Cache ptyId -> terminalId mapping to avoid repeated store lookups
     let cachedTerminalId: string | null = null
-    const handleTerminalOutput = (id: string, data: Uint8Array): void => {
+    const handleTerminalOutput = (id: string, data: Uint8Array, replay = false): void => {
       if (id === ptyIdRef.current && terminalRef.current) {
         outputEpochScrollMemoryRef.current.markOutput()
         if (replayHold) {
@@ -2385,7 +2439,7 @@ function ConnectedTerminalComponent({
             flushReplayHold()
           }
         } else {
-          writeToTerminal(terminalRef.current, data)
+          writeToTerminal(terminalRef.current, data, !replay)
         }
         // Resolve terminal record ID (cached to avoid linear scan)
         if (!cachedTerminalId) {
@@ -2438,9 +2492,9 @@ function ConnectedTerminalComponent({
     // up front and the id bound once known: the spawn path only learns its id
     // after the IPC round trip, and observing every PTY to filter by id would
     // reintroduce the possibility of a second writer.
-    const primaryDataHandle = registerPrimaryTerminalData((data) => {
+    const primaryDataHandle = registerPrimaryTerminalData((data, replay) => {
       const ptyId = ptyIdRef.current
-      if (ptyId) handleTerminalOutput(ptyId, data)
+      if (ptyId) handleTerminalOutput(ptyId, data, replay)
     })
     primaryDataHandleRef.current = primaryDataHandle
     if (externalTerminalId) primaryDataHandle.bind(externalTerminalId)
@@ -3071,6 +3125,7 @@ function ConnectedTerminalComponent({
       }
 
       pasteContainer?.removeEventListener('paste', handlePasteCapture, { capture: true })
+      oscClipboard?.dispose()
 
       // PTY lifecycle is handled by explicit terminal close, not component unmount
       detachCanvasCoordinates()
@@ -3546,6 +3601,7 @@ function ConnectedTerminalComponent({
   }, [])
 
   const handleClearTerminal = useCallback((): void => {
+    commandBlocks(terminalRef.current)?.clear()
     terminalRef.current?.clear()
   }, [])
 
@@ -3690,13 +3746,6 @@ function ConnectedTerminalComponent({
     scopedQuickCommands.all.length > 0 ? scopedQuickCommands.all : SUGGESTED_QUICK_COMMANDS
 
   useImperativeHandle(searchRef, () => {
-    const searchDecorations = {
-      matchBackground: '#444444',
-      activeMatchBackground: '#FFFF00',
-      matchOverviewRuler: '#444444',
-      activeMatchColorOverviewRuler: '#FFFF00'
-    }
-
     return {
       findNext: (term: string) =>
         searchAddonRef.current?.findNext(term, { decorations: searchDecorations }) ?? false,
@@ -3740,9 +3789,29 @@ function ConnectedTerminalComponent({
                 }
               }}
             >
-              <div ref={containerRef} className="w-full h-full" />
+              <div
+                ref={containerRef}
+                className="w-full h-full"
+                style={background}
+                data-terminal-wallpaper={background ? '' : undefined}
+                data-visible-pty={
+                  isVisible && !parkedByPhone && !canvasPreview ? currentResolvedPtyId : undefined
+                }
+              />
             </div>
             <TerminalScreenObservationStatus terminalId={externalTerminalId ?? targetId} />
+            {searchOpen && terminalInstance && searchAddonRef.current && (
+              <TerminalSearchBar
+                addon={searchAddonRef.current}
+                terminal={terminalInstance}
+                onClose={() => setSearchOpen(false)}
+              />
+            )}
+            {!searchOpen &&
+              isVisible &&
+              !parkedByPhone &&
+              !showProcessEnded &&
+              !cleanupRecovery && <CommandBar terminal={terminalInstance} />}
             {parkedByPhone && !isMobileWebShell ? (
               <div
                 className="pointer-events-none absolute inset-x-3 top-3 z-40 flex justify-center"
@@ -3902,6 +3971,9 @@ function ConnectedTerminalComponent({
             {t('contextMenu.paste')} <ContextMenuShortcut>{SHORTCUT_MOD}+V</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => setSearchOpen(true)} className="cursor-pointer">
+            {t('search.label')}
+          </ContextMenuItem>
           <ContextMenuItem onSelect={handleSelectAll} className="cursor-pointer">
             {t('contextMenu.selectAll')} <ContextMenuShortcut>{SHORTCUT_MOD}+A</ContextMenuShortcut>
           </ContextMenuItem>

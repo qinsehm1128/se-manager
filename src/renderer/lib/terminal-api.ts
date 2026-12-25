@@ -22,6 +22,7 @@ import type {
   TerminalScopedDataCallback
 } from '@shared/types/ipc.types'
 import { trackLocalTerminalSpawn } from './local-terminal-spawns'
+import { withShellIntegrationEnv } from './shell-integration-env'
 import { isTauriContext } from './tauri-runtime'
 import {
   addRendererRef as addTauriRendererRef,
@@ -48,7 +49,16 @@ const runtimeWatch = runtimeTerminalApi.watch?.bind(runtimeTerminalApi)
 
 export const terminalApi: TerminalApi = Object.assign(runtimeTerminalApi, {
   spawn: async (options?: Parameters<TerminalApi['spawn']>[0]) => {
-    const result = await trackLocalTerminalSpawn(() => runtimeSpawn(options))
+    // Shell integration is off: tell the host not to inject. Applied here so
+    // every desktop creation entry (new tab, split, restore, snapshot, agent
+    // tab, restart, SSH) agrees without each repeating the merge. Desktop only:
+    // the web transport narrows the spawn to a host-authorized intent itself
+    // (`webShellIntent`), which already carries the preference as a boolean.
+    const spawnOptions =
+      isTauriContext() && !options?.program && options?.kind !== 'ssh'
+        ? withShellIntegrationEnv(options ?? {})
+        : options
+    const result = await trackLocalTerminalSpawn(() => runtimeSpawn(spawnOptions))
     if (result.success) useScreenObservationStore.getState().recordHost(result.data.id, result.data)
     return result
   },

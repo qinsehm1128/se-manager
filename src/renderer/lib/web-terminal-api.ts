@@ -1,6 +1,7 @@
 import type {
   GitStatus,
   IpcResult,
+  LongCommandCallback,
   PrimaryTerminalDataHandle,
   RotatedClaim,
   SpawnedTerminal,
@@ -16,6 +17,7 @@ import type {
   TerminalExitCodeChangedCallback,
   TerminalGitBranchChangedCallback,
   TerminalGitStatusChangedCallback,
+  TerminalNotifyCallback,
   TerminalOscTitleChangedCallback,
   TerminalResumeGrant,
   TerminalResumeRequest,
@@ -31,6 +33,7 @@ import type {
 import {
   decodeWebTerminalBinaryFrame,
   readTerminalResourceFailure,
+  WEB_TERMINAL_BINARY_KIND,
   WEB_TERMINAL_BINARY_PROTOCOL,
   type WebTerminalEventPayload,
   type WebTerminalFrame,
@@ -41,6 +44,7 @@ import {
 import { getRemoteAccessCredential } from '@/lib/acp-transport'
 import { logFrontendError } from '@/lib/log-api'
 import { useScreenObservationStore } from '@/stores/screen-observation-store'
+import { withShellIntegrationFlag } from './shell-integration-intent'
 
 const REQUEST_TIMEOUT_MS = 15_000
 const RECONNECT_BASE_MS = 500
@@ -124,6 +128,8 @@ export class WebTerminalClient {
   private readonly branchCallbacks = new Set<TerminalGitBranchChangedCallback>()
   private readonly statusCallbacks = new Set<TerminalGitStatusChangedCallback>()
   private readonly exitCodeCallbacks = new Set<TerminalExitCodeChangedCallback>()
+  private readonly longCommandCallbacks = new Set<LongCommandCallback>()
+  private readonly notifyCallbacks = new Set<TerminalNotifyCallback>()
   private readonly oscTitleCallbacks = new Set<TerminalOscTitleChangedCallback>()
   private readonly spawnedCallbacks = new Set<(event: TerminalSpawnedEvent) => void>()
   private readonly displayModeCallbacks = new Set<
@@ -588,6 +594,15 @@ export class WebTerminalClient {
     this.statusCallbacks.add(callback)
     return () => this.statusCallbacks.delete(callback)
   }
+  onTerminalNotify(callback: TerminalNotifyCallback): () => void {
+    this.notifyCallbacks.add(callback)
+    return () => this.notifyCallbacks.delete(callback)
+  }
+
+  onLongCommandFinished(callback: LongCommandCallback): () => void {
+    this.longCommandCallbacks.add(callback)
+    return () => this.longCommandCallbacks.delete(callback)
+  }
   onExitCode(callback: TerminalExitCodeChangedCallback): () => void {
     this.exitCodeCallbacks.add(callback)
     return () => this.exitCodeCallbacks.delete(callback)
@@ -604,6 +619,8 @@ export class WebTerminalClient {
     this.rejectPending()
     this.socket?.close()
     this.dataSidecars.clear()
+    this.longCommandCallbacks.clear()
+    this.notifyCallbacks.clear()
     this.primaryDataHandlers.clear()
   }
 
@@ -628,9 +645,11 @@ export class WebTerminalClient {
     }
   }
 
-  private dispatchData(terminalId: string, bytes: Uint8Array): void {
+  private dispatchData(terminalId: string, bytes: Uint8Array, replay = false): void {
     // Paint first so a slow sidecar cannot delay what the user sees.
-    this.primaryDataHandlers.get(terminalId)?.(bytes)
+    const primary = this.primaryDataHandlers.get(terminalId)
+    if (replay) primary?.(bytes, true)
+    else primary?.(bytes)
     for (const callback of this.dataSidecars) callback(terminalId, bytes)
   }
 
@@ -642,7 +661,7 @@ export class WebTerminalClient {
     }
     const tracker = this.getOrCreate(frame.terminalId)
     tracker.lastSeq = Math.max(tracker.lastSeq, frame.seq)
-    this.dispatchData(frame.terminalId, frame.data)
+    this.dispatchData(frame.terminalId, frame.data, frame.kind === WEB_TERMINAL_BINARY_KIND.REPLAY)
   }
 
   private logInvalidBinaryFrame(message: string): void {
@@ -684,7 +703,7 @@ export class WebTerminalClient {
       const tracker = this.getOrCreate(frame.terminalId)
       for (const chunk of frame.chunks) {
         const bytes = Uint8Array.from(chunk.data)
-        this.dispatchData(frame.terminalId, bytes)
+        this.dispatchData(frame.terminalId, bytes, true)
         tracker.lastSeq = chunk.seq
       }
       tracker.lastSeq = Math.max(tracker.lastSeq, frame.latestSeq)
@@ -741,6 +760,15 @@ export class WebTerminalClient {
         break
       case 'git_status_changed':
         for (const callback of this.statusCallbacks) callback(event.terminal_id, event.status)
+        break
+      case 'notify':
+        for (const callback of this.notifyCallbacks)
+          callback(event.terminal_id, event.title, event.body)
+        break
+      case 'long_command_finished':
+        for (const callback of this.longCommandCallbacks) {
+          callback(event.terminal_id, event.exit_code, event.duration_ms)
+        }
         break
       case 'exit_code_changed':
         for (const callback of this.exitCodeCallbacks) callback(event.terminal_id, event.exit_code)
@@ -933,13 +961,25 @@ function syncHostDisplayMode(ptyId: string, mode: TerminalDisplayMode | undefine
 
 const client = new WebTerminalClient()
 
+export function webShellIntent(options: TerminalSpawnOptions): Record<string, unknown> {
+  if (options.program || options.kind === 'ssh' || options.kind === 'agent') return options
+  return withShellIntegrationFlag({
+    projectId: options.projectId,
+    ...(options.conversationId
+      ? {
+          conversationId: options.conversationId,
+          cwdSource: options.cwdSource ?? 'executionTarget'
+        }
+      : {}),
+    cols: options.cols ?? 80,
+    rows: options.rows ?? 24
+  })
+}
+
 export function createWebTerminalApi(): TerminalApi {
   return {
     async spawn(options: TerminalSpawnOptions = {}): Promise<IpcResult<SpawnedTerminal>> {
-      const result = await client.request<SpawnedTerminal>(
-        'spawn',
-        options as Record<string, unknown>
-      )
+      const result = await client.request<SpawnedTerminal>('spawn', webShellIntent(options))
       if (result.success) {
         if (result.data.claim) {
           // Adopt the issued credential, then prime the output stream without
@@ -1066,6 +1106,8 @@ export function createWebTerminalApi(): TerminalApi {
     getGitStatus: (terminalId) =>
       client.request<GitStatus | null>('get_git_status', { terminalId }),
     onExitCodeChanged: (callback) => client.onExitCode(callback),
+    onLongCommandFinished: (callback) => client.onLongCommandFinished(callback),
+    onTerminalNotify: (callback) => client.onTerminalNotify(callback),
     onOscTitleChanged: (callback) => client.onOscTitle(callback),
     getExitCode: (terminalId) => client.request('get_exit_code', { terminalId }),
     updateOrphanDetection: (enabled, timeout) =>

@@ -2195,7 +2195,9 @@ mod tests {
         git(&repo, &["-c", email, "commit", "-qm", "first"]);
         let lines = git_blame(cwd, "--help").unwrap();
         assert_eq!(lines.iter().map(|l| l.line).collect::<Vec<_>>(), [1, 2]);
-        assert!(lines.iter().all(|l| l.commit.len() >= 40 && !l.author.is_empty()));
+        assert!(lines
+            .iter()
+            .all(|l| l.commit.len() >= 40 && !l.author.is_empty()));
     }
 
     // ========== parse_git_log unit tests ==========

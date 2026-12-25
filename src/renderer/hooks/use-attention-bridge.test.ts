@@ -60,6 +60,8 @@ import { useWorkspaceStore } from '@/stores/workspace-store'
 import {
   _resetAttentionAudioContextForTesting,
   buildTrayStatusSnapshot,
+  handleLongCommand,
+  handleTerminalNotify,
   jumpToNextAttention,
   notifyAttentionWithFallback,
   playAttentionSound,
@@ -124,6 +126,62 @@ describe('useAttentionBridge', () => {
     useAttentionStore.getState().reset()
     useAgentHookStateStore.getState().reset()
     useAcpStore.setState({ pendingPermissions: {}, sessions: {} })
+  })
+
+  it('routes live OSC notifications to the owning terminal and coalesces floods', () => {
+    useTerminalStore.setState({
+      terminals: [{ id: 'term-1', ptyId: 'pty', name: 'Shell', projectId: 'proj-1', shell: 'zsh' }]
+    })
+    handleTerminalNotify('missing', null, 'ignored')
+    handleTerminalNotify('pty', 'Build', 'finished')
+    handleTerminalNotify('pty', null, 'flood')
+    expect(Object.values(useAttentionStore.getState().items)).toMatchObject([
+      { id: 'shell-notify:term-1', title: 'Build', detail: 'finished', projectId: 'proj-1' }
+    ])
+  })
+
+  it('drops OSC notifications of the terminal being viewed', () => {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    useTerminalStore.setState({
+      activeTerminalId: 'term-1',
+      terminals: [{ id: 'term-1', ptyId: 'pty', name: 'Shell', projectId: 'proj-1', shell: 'zsh' }]
+    })
+    handleTerminalNotify('pty', 'Build', 'finished')
+    expect(useAttentionStore.getState().items).toEqual({})
+    focus.mockReturnValue(false)
+    handleTerminalNotify('pty', 'Build', 'finished')
+    expect(Object.keys(useAttentionStore.getState().items)).toEqual(['shell-notify:term-1'])
+  })
+
+  it('only notifies for long commands outside the viewed terminal', () => {
+    mockIsTauriContext.mockReturnValue(true)
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    useTerminalStore.setState({
+      terminals: [{ id: 'term-1', ptyId: 'pty', name: 'Shell', projectId: 'proj-1', shell: 'zsh' }]
+    })
+    handleLongCommand('pty', 0, 15_000)
+    focus.mockReturnValue(false)
+    handleLongCommand('pty', 0, 10_000)
+    handleLongCommand('missing', 0, 15_000)
+    expect(mockSendDesktopNotification).not.toHaveBeenCalled()
+    handleLongCommand('pty', 1, 10_001)
+    expect(mockSendDesktopNotification).toHaveBeenCalledTimes(1)
+    expect(useAttentionStore.getState().items['shell-command:term-1']).toMatchObject({
+      exitCode: 1,
+      read: false,
+      kind: 'error'
+    })
+    focus.mockReturnValue(true)
+    useTerminalStore.setState({ activeTerminalId: 'term-2' })
+    const split = document.createElement('div')
+    split.dataset.visiblePty = 'pty'
+    document.body.append(split)
+    vi.spyOn(split, 'getClientRects').mockReturnValue({ length: 1 } as DOMRectList)
+    handleLongCommand('pty', 0, 11_000)
+    split.remove()
+    expect(mockSendDesktopNotification).toHaveBeenCalledTimes(1)
+    handleLongCommand('pty', 0, 11_000)
+    expect(mockSendDesktopNotification).toHaveBeenCalledTimes(2)
   })
 
   it('bridges needs_approval and busy->idle(ready) hook transitions into attention-store', () => {

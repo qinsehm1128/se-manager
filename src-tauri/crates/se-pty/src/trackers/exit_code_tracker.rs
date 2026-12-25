@@ -1,35 +1,63 @@
-use lazy_static::lazy_static;
-use parking_lot::RwLock;
-use regex::Regex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
-use super::{TerminalEvent, TerminalEventHub};
+use super::{osc_title_tracker::OscScanner, TerminalEvent, TerminalEventHub};
 
-// OSC 133;D;{exit_code} escape sequence pattern (shell integration protocol)
-lazy_static! {
-    static ref OSC_EXIT_CODE_RE: Regex = Regex::new(r"\x1b\]133;D;?(\d*)\x07").unwrap();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandBoundary {
+    Prompt,
+    Input,
+    Output,
+    Finished(i32),
 }
 
-// Simple marker pattern as fallback (injected via PROMPT_COMMAND)
-lazy_static! {
-    static ref EXIT_MARKER_RE: Regex = Regex::new(r"__SE_EXIT__(\d+)__").unwrap();
+fn boundary(body: &[u8]) -> Option<CommandBoundary> {
+    let mut fields = body.strip_prefix(b"133;")?.split(|&b| b == b';');
+    match fields.next()? {
+        b"A" => Some(CommandBoundary::Prompt),
+        b"B" => Some(CommandBoundary::Input),
+        b"C" => Some(CommandBoundary::Output),
+        b"D" => {
+            let code = fields.next().unwrap_or_default();
+            Some(CommandBoundary::Finished(match code {
+                b"" => 0,
+                _ if code.iter().all(u8::is_ascii_digit) => {
+                    std::str::from_utf8(code).ok()?.parse().ok()?
+                }
+                _ => return None,
+            }))
+        }
+        _ => None,
+    }
 }
 
-/// Quick check strings for performance optimization
-const OSC_QUICK_CHECK: &str = "\x1b]133;D";
-const MARKER_QUICK_CHECK: &str = "__SE_EXIT__";
+fn legacy_marker(data: &[u8]) -> Option<i32> {
+    if !data.contains(&b'_') {
+        return None;
+    }
+    let text = String::from_utf8_lossy(data);
+    text.match_indices("__SE_EXIT__").find_map(|(i, tag)| {
+        let (code, _) = text[i + tag.len()..].split_once("__")?;
+        code.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| code.parse().ok())
+            .flatten()
+    })
+}
 
 /// State for tracking a terminal's exit code
-#[derive(Debug, Clone)]
+#[derive(Debug, Default)]
 struct ExitCodeState {
-    _terminal_id: String,
+    scanner: OscScanner,
+    started: Option<Instant>,
     last_exit_code: Option<i32>,
 }
 
 /// Tracks exit codes from terminal output
 pub struct ExitCodeTracker {
-    terminal_states: Arc<RwLock<HashMap<String, ExitCodeState>>>,
+    terminal_states: Arc<RwLock<HashMap<String, Mutex<ExitCodeState>>>>,
     events: TerminalEventHub,
 }
 
@@ -45,65 +73,83 @@ impl ExitCodeTracker {
     /// Parse exit code from data string
     ///
     /// Returns Some(exit_code) if found, None otherwise.
-    /// Uses quick string checks before regex for performance.
     pub fn parse_exit_code(data: &str) -> Option<i32> {
-        // Quick check: if neither pattern exists, return None immediately
-        if !data.contains(OSC_QUICK_CHECK) && !data.contains(MARKER_QUICK_CHECK) {
-            return None;
-        }
-
-        // Try OSC 133;D pattern first (preferred method)
-        if let Some(captures) = OSC_EXIT_CODE_RE.captures(data) {
-            let code_str = captures.get(1).map(|m| m.as_str()).unwrap_or("");
-            // If no exit code in sequence, assume 0
-            return Some(if code_str.is_empty() {
-                0
-            } else {
-                code_str.parse().unwrap_or(0)
-            });
-        }
-
-        // Try custom marker pattern as fallback
-        if let Some(captures) = EXIT_MARKER_RE.captures(data) {
-            if let Some(code_str) = captures.get(1) {
-                return code_str.as_str().parse().ok();
+        let mut first = None;
+        OscScanner::default().observe(data.as_bytes(), |body| {
+            if let Some(CommandBoundary::Finished(code)) = boundary(body) {
+                first.get_or_insert(code);
             }
-        }
-
-        None
+        });
+        first.or_else(|| legacy_marker(data.as_bytes()))
     }
 
     /// Process terminal data and check for exit codes
     ///
     /// Called by PtyManager when new data is received from the PTY.
     /// Emits "terminal-exit-code-changed" event if exit code changes.
-    pub fn process_data(&self, terminal_id: &str, data: &str) {
-        let exit_code = Self::parse_exit_code(data);
-        if let Some(code) = exit_code {
-            let mut states = self.terminal_states.write();
-
-            if let Some(state) = states.get_mut(terminal_id) {
-                // Only emit if the exit code has changed
-                if state.last_exit_code != Some(code) {
-                    state.last_exit_code = Some(code);
-
-                    // Emit the event (drop lock first)
-                    let term_id = terminal_id.to_string();
-                    drop(states);
-                    self.emit_exit_code_changed(&term_id, code);
+    pub fn process_data(&self, terminal_id: &str, data: impl AsRef<[u8]>) -> Vec<CommandBoundary> {
+        let states = self.terminal_states.read();
+        let Some(entry) = states.get(terminal_id) else {
+            return Vec::new();
+        };
+        let mut state = entry.lock();
+        let data = data.as_ref();
+        let mut marks = Vec::new();
+        state
+            .scanner
+            .observe(data, |body| marks.extend(boundary(body)));
+        let mut previous = state.last_exit_code;
+        let mut long_command = None;
+        for mark in &marks {
+            match mark {
+                CommandBoundary::Prompt => state.started = None,
+                CommandBoundary::Input => {}
+                CommandBoundary::Output => state.started = Some(Instant::now()),
+                CommandBoundary::Finished(code) => {
+                    if let Some(start) = state.started.take() {
+                        let elapsed = start.elapsed().as_millis() as u64;
+                        if elapsed > 10_000 {
+                            long_command = Some((*code, elapsed));
+                        }
+                    }
                 }
             }
         }
+        let mut codes: Vec<_> = marks
+            .iter()
+            .filter_map(|mark| match mark {
+                CommandBoundary::Finished(code) => Some(*code),
+                _ => None,
+            })
+            .collect();
+        if codes.is_empty() {
+            codes.extend(legacy_marker(data));
+        }
+        state.last_exit_code = codes.last().copied().or(previous);
+        drop(state);
+        drop(states);
+        if let Some((exit_code, duration_ms)) = long_command {
+            log::debug!("[pty] long command completed duration_ms={duration_ms}");
+            self.events.emit(TerminalEvent::LongCommandFinished {
+                terminal_id: terminal_id.to_owned(),
+                exit_code,
+                duration_ms,
+            });
+        }
+        for code in codes {
+            if previous != Some(code) {
+                self.emit_exit_code_changed(terminal_id, code);
+                previous = Some(code);
+            }
+        }
+        marks
     }
 
     /// Initialize tracking for a terminal
     ///
     /// Called when a new terminal is created.
     pub fn initialize_terminal(&self, terminal_id: &str) {
-        let state = ExitCodeState {
-            _terminal_id: terminal_id.to_string(),
-            last_exit_code: None,
-        };
+        let state = Mutex::new(ExitCodeState::default());
         self.terminal_states
             .write()
             .insert(terminal_id.to_string(), state);
@@ -121,7 +167,7 @@ impl ExitCodeTracker {
         self.terminal_states
             .read()
             .get(terminal_id)
-            .and_then(|s| s.last_exit_code)
+            .and_then(|s| s.lock().last_exit_code)
     }
 
     /// Emit exit code changed event
@@ -152,6 +198,55 @@ impl Clone for ExitCodeTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_live_long_command_emits_once_even_when_exit_code_repeats() {
+        let events = TerminalEventHub::standalone();
+        let mut rx = events.subscribe();
+        let tracker = ExitCodeTracker::new(events);
+        tracker.initialize_terminal("t");
+        tracker.process_data("t", "\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;C\x07");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TerminalEvent::ExitCodeChanged { .. })
+        ));
+        tracker.terminal_states.read()["t"].lock().started =
+            Some(Instant::now() - std::time::Duration::from_secs(11));
+        tracker.process_data("t", "\x1b]133;D;0\x1b\\\x1b]133;D;0\x07");
+        assert!(
+            matches!(rx.try_recv(), Ok(TerminalEvent::LongCommandFinished { duration_ms, .. }) if duration_ms >= 11_000)
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stream_handles_every_split_and_deduplicates_only_exit_events() {
+        use CommandBoundary::*;
+        let bytes = b"\x1b]133;A;foo\x07\x1b]133;B\x1b\\\x1b]133;C\x07\x1b]133;D;1\x1b\\\x1b]133;D;1\x07\x1b]133;D\x07";
+        for split in 0..=bytes.len() {
+            let events = TerminalEventHub::standalone();
+            let mut rx = events.subscribe();
+            let tracker = ExitCodeTracker::new(events);
+            tracker.initialize_terminal("a");
+            tracker.initialize_terminal("b");
+            let mut marks = tracker.process_data("a", &bytes[..split]);
+            assert!(tracker
+                .process_data("b", "\x07\x1b]133;D;bad\x07")
+                .is_empty());
+            marks.extend(tracker.process_data("a", &bytes[split..]));
+            assert_eq!(
+                marks,
+                [Prompt, Input, Output, Finished(1), Finished(1), Finished(0)]
+            );
+            for expected in [1, 0] {
+                assert!(
+                    matches!(rx.try_recv(), Ok(TerminalEvent::ExitCodeChanged { exit_code, .. }) if exit_code == expected)
+                );
+            }
+            assert!(rx.try_recv().is_err());
+            assert_eq!(tracker.get_exit_code("a"), Some(0));
+        }
+    }
 
     // Note: Full integration tests with AppHandle would require Tauri test utilities
     // These tests focus on the core parsing logic

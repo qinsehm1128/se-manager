@@ -115,7 +115,7 @@ describe('quick workspace dirty editor close', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(tabs()).toBe(0))
-    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited')
+    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited', 'same')
     await waitFor(() => expect(screen.queryByText('Unsaved Changes')).toBeNull())
   })
 

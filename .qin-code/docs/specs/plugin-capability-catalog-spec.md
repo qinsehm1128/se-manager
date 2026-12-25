@@ -429,7 +429,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 
 | op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
 |---|---|---|---|---|---|---|
-| se.terminal.spawn | terminal_spawn — commands.rs:442 | W | terminal | none | OPEN | in: `SpawnOptions{shell,cwd,env,conversationId,projectId,cols,rows,program,args,kind}` + `on_data:Channel<Response>`; out: `SpawnedTerminal`+`claim`. Streaming yes. Arbitrary `program`/`args` = direct exec; `kind:"ssh"|"project"` bypasses conversation-scope admission (commands.rs:529). |
+| se.terminal.spawn | terminal_spawn — commands.rs:442 | W | terminal | none | OPEN | in: `SpawnOptions{shell,cwd,env,conversationId,projectId,cols,rows,program,args,kind}` + `on_data:Channel<Response>`; out: `SpawnedTerminal`+`claim`. Streaming yes. Arbitrary `program`/`args` = direct exec; `kind:"ssh"|"project"` bypasses conversation-scope admission (commands.rs:529). Desktop renderer merges `env.SE_SHELL_INTEGRATION=0` when the `shellIntegration` setting is off (terminal-api.ts spawn facade); the browser/standalone spawn intent rejects `env` and instead carries one optional `shellIntegration` boolean that the host removes before intent validation. |
 | se.terminal.resume | terminal_resume — commands.rs:1131 | W | terminal | none | OPEN | `TerminalResumeRequest{terminalId,conversationId,lastSeq}` + channel → terminal cursor and replay + live bytes. The native grant contains a rotated claim used by the trusted renderer only. Plugin access must not return that credential. On desktop an owned quick terminal uses its entry ID as the PTY scope. Remote resume keeps the existing workspace authorization and does not grant this quick-terminal fallback. |
 | se.terminal.list | terminal_list — commands.rs:1076 | R | global | none | OPEN | → `TerminalStatus[]` for **all** live PTYs (id, cwd, project, conversation). Cross-session visibility. |
 | se.terminal.attach | terminal_attach — commands.rs:1110 | R | terminal | none | OPEN | in: `(terminalId, claim, lastSeq)` + channel; out: `TerminalAttachResult` + replayed then live raw bytes. Streaming yes. Wrong/missing claim ⇒ generic `UNAUTHORIZED`. |
@@ -461,11 +461,11 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 |---|---|---|---|---|---|---|
 | se.quick.list | quick_terminal_list — quick_terminal_commands.rs:59 | R | profile | none | OPEN | → `QuickTerminalRecord[]` (id, title, target, tabs). |
 | se.quick.create | quick_terminal_create — quick_terminal_commands.rs:66 | W | profile | none | OPEN | `{target, title?}` → `QuickTerminalRecord`. Creates the durable record + first shell. |
-| se.quick.open | quick_terminal_open — quick_terminal_commands.rs:74 | W | profile | none | OPEN | `{id, cols, rows, terminalId?}` → `QuickTerminalOpened{record, terminalId, claim?, spawned}`. Returns claim when it spawns; reuses a live PTY otherwise. |
+| se.quick.open | quick_terminal_open — quick_terminal_commands.rs:74 | W | profile | none | OPEN | `{id, cols, rows, terminalId?, shellIntegration?: boolean}` → `QuickTerminalOpened{record, terminalId, claim?, spawned}`. Returns claim when it spawns; reuses a live PTY otherwise. |
 | se.quick.rename | quick_terminal_rename — quick_terminal_commands.rs:82 | W | profile | none | OPEN | `{id, title}` → `QuickTerminalRecord`. Title capped 200 chars. |
 | se.quick.delete | quick_terminal_delete — quick_terminal_commands.rs:90 | D | profile | per-call | OPEN | `{id}` → `()`. Deletes the record **and** terminates its terminals. |
 | se.quick.close | quick_terminal_close — quick_terminal_commands.rs:98 | W | profile | none | OPEN | `{id}` → `QuickTerminalRecord`. Closes without deleting. |
-| se.quick.createTerminal | quick_terminal_create_terminal — quick_terminal_commands.rs:106 | W | profile | none | OPEN | `{id, cols, rows}` → `QuickTerminalOpened` (new tab + claim). |
+| se.quick.createTerminal | quick_terminal_create_terminal — quick_terminal_commands.rs:106 | W | profile | none | OPEN | `{id, cols, rows, shellIntegration?: boolean}` → `QuickTerminalOpened` (new tab + claim). |
 | se.quick.closeTerminal | quick_terminal_close_terminal — quick_terminal_commands.rs:114 | W | profile | none | OPEN | `{id, terminalId}` → `QuickTerminalRecord`. |
 
 #### Git (25)
@@ -599,6 +599,8 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 |---|---|---|---|---|
 | se.events.terminalOutput | Channel, not app-emit: commands.rs:444 (spawn), 973 (resume), 1114 (attach), 1247 (watch) | raw PTY bytes (`ArrayBuffer`), seq-ordered with ring replay | **very high** (unbounded bytes) — needs explicit subscribe + backpressure/throttle | terminal |
 | se.events.terminalExit | terminal_events.rs:195 (`"terminal-exit"`) | `{id, exitCode, signal}` | low (once per PTY) | terminal |
+| se.events.terminalLongCommandFinished | terminal_events.rs (`"terminal-long-command-finished"`, Web `long_command_finished`) | `{terminalId, exitCode, durationMs}`; live only, no command or output | low (>10s) | terminal |
+| se.events.terminalNotify | terminal_events.rs (`"terminal-notify"`, Web `notify`) | Live OSC 9/99/777 → attention. Plugin projection `{terminalId, source}` only; never forward untrusted title/body. | rate limited | terminal |
 | se.events.terminalCwdChanged | terminal_events.rs:199 | `{terminalId, cwd}` | medium (per prompt/cd) | terminal |
 | se.events.terminalGitBranchChanged | terminal_events.rs:206 | `{terminalId, branch}` | low | terminal |
 | se.events.terminalGitStatusChanged | terminal_events.rs:213 | `{terminalId, status}` | medium-high (polled per terminal) | terminal |
@@ -805,11 +807,14 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | settings.get | app-settings-store.ts:14 (+ `settings` :6) | R | settings/app doc | none | OPEN | renderer | Single settings blob. |
 | settings.set | app-settings-store.ts:25 (`updateSettings`) / :20 (`updateSetting`) | W | settings/app doc | none | OPEN | renderer | Field-whitelisted patch (includes `tabBarPosition`: `'top' \| 'left'`, default `'top'`). |
 | settings.reset | app-settings-store.ts:30 | W | settings/app doc | per-call | OPEN | renderer | Whole-blob revert to defaults. |
+| se.settings.terminalClipboard | types/settings.ts `confirmMultilinePaste`, `copyOnSelect`, `allowOsc52` | R/W | profile | grant | OPEN | renderer | Boolean preferences only, defaults true/false/false. OSC 52 is write-only, focused terminal, ≤64 KiB; clipboard contents never exposed. |
 | theme.set | theme-picker-store.ts:15-58 (`applyColorTheme` :47, :53) + hooks/use-color-theme.ts:19-44 | W | theme selection | none | OPEN | renderer | Resolves light/dark effective id. |
 | theme.list | theme-picker-store.ts:4-14 (state) | R | theme catalog | none | OPEN | renderer | Built-ins plus custom list. |
+| se.settings.terminalBackground | types/settings.ts `terminalBackground`, `terminalBackgroundOpacity`; terminal-background.ts `themes/terminal-background` | R/W | profile | grant | OPEN-REDACTED | renderer | Revision/null and opacity 0–25%; bounded static JPEG stored separately via persistenceApi on desktop and web. Project configured state only, no image data or file path. Uses DOM while active. |
 | theme.custom.write | lib/persistence-api.ts:26 (`themes/custom`) | W | themes/custom doc | per-call | OPEN | renderer | Import/delete a user theme rewrites the list; validate the token schema before writing. `dark.terminal` optionally holds the 16 exact ANSI colors plus `cursor`. The app also imports Ghostty and Alacritty schemes. |
 | shortcuts.set | keyboard-shortcuts-store.ts:45 (`updateShortcut`) | W | shortcuts doc | none | OPEN | renderer | Single binding override or unbind (`""`) across all 61 categorized built-in actions (`ShortcutCategory`) and plugin shortcuts. |
 | shortcuts.reset | keyboard-shortcuts-store.ts:46 / :47 | W | shortcuts doc | none | OPEN | renderer | One or all. |
+| se.terminal.search | WorkspaceLayout.tsx (`terminal:search`) → ConnectedTerminal.tsx | R | terminal | none | INTERNAL | renderer | `shortcuts.set` terminalSearch opens the local xterm search bar on the active terminal. Event carries only terminal record id; no query or matches leave the renderer. |
 | shortcuts.scheme.apply | keyboard-shortcuts-store.ts:51 (`applyScheme`) | W | shortcuts doc | none | OPEN | renderer | Switches the whole scheme. |
 | shortcuts.plugin.register | keyboard-shortcuts-store.ts:33 / :38 | W | plugin shortcut table | none | OPEN | renderer | Plugin-declared bindings with generation fencing; plugin-facing already. |
 
@@ -845,8 +850,10 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | editor.floating_preview | floating-doc-store.ts + FloatingDocPreview.tsx | R/W | floating document preview | none | OPEN | renderer | Manages floating doc list/mode (`collapsed`/`floating`/`fullscreen`), Markdown/HTML live preview and source editing, and workspace tab promotion. |
 | editor.recent_files | recent-files-store.ts (`paths`), persisted as `settings/recent-files` by use-recent-files.ts | R | recent files | none | OPEN | renderer | Up to 100 absolute paths of all projects, latest first. Discloses local paths. |
 | settings.external_file_routing | types/settings.ts + external-file-router.ts | R/W | settings/app doc | none | OPEN | renderer | Configures `externalFileDefaultProjectId`, `externalFileOpenTarget`, and `terminalFileOpenTarget` (covered by `settings.set` / `settings.changed`). |
+| settings.shell_integration | types/settings.ts (`shellIntegration`) + lib/shell-integration-env.ts + terminal-api.ts spawn facade | R/W | settings/app doc | none | OPEN | renderer | `shellIntegration` (default `true`): when off, every spawn tells the shared PTY manager to skip injecting the zsh/bash/fish integration script — as `env.SE_SHELL_INTEGRATION=0` on desktop, or as the `shellIntegration:false` field of the host-authorized remote spawn intent on browser/standalone. Read at spawn time via `settings.get`. |
 | terminal.open/select | terminal-store.ts:169 (`addTerminal`) / :166 (`selectTerminal`) | W | terminal list | none | OPEN | renderer | Spawn itself is `terminal_spawn` (A/B). |
 | terminal.close/reopen | terminal-store.ts:191 / :192 / :193 | W | one terminal view | none | OPEN | renderer | View lifecycle, not process kill. |
+| terminal.commandBlocks | components/terminal/command-blocks.ts | R | one terminal view | none | INTERNAL | renderer | xterm markers over `se.terminal.attach`; transient navigation, elapsed time, exit and user-triggered copy. No text in events. |
 | terminal.quick.adopt | terminal-store.ts:183 (`adoptQuickTerminal`) / :190 (`forgetQuickTerminal`) | W | quick terminal UI | none | OPEN | renderer | UI-side identity for a quick terminal. |
 | explorer.roots | file-explorer-store.ts:109 (state), :72-77 Root | R | explorer state | none | OPEN | renderer | Per-project roots. |
 | explorer.expand/select | file-explorer-store.ts:118 / :126-127 | W | explorer state | none | OPEN | renderer | |

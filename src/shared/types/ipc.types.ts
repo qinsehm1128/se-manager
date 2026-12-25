@@ -391,7 +391,7 @@ export type AcpInstallIpcChannels = {
 // Terminal data callback — receives binary data as Uint8Array (via Tauri Channel)
 // Previously received string via event emitter; migrated to binary Channel API in ADR-002.2
 export type TerminalDataCallback = (terminalId: string, data: Uint8Array) => void
-export type TerminalScopedDataCallback = (data: Uint8Array) => void
+export type TerminalScopedDataCallback = (data: Uint8Array, replay?: boolean) => void
 
 /**
  * Ownership handle for the single live writer of one PTY.
@@ -419,6 +419,12 @@ export type TerminalGitStatusChangedCallback = (
   status: GitStatus | null
 ) => void
 export type TerminalExitCodeChangedCallback = (terminalId: string, exitCode: number) => void
+export type LongCommandCallback = (terminalId: string, exitCode: number, durationMs: number) => void
+export type TerminalNotifyCallback = (
+  terminalId: string,
+  title: string | null,
+  body: string
+) => void
 /**
  * The child process set the window title via OSC 0/2. `title` is `null` when it
  * cleared the title. Distinct from the cwd-derived display title in the terminal
@@ -618,6 +624,8 @@ export interface TerminalApi {
   onGitStatusChanged: (callback: TerminalGitStatusChangedCallback) => () => void
   getGitStatus: (terminalId: string) => Promise<IpcResult<GitStatus | null>>
   onExitCodeChanged: (callback: TerminalExitCodeChangedCallback) => () => void
+  onLongCommandFinished?: (callback: LongCommandCallback) => () => void
+  onTerminalNotify?: (callback: TerminalNotifyCallback) => () => void
   getExitCode: (terminalId: string) => Promise<IpcResult<number | null>>
   onOscTitleChanged: (callback: TerminalOscTitleChangedCallback) => () => void
   updateOrphanDetection: (enabled: boolean, timeout: number | null) => Promise<IpcResult<void>>

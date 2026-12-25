@@ -1,5 +1,13 @@
 {
   "title": "终端",
+  "commands": {
+    "previous": "上一条提示符",
+    "next": "下一条提示符",
+    "copy": "复制命令输出",
+    "copyFailed": "无法复制命令输出",
+    "exit": "退出码 {{code}}",
+    "finished": "命令耗时 {{seconds}} 秒 · 退出码 {{code}}"
+  },
   "activity": "终端有活动",
   "agentState": {
     "working": "Agent 正在工作",
@@ -25,10 +33,17 @@
       "gitBash": "Git Bash"
     }
   },
+  "paste": {
+    "confirm": "粘贴多行文本？",
+    "warning": "终端可能立即执行其中的命令。"
+  },
   "search": {
     "label": "搜索终端",
     "placeholder": "搜索...",
-    "matchFound": "已找到匹配项",
+    "case": "区分大小写",
+    "regex": "正则表达式",
+    "invalidRegex": "正则表达式无效",
+    "failed": "搜索失败",
     "noMatches": "没有匹配项",
     "previous": "上一个匹配项（Shift+Enter）",
     "next": "下一个匹配项（Enter）",

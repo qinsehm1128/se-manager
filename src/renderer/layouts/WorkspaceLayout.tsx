@@ -2803,10 +2803,12 @@ export default function WorkspaceLayout(): React.JSX.Element {
       // ── Below this: only runs when NOT in input/editor ────────────────
       // Terminal search (Ctrl+F) - handled at pane level
       if (matchesShortcut(e, getActiveKey('terminalSearch'))) {
-        if (isInEditor) return
-        if (isWorkspaceRoute) {
-          e.preventDefault()
-          e.stopPropagation()
+        // The editor has its own find on the same key.
+        if (isInEditor || !isWorkspaceRoute) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (activeTab?.type === 'terminal' && canRunContextualShortcut('terminalSearch')) {
+          window.dispatchEvent(new CustomEvent('terminal:search', { detail: activeTab.terminalId }))
         }
         return
       }
@@ -3538,6 +3540,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
                 }
               }}
               placeholder={runtimeT('ssh', 'profile.password', 'Password')}
+              // biome-ignore lint/a11y/noAutofocus: SSH password prompt must receive keyboard input instead of the underlying terminal.
               autoFocus
               className="w-full px-3 py-1.5 text-sm bg-muted border border-border rounded focus:outline-none focus:ring-1 focus:ring-ring"
             />

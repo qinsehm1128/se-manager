@@ -1,11 +1,13 @@
 import { useEffect } from 'react'
 import { type PendingPermission, useAcpStore } from '@/features/agent-session/stores/acp-store'
 import { toast } from '@/hooks/use-toast'
+import { i18n } from '@/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { focusPaneSurface } from '@/lib/pane-navigation'
 import { sendDesktopNotification } from '@/lib/tauri-notification-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { getCurrentWindow } from '@/lib/tauri-window'
+import { terminalApi } from '@/lib/terminal-api'
 import {
   onTrayJumpToTerminal,
   type TrayStatusEntry,
@@ -37,6 +39,74 @@ export const JUMP_TO_NEXT_ATTENTION_EVENT = 'se:jump-to-next-attention'
 export const TOGGLE_ATTENTION_INBOX_EVENT = 'se:toggle-attention-inbox'
 
 const ACP_APPROVAL_ITEM_PREFIX = 'acp-approval:'
+
+function isTerminalInView(ptyId: string, terminalId: string): boolean {
+  if (!isWindowFocusedAndVisible()) return false
+  if (terminalId === useTerminalStore.getState().activeTerminalId) return true
+  // A focused split can have several terminals in view at once.
+  for (const pane of document.querySelectorAll<HTMLElement>('[data-visible-pty]')) {
+    if (pane.dataset.visiblePty === ptyId && pane.getClientRects().length) return true
+  }
+  return false
+}
+
+export function handleTerminalNotify(ptyId: string, title: string | null, body: string): void {
+  const terminal = useTerminalStore.getState().findTerminalByPtyId(ptyId)
+  if (!terminal || !body || isTerminalInView(ptyId, terminal.id)) return
+  const attention = useAttentionStore.getState()
+  const id = `shell-notify:${terminal.id}`
+  const previous = attention.items[id]
+  if (previous && Date.now() - previous.updatedAt < 1000) return
+  const item = attention.upsertItem({
+    id,
+    kind: 'done',
+    terminalId: terminal.id,
+    projectId: terminal.projectId ?? '',
+    worktreeId: terminal.worktreeId,
+    title: title || terminal.name,
+    detail: body,
+    read: false
+  })
+  void notifyAttentionWithFallback(item).catch(() => {
+    void logFrontendError({
+      level: 'warn',
+      source: 'attention',
+      message: 'Terminal notification failed'
+    })
+  })
+}
+
+// Only the host's live event can notify. xterm also parses transcripts,
+// reattached buffers and replay frames; none of those may dispatch attention.
+export function handleLongCommand(ptyId: string, exitCode: number, durationMs: number): void {
+  if (!Number.isFinite(durationMs) || durationMs <= 10_000) return
+  const store = useTerminalStore.getState()
+  const terminal = store.findTerminalByPtyId(ptyId)
+  if (!terminal) return
+  if (isTerminalInView(ptyId, terminal.id)) return
+  const attention = useAttentionStore.getState()
+  const item = attention.upsertItem({
+    id: `shell-command:${terminal.id}`,
+    kind: exitCode === 0 ? 'done' : 'error',
+    projectId: terminal.projectId ?? '',
+    terminalId: terminal.id,
+    worktreeId: terminal.worktreeId,
+    exitCode,
+    read: false,
+    title: i18n.t('commands.finished', {
+      ns: 'terminal',
+      seconds: Math.round(durationMs / 1000),
+      code: exitCode
+    })
+  })
+  void notifyAttentionWithFallback(item).catch(() => {
+    void logFrontendError({
+      level: 'warn',
+      source: 'attention',
+      message: 'Command notification failed'
+    })
+  })
+}
 
 type WebAudioContextCtor = new () => AudioContext
 
@@ -720,6 +790,8 @@ function startAttentionBridgeSingleton(): () => void {
   syncTrayStatusFromStores()
 
   // Store subscriptions (imperative — zero React re-renders in callers!)
+  const unsubLongCommand = terminalApi.onLongCommandFinished?.(handleLongCommand)
+  const unsubNotify = terminalApi.onTerminalNotify?.(handleTerminalNotify)
   const unsubHookStates = useAgentHookStateStore.subscribe((state, prev) => {
     if (state.states !== prev.states) {
       processHookStates(state.states)
@@ -768,6 +840,8 @@ function startAttentionBridgeSingleton(): () => void {
   return () => {
     unsubHookStates()
     unsubAcpPermissions()
+    unsubLongCommand?.()
+    unsubNotify?.()
     unsubTerminal()
     unsubAttention()
     unsubTrayJump()

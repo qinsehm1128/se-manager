@@ -314,6 +314,7 @@ mod tests {
             &handle,
             METHOD_OPEN,
             &OpenQuickTerminal {
+                shell_integration: None,
                 id: record.id,
                 cols: 80,
                 rows: 24,
@@ -328,6 +329,7 @@ mod tests {
             &handle,
             METHOD_OPEN,
             &OpenQuickTerminal {
+                shell_integration: None,
                 id: crate::quick_terminal::QuickTerminalId::new_v4(),
                 cols: 80,
                 rows: 24,

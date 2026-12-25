@@ -202,12 +202,12 @@
   },
   "tabs": {
     "savingFile": "正在保存文件",
+    "save": "保存",
     "reloadingFile": "正在重新加载文件",
     "saved": "{{name}} 已保存",
     "saveFailed": "保存 {{name}} 失败",
     "autoSaveFailed": "自动保存失败",
     "merged": "已合并外部更改并保存",
-    "save": "保存",
     "conflict": "文件更改有冲突",
     "reviewChanges": "查看差异（− 我的，+ 磁盘）",
     "takeDisk": "采用磁盘版本，放弃我的更改",

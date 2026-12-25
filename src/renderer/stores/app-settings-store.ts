@@ -49,6 +49,8 @@ export const useTerminalRenderer = () =>
 export const useTerminalScreenReaderMode = () =>
   useAppSettingsStore((state) => state.settings.terminalScreenReaderMode)
 export const useTerminalImages = () => useAppSettingsStore((state) => state.settings.terminalImages)
+export const useShellIntegration = () =>
+  useAppSettingsStore((state) => state.settings.shellIntegration)
 export const useMaxTerminalsPerProject = () =>
   useAppSettingsStore((state) => state.settings.maxTerminalsPerProject)
 export const useOrphanDetectionEnabled = () =>

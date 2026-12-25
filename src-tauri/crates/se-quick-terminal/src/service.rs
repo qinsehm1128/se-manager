@@ -188,6 +188,14 @@ impl QuickTerminalService {
 
     /// Reuse a specific owned live shell, or the first remaining live shell.
     pub async fn open(&self, request: OpenQuickTerminal) -> Result<QuickTerminalOpened> {
+        self.open_with_integration(request, true).await
+    }
+
+    pub async fn open_with_integration(
+        &self,
+        request: OpenQuickTerminal,
+        integrate: bool,
+    ) -> Result<QuickTerminalOpened> {
         let lock = self.lock_for(request.id);
         let _guard = lock.lock().await;
         self.retry_pending(request.id).await?;
@@ -208,7 +216,7 @@ impl QuickTerminalService {
                 spawned: false,
             });
         }
-        self.spawn_shell(record, request.cols, request.rows, "open")
+        self.spawn_shell(record, request.cols, request.rows, "open", integrate)
             .await
     }
 
@@ -219,12 +227,23 @@ impl QuickTerminalService {
         cols: u16,
         rows: u16,
     ) -> Result<QuickTerminalOpened> {
+        self.create_terminal_with_integration(id, cols, rows, true)
+            .await
+    }
+
+    pub async fn create_terminal_with_integration(
+        &self,
+        id: QuickTerminalId,
+        cols: u16,
+        rows: u16,
+        integrate: bool,
+    ) -> Result<QuickTerminalOpened> {
         let lock = self.lock_for(id);
         let _guard = lock.lock().await;
         self.retry_pending(id).await?;
         let mut record = self.stored_record(id)?;
         self.reconcile(&mut record).await?;
-        self.spawn_shell(record, cols, rows, "create_terminal")
+        self.spawn_shell(record, cols, rows, "create_terminal", integrate)
             .await
     }
 
@@ -234,6 +253,7 @@ impl QuickTerminalService {
         cols: u16,
         rows: u16,
         operation: &str,
+        integrate: bool,
     ) -> Result<QuickTerminalOpened> {
         if cols == 0 || rows == 0 {
             return Err(QuickTerminalError::InvalidTarget(
@@ -261,7 +281,8 @@ impl QuickTerminalService {
                     cols: Some(cols),
                     rows: Some(rows),
                     ..Default::default()
-                },
+                }
+                .with_shell_integration(integrate),
                 None,
             )
             .await

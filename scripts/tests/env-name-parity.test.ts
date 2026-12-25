@@ -226,6 +226,10 @@ const POST_FREEZE_ENV_SUFFIXES = [
   'SPRING_SNAPPY',
   // Explicit `tailscale` CLI path for tailnet discovery (GUI apps lack PATH).
   'TAILSCALE_PATH',
+  // Shell integration switch, and the originals its startup files restore.
+  'SHELL_INTEGRATION',
+  'HOME',
+  'ZDOTDIR',
   // Idle agent reaping, and what worktree setup scripts receive.
   'ACP_IDLE_REAP_SECS',
   'ROOT_PATH',

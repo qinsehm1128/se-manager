@@ -50,6 +50,12 @@ pub enum TerminalEvent {
         terminal_id: String,
         exit_code: i32,
     },
+    /// Live only: never reconstructed from the replay log or stored in a snapshot.
+    LongCommandFinished {
+        terminal_id: String,
+        exit_code: i32,
+        duration_ms: u64,
+    },
     /// The child set the window title via OSC 0/2. Distinct from the
     /// cwd-derived display title in the terminal catalog: this is what the
     /// program running in the terminal calls itself, which is how an agent
@@ -63,6 +69,16 @@ pub enum TerminalEvent {
     ProgramStatusChanged {
         terminal_id: String,
         update: Option<ProgramStatusUpdate>,
+    },
+    /// Live only: never reconstructed from the replay log or stored in a
+    /// snapshot. The child raised a desktop-style notification through OSC 9,
+    /// OSC 99 or OSC 777. `title` is absent for OSC 9 and for OSC 99 bodies
+    /// without a `title`; `body` is never empty.
+    Notify {
+        terminal_id: String,
+        source: NotifySource,
+        title: Option<String>,
+        body: String,
     },
     Spawned {
         terminal_id: String,
@@ -89,12 +105,26 @@ impl TerminalEvent {
             | Self::GitBranchChanged { terminal_id, .. }
             | Self::GitStatusChanged { terminal_id, .. }
             | Self::ExitCodeChanged { terminal_id, .. }
+            | Self::LongCommandFinished { terminal_id, .. }
             | Self::OscTitleChanged { terminal_id, .. }
             | Self::ProgramStatusChanged { terminal_id, .. }
+            | Self::Notify { terminal_id, .. }
             | Self::Spawned { terminal_id, .. }
             | Self::DisplayModeChanged { terminal_id, .. } => terminal_id,
         }
     }
+}
+
+/// Which OSC sequence carried a notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifySource {
+    /// `OSC 9 ; message` (ConEmu, WezTerm).
+    Osc9,
+    /// `OSC 99 ; [title=…] ; message` (iTerm2) or `OSC 99 ; notify ; TITLE ; message`.
+    Osc99,
+    /// `OSC 777 ; notify ; TITLE ; message` (Terminator, urxvt, kitty).
+    Osc777,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -175,8 +205,10 @@ impl TerminalEventHub {
                 | TerminalEvent::GitBranchChanged { terminal_id, .. }
                 | TerminalEvent::GitStatusChanged { terminal_id, .. }
                 | TerminalEvent::ExitCodeChanged { terminal_id, .. }
+                | TerminalEvent::LongCommandFinished { terminal_id, .. }
                 | TerminalEvent::OscTitleChanged { terminal_id, .. }
                 | TerminalEvent::ProgramStatusChanged { terminal_id, .. }
+                | TerminalEvent::Notify { terminal_id, .. }
                 | TerminalEvent::Spawned { terminal_id, .. }
                 | TerminalEvent::DisplayModeChanged { terminal_id, .. } => terminal_id.clone(),
             };
@@ -201,7 +233,9 @@ impl TerminalEventHub {
                     snapshot.program_status = update.clone()
                 }
                 TerminalEvent::Spawned { cwd, .. } => snapshot.cwd = Some(cwd.clone()),
-                TerminalEvent::DisplayModeChanged { .. } => {}
+                TerminalEvent::DisplayModeChanged { .. }
+                | TerminalEvent::LongCommandFinished { .. }
+                | TerminalEvent::Notify { .. } => {}
             }
         }
         let _ = self.tx.send(event.clone());
@@ -242,6 +276,14 @@ impl TerminalEventHub {
                 "terminal-exit-code-changed",
                 serde_json::json!({ "terminalId": terminal_id, "exitCode": exit_code }),
             ),
+            TerminalEvent::LongCommandFinished {
+                terminal_id,
+                exit_code,
+                duration_ms,
+            } => (
+                "terminal-long-command-finished",
+                serde_json::json!({ "terminalId": terminal_id, "exitCode": exit_code, "durationMs": duration_ms }),
+            ),
             TerminalEvent::OscTitleChanged { terminal_id, title } => (
                 "terminal-osc-title-changed",
                 serde_json::json!({ "terminalId": terminal_id, "oscTitle": title }),
@@ -252,6 +294,15 @@ impl TerminalEventHub {
             } => (
                 "terminal-program-status-changed",
                 serde_json::json!({ "terminalId": terminal_id, "programStatus": update }),
+            ),
+            TerminalEvent::Notify {
+                terminal_id,
+                source,
+                title,
+                body,
+            } => (
+                "terminal-notify",
+                serde_json::json!({ "terminalId": terminal_id, "source": source, "title": title, "body": body }),
             ),
             TerminalEvent::Spawned {
                 terminal_id,
@@ -361,5 +412,58 @@ mod tests {
         });
         assert_eq!(rx.try_recv().unwrap().terminal_id(), "t1");
         assert_eq!(hub.snapshot("t1").cwd.as_deref(), Some("/tmp"));
+    }
+
+    #[test]
+    fn notify_reaches_the_desktop_sink_and_web_payload_without_a_snapshot() {
+        let sink = Arc::new(RecordingSink::default());
+        let hub = TerminalEventHub::desktop(sink.clone());
+        let mut rx = hub.subscribe();
+        hub.emit(TerminalEvent::Notify {
+            terminal_id: "t1".into(),
+            source: NotifySource::Osc777,
+            title: Some("Done".into()),
+            body: "exit 0".into(),
+        });
+        // Desktop (Tauri) event: camelCase payload.
+        assert_eq!(
+            sink.0.lock().as_slice(),
+            [(
+                "terminal-notify".to_string(),
+                serde_json::json!({ "terminalId": "t1", "source": "osc777", "title": "Done", "body": "exit 0" })
+            )]
+        );
+        // Standalone/web (core IPC, WebSocket) payload: snake_case fields, `type` tag.
+        let event = rx.try_recv().unwrap();
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "type": "notify",
+                "terminal_id": "t1",
+                "source": "osc777",
+                "title": "Done",
+                "body": "exit 0"
+            })
+        );
+        // Live only: nothing retained for late attachers.
+        let snapshot = hub.snapshot("t1");
+        assert!(snapshot.cwd.is_none());
+        assert!(snapshot.program_status.is_none());
+        assert!(snapshot.osc_title.is_none());
+        assert!(!snapshot.exited);
+    }
+
+    #[test]
+    fn notify_source_serializes_as_snake_case() {
+        for (source, name) in [
+            (NotifySource::Osc9, "osc9"),
+            (NotifySource::Osc99, "osc99"),
+            (NotifySource::Osc777, "osc777"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(source).unwrap(),
+                serde_json::Value::String(name.to_string())
+            );
+        }
     }
 }

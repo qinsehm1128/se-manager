@@ -1,5 +1,13 @@
 {
   "title": "Terminal",
+  "commands": {
+    "previous": "Previous prompt",
+    "next": "Next prompt",
+    "copy": "Copy command output",
+    "copyFailed": "Could not copy command output",
+    "exit": "Exit {{code}}",
+    "finished": "Command finished in {{seconds}}s · Exit {{code}}"
+  },
   "activity": "Terminal has activity",
   "agentState": {
     "working": "Agent is working",
@@ -25,10 +33,17 @@
       "gitBash": "Git Bash"
     }
   },
+  "paste": {
+    "confirm": "Paste multiple lines?",
+    "warning": "The terminal may run commands immediately."
+  },
   "search": {
     "label": "Search terminal",
     "placeholder": "Search...",
-    "matchFound": "Match found",
+    "case": "Match case",
+    "regex": "Regular expression",
+    "invalidRegex": "Invalid regular expression",
+    "failed": "Search failed",
     "noMatches": "No matches",
     "previous": "Previous match (Shift+Enter)",
     "next": "Next match (Enter)",

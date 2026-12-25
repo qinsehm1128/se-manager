@@ -2,10 +2,18 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::{TerminalEvent, TerminalEventHub};
 
 const POLL_INTERVAL_MS: u64 = 500;
+
+/// How long an OSC 7 report from the shell stays authoritative over the
+/// process-CWD poll. Refreshed by every report, so a shell with integration
+/// keeps the path exactly as the user typed it instead of flipping with the
+/// resolved path the OS reports (`/tmp` vs `/private/tmp` on macOS). Once the
+/// shell stops reporting, the poll takes over again.
+const OSC_CWD_TRUST: Duration = Duration::from_secs(30);
 
 /// State for tracking a single terminal's CWD
 #[derive(Clone, Debug)]
@@ -13,6 +21,8 @@ struct CwdState {
     terminal_id: String,
     pid: u32,
     last_known_cwd: String,
+    /// Deadline until which the poller must not override an OSC 7 report.
+    osc_trusted_until: Option<Instant>,
 }
 
 /// Tracks the current working directory (CWD) of terminal processes.
@@ -127,6 +137,7 @@ impl CwdTracker {
             terminal_id: terminal_id.to_string(),
             pid,
             last_known_cwd: initial_cwd.to_string(),
+            osc_trusted_until: None,
         };
 
         {
@@ -145,6 +156,39 @@ impl CwdTracker {
     pub fn stop_tracking(&self, terminal_id: &str) {
         let mut terminals = self.tracked_terminals.write();
         terminals.remove(terminal_id);
+    }
+
+    /// Folds a directory the shell reported itself (OSC 7) into the same
+    /// state the poller maintains, so both sources agree on one cwd.
+    ///
+    /// Updates `last_known_cwd`, notifies the git tracker and emits
+    /// `CwdChanged` only when the directory actually changed. While tracked,
+    /// the poller leaves this terminal alone for [`OSC_CWD_TRUST`].
+    ///
+    /// Returns `true` when the terminal is tracked and the cwd changed.
+    pub fn report_observed_cwd(&self, terminal_id: &str, cwd: &str) -> bool {
+        let mut terminals = self.tracked_terminals.write();
+        let Some(state) = terminals.get_mut(terminal_id) else {
+            return false;
+        };
+        state.osc_trusted_until = Some(Instant::now() + OSC_CWD_TRUST);
+        if state.last_known_cwd == cwd {
+            return false;
+        }
+        state.last_known_cwd = cwd.to_string();
+        drop(terminals);
+        self.announce_cwd(terminal_id, cwd);
+        true
+    }
+
+    fn announce_cwd(&self, terminal_id: &str, cwd: &str) {
+        if let Some(git) = self.git_tracker.read().as_ref().and_then(|g| g.upgrade()) {
+            git.update_terminal_cwd(terminal_id, cwd.to_string());
+        }
+        self.events.emit(TerminalEvent::CwdChanged {
+            terminal_id: terminal_id.to_string(),
+            cwd: cwd.to_string(),
+        });
     }
 
     /// Gets the last known CWD for a terminal.
@@ -236,44 +280,61 @@ impl CwdTracker {
                 // Increment poll counter for testing/debugging
                 poll_count.fetch_xor(true, Ordering::Relaxed);
 
-                // Collect terminal IDs and PIDs to avoid holding the write lock during detection
-                let snapshots: Vec<(String, u32)> = {
-                    let terminals = tracked.read();
-                    terminals
-                        .values()
-                        .map(|state| (state.terminal_id.clone(), state.pid))
-                        .collect()
-                };
-
-                // Check each terminal's CWD
-                for (terminal_id, pid) in snapshots {
-                    if let Some(new_cwd) = Self::detect_cwd(pid) {
-                        let mut terminals = tracked.write();
-
-                        if let Some(state) = terminals.get_mut(&terminal_id) {
-                            // Only emit event if CWD actually changed
-                            if state.last_known_cwd != new_cwd {
-                                state.last_known_cwd = new_cwd.clone();
-                                if let Some(git) =
-                                    git_tracker.read().as_ref().and_then(|g| g.upgrade())
-                                {
-                                    git.update_terminal_cwd(&terminal_id, new_cwd.clone());
-                                }
-
-                                events.emit(TerminalEvent::CwdChanged {
-                                    terminal_id: terminal_id.clone(),
-                                    cwd: new_cwd,
-                                });
-                            }
-                        }
-                    }
-                }
+                Self::poll_pass(&tracked, &git_tracker, &events);
             }
         });
 
         // Store the handle using RwLock write lock
         let mut poll_handle_guard = poll_handle.write();
         *poll_handle_guard = Some(handle);
+    }
+
+    /// One poll pass over every tracked terminal. No lock is held while the
+    /// git tracker or the event hub is called.
+    fn poll_pass(
+        tracked: &Arc<RwLock<HashMap<String, CwdState>>>,
+        git_tracker: &Arc<RwLock<Option<std::sync::Weak<super::git_tracker::GitTracker>>>>,
+        events: &TerminalEventHub,
+    ) {
+        // Collect terminal IDs and PIDs to avoid holding the write lock during detection
+        let snapshots: Vec<(String, u32)> = {
+            let terminals = tracked.read();
+            terminals
+                .values()
+                .map(|state| (state.terminal_id.clone(), state.pid))
+                .collect()
+        };
+
+        for (terminal_id, pid) in snapshots {
+            let Some(new_cwd) = Self::detect_cwd(pid) else {
+                continue;
+            };
+            let mut terminals = tracked.write();
+            let Some(state) = terminals.get_mut(&terminal_id) else {
+                continue;
+            };
+            // Only emit event if CWD actually changed
+            if state.last_known_cwd == new_cwd {
+                continue;
+            }
+            // The shell told us where it is; let that stand.
+            if state
+                .osc_trusted_until
+                .is_some_and(|deadline| deadline > Instant::now())
+            {
+                continue;
+            }
+            state.last_known_cwd = new_cwd.clone();
+            drop(terminals);
+            if let Some(git) = git_tracker.read().as_ref().and_then(|g| g.upgrade()) {
+                git.update_terminal_cwd(&terminal_id, new_cwd.clone());
+            }
+
+            events.emit(TerminalEvent::CwdChanged {
+                terminal_id: terminal_id.clone(),
+                cwd: new_cwd,
+            });
+        }
     }
 
     /// Stops the polling loop.
@@ -311,6 +372,33 @@ impl CwdTracker {
     pub fn take_poll_count(&self) -> bool {
         self.poll_count.fetch_and(false, Ordering::Relaxed)
     }
+
+    /// Whether an OSC 7 report currently outranks the poll for this terminal.
+    #[cfg(test)]
+    pub fn osc_trusted(&self, terminal_id: &str) -> bool {
+        self.tracked_terminals
+            .read()
+            .get(terminal_id)
+            .is_some_and(|state| {
+                state
+                    .osc_trusted_until
+                    .is_some_and(|deadline| deadline > Instant::now())
+            })
+    }
+
+    /// Closes the OSC 7 trust window for this terminal (for testing).
+    #[cfg(test)]
+    pub fn expire_osc_trust(&self, terminal_id: &str) {
+        if let Some(state) = self.tracked_terminals.write().get_mut(terminal_id) {
+            state.osc_trusted_until = None;
+        }
+    }
+
+    /// Runs one poll pass synchronously (for testing).
+    #[cfg(test)]
+    pub fn poll_once(&self) {
+        Self::poll_pass(&self.tracked_terminals, &self.git_tracker, &self.events);
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +433,7 @@ mod tests {
             terminal_id: "test-term".to_string(),
             pid: 1234,
             last_known_cwd: "/home/user".to_string(),
+            osc_trusted_until: None,
         };
 
         assert_eq!(state.terminal_id, "test-term");
@@ -456,5 +545,65 @@ mod tests {
         }
 
         assert!(!poll_executed);
+    }
+
+    // OSC 7 merge: the shell-reported cwd shares state with the poller.
+
+    #[tokio::test]
+    async fn report_observed_cwd_emits_once_and_trusts_the_shell_over_the_poll() {
+        let events = TerminalEventHub::standalone();
+        let mut rx = events.subscribe();
+        let tracker = CwdTracker::new(events);
+        tracker.stop_polling();
+        tracker.start_tracking("t", std::process::id(), "/start");
+
+        assert!(tracker.report_observed_cwd("t", "/tmp/我的 dir"));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TerminalEvent::CwdChanged { cwd, .. }) if cwd == "/tmp/我的 dir"
+        ));
+        assert_eq!(tracker.get_cwd("t").as_deref(), Some("/tmp/我的 dir"));
+        assert!(tracker.osc_trusted("t"));
+
+        // Same directory again: no change, no event.
+        assert!(!tracker.report_observed_cwd("t", "/tmp/我的 dir"));
+        assert!(rx.try_recv().is_err());
+
+        // The real process cwd differs from the reported one; the poll must
+        // not undo the shell's answer while the trust window is open.
+        tracker.poll_once();
+        assert_eq!(tracker.get_cwd("t").as_deref(), Some("/tmp/我的 dir"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn report_observed_cwd_for_an_untracked_terminal_is_ignored() {
+        let events = TerminalEventHub::standalone();
+        let mut rx = events.subscribe();
+        let tracker = CwdTracker::new(events);
+        assert!(!tracker.report_observed_cwd("ghost", "/tmp"));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(tracker.get_cwd("ghost"), None);
+    }
+
+    #[tokio::test]
+    async fn poll_takes_over_again_after_the_trust_window_expires() {
+        let events = TerminalEventHub::standalone();
+        let mut rx = events.subscribe();
+        let tracker = CwdTracker::new(events);
+        tracker.stop_polling();
+        tracker.start_tracking("t", std::process::id(), "/start");
+        assert!(tracker.report_observed_cwd("t", "/reported"));
+        assert!(rx.try_recv().is_ok());
+        tracker.expire_osc_trust("t");
+        assert!(!tracker.osc_trusted("t"));
+        // With the window closed the real process cwd wins again.
+        tracker.poll_once();
+        let real = tracker.get_cwd("t").unwrap();
+        assert_ne!(real, "/reported");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TerminalEvent::CwdChanged { cwd, .. }) if cwd == real
+        ));
     }
 }
