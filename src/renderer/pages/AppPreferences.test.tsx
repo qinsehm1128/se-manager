@@ -332,6 +332,26 @@ describe('AppPreferences settings controls', () => {
     })
   })
 
+  it('offers a reset only on changed rows and puts the default back', async () => {
+    renderPage()
+
+    const size = await screen.findByLabelText('Sidebar text size')
+    const row = size.closest('[data-settings-row]') as HTMLElement
+    expect(row).not.toBeNull()
+    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+
+    const changed = DEFAULT_APP_SETTINGS.sidebarFontSize + 1
+    fireEvent.change(size, { target: { value: String(changed) } })
+    fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.sidebarFontSize).toBe(
+        DEFAULT_APP_SETTINGS.sidebarFontSize
+      )
+    })
+    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
   it('configures floating ball visibility and glow intensity from Appearance preferences', async () => {
     renderPage()
 
@@ -977,23 +997,11 @@ describe('AppPreferences updates and runtime grouping', () => {
   }
 
   it.each([
-    {
-      language: 'en' as const,
-      updatesTitle: 'Updates & runtime status',
-      privacyTitle: 'Privacy & data',
-      diagnosticsTitle: 'Diagnostics & reset'
-    },
-    {
-      language: 'zh-CN' as const,
-      updatesTitle: '更新与运行状态',
-      privacyTitle: '隐私与数据',
-      diagnosticsTitle: '诊断与重置'
-    }
+    { language: 'en' as const, systemTitle: 'System' },
+    { language: 'zh-CN' as const, systemTitle: '系统' }
   ])('keeps updates and runtime adjacent under the localized $language group', async ({
     language,
-    updatesTitle,
-    privacyTitle,
-    diagnosticsTitle
+    systemTitle
   }) => {
     const { container, coreRuntimeApi, i18n } = await renderHostPage({ language })
     const nav = screen.getByRole('navigation', {
@@ -1012,26 +1020,21 @@ describe('AppPreferences updates and runtime grouping', () => {
       i18n.t('categories.privacy', { ns: 'settings' })
     )
 
+    const systemGroup = within(nav).getByText(systemTitle).parentElement
+    expect(updatesButton.parentElement).toBe(systemGroup)
+    expect(runtimeButton.parentElement).toBe(systemGroup)
+
     const updates = getSection(container, 'updates')
     const runtime = getSection(container, 'runtime')
-    expect(updates.previousElementSibling).toHaveAttribute('data-settings-divider', 'true')
-    expect(updates.previousElementSibling).toHaveTextContent(updatesTitle)
-    // Immediate element siblings, not merely the same section ordering: a
-    // divider or unrelated node between these two must fail this regression.
+    // Immediate element siblings, not merely the same section ordering: an
+    // unrelated node between these two must fail this regression.
     expect(updates.nextElementSibling).toBe(runtime)
-    expect(runtime.previousElementSibling).toBe(updates)
-    expect(runtime.nextElementSibling).toHaveAttribute('data-settings-divider', 'true')
-    expect(runtime.nextElementSibling).toHaveTextContent(privacyTitle)
-    expect(runtime.nextElementSibling?.nextElementSibling).toBe(getSection(container, 'privacy'))
+    expect(runtime.nextElementSibling).toBe(getSection(container, 'privacy'))
     expect(getSection(container, 'privacy').nextElementSibling).toBe(
       getSection(container, 'data-migration')
     )
-    expect(getSection(container, 'diagnostics').previousElementSibling).toHaveAttribute(
-      'data-settings-divider',
-      'true'
-    )
-    expect(getSection(container, 'diagnostics').previousElementSibling).toHaveTextContent(
-      diagnosticsTitle
+    expect(getSection(container, 'data-migration').nextElementSibling).toBe(
+      getSection(container, 'diagnostics')
     )
     await waitFor(() => expect(coreRuntimeApi.status).toHaveBeenCalled())
     expect(coreRuntimeApi.restartCore).not.toHaveBeenCalled()
@@ -1072,28 +1075,23 @@ describe('AppPreferences updates and runtime grouping', () => {
     }
   })
 
-  it('keeps the privacy/data group when only data migration is available', async () => {
+  it('lists data migration without privacy when only data migration is available', async () => {
     const { container } = await renderHostPage({ platform: 'Linux x86_64' })
     expect(container.querySelector('[data-settings-section="privacy"]')).not.toBeInTheDocument()
     const migration = getSection(container, 'data-migration')
-    expect(migration.previousElementSibling).toHaveAttribute('data-settings-divider', 'true')
-    expect(migration.previousElementSibling).toHaveTextContent('Privacy & data')
-    expect(migration.previousElementSibling?.previousElementSibling).toBe(
-      getSection(container, 'runtime')
-    )
+    expect(migration.previousElementSibling).toBe(getSection(container, 'runtime'))
+    const nav = screen.getByRole('navigation', { name: 'Settings categories' })
+    expect(within(nav).getByRole('button', { name: 'Data migration' })).toBeInTheDocument()
+    expect(within(nav).queryByRole('button', { name: /privacy/i })).not.toBeInTheDocument()
     expect(getSection(container, 'updates').nextElementSibling).toBe(
       getSection(container, 'runtime')
     )
   })
 
-  it('keeps the privacy/data group when only macOS privacy is available', async () => {
+  it('lists macOS privacy without data migration when only privacy is available', async () => {
     const { container, coreRuntimeApi } = await renderHostPage({ desktop: false })
     const privacy = getSection(container, 'privacy')
-    expect(privacy.previousElementSibling).toHaveAttribute('data-settings-divider', 'true')
-    expect(privacy.previousElementSibling).toHaveTextContent('Privacy & data')
-    expect(privacy.previousElementSibling?.previousElementSibling).toBe(
-      getSection(container, 'updates')
-    )
+    expect(privacy.previousElementSibling).toBe(getSection(container, 'updates'))
     expect(
       container.querySelector('[data-settings-section="data-migration"]')
     ).not.toBeInTheDocument()
@@ -1149,25 +1147,19 @@ describe('AppPreferences updates and runtime grouping', () => {
   it.each([
     'updates',
     'runtime'
-  ] as const)('keeps browser updates available without runtime or empty privacy groups for a %s link', async (section) => {
+  ] as const)('keeps browser updates available without runtime or privacy pages for a %s link', async (section) => {
     const { container, coreRuntimeApi, i18n, search } = await renderHostPage({
       desktop: false,
       platform: 'Linux x86_64',
       section
     })
     const updates = getSection(container, 'updates')
-    expect(updates.previousElementSibling).toHaveTextContent('Updates & runtime status')
-    expect(updates.nextElementSibling).toHaveAttribute('data-settings-divider', 'true')
-    expect(updates.nextElementSibling).toHaveTextContent('Diagnostics & reset')
-    expect(updates.nextElementSibling?.nextElementSibling).toBe(
-      getSection(container, 'diagnostics')
-    )
+    expect(updates.nextElementSibling).toBe(getSection(container, 'diagnostics'))
     expect(container.querySelector('[data-settings-section="runtime"]')).not.toBeInTheDocument()
     expect(container.querySelector('[data-settings-section="privacy"]')).not.toBeInTheDocument()
     expect(
       container.querySelector('[data-settings-section="data-migration"]')
     ).not.toBeInTheDocument()
-    expect(screen.queryByText('Privacy & data')).not.toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: 'Settings categories' })
     expect(
       within(nav).getByRole('button', {

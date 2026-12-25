@@ -1,53 +1,48 @@
-import { Search, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type SettingsSearchEntry, searchSettings } from '@/lib/settings-search'
 import { cn } from '@/lib/utils'
 
-/** A settings category shown in the left sidebar. */
+/** A settings page listed in the left sidebar. */
 export interface SettingsCategory {
-  /** Stable id; also used as the scroll anchor target (`data-settings-section`). */
+  /** Stable id; also the `?section=` deep link and `data-settings-section` value. */
   id: string
   /** Sidebar label. */
   label: string
   /** Optional icon rendered before the label. */
   icon?: React.ReactNode
+  /** Heading this page is listed under; adjacent pages with the same group share it. */
+  group?: string
 }
 
 interface SettingsLayoutProps {
-  /** Categories to render in the sidebar, in display order. */
+  /** Pages to list in the sidebar, in display order. */
   categories: SettingsCategory[]
-  /** Flat search index across every category. */
+  /** Flat search index across every page. */
   searchIndex: readonly SettingsSearchEntry[]
-  /**
-   * Section content. Each section must be wrapped so its root carries
-   * `data-settings-section="<categoryId>"` — use {@link SettingsSection}.
-   */
+  /** Page content: one {@link SettingsSection} per category. */
   children: React.ReactNode
   /** Optional extra content rendered at the bottom of the sidebar. */
   sidebarFooter?: React.ReactNode
-  /** Category to scroll to when the page opens, e.g. from a deep link. */
+  /** Page to open, e.g. from a deep link. */
   initialSectionId?: string
-  /** Changes on every navigation so a repeated ?section= link scrolls again. */
+  /** Changes on every navigation so a repeated ?section= link opens its page again. */
   sectionRequestKey?: string
 }
 
-/**
- * Wrapper for a single settings section. Tags the section with its category id
- * so {@link SettingsLayout} can scroll to it and track the active category via
- * scroll-spy. The `id` doubles as a stable DOM id (`settings-section-<id>`) for
- * anchor-based navigation.
- */
-export function SettingsDivider({ label }: { label?: string }): React.JSX.Element {
-  return (
-    <div className="flex items-center gap-3 py-2" data-settings-divider="true">
-      <span className="h-px flex-1 bg-border/70" aria-hidden="true" />
-      {label ? <span className="text-2xs font-medium text-muted-foreground">{label}</span> : null}
-      <span className="h-px flex-1 bg-border/70" aria-hidden="true" />
-    </div>
-  )
+interface PageTarget {
+  id: string
+  /** Element inside the page to land on; the page's top when omitted. */
+  anchorId?: string
 }
 
+const ActivePageContext = createContext<string | undefined>(undefined)
+
+/**
+ * One settings page. Inactive pages are hidden, not unmounted, so half-typed
+ * forms survive moving between pages.
+ */
 export function SettingsSection({
   id,
   children,
@@ -57,11 +52,16 @@ export function SettingsSection({
   children: React.ReactNode
   className?: string
 }): React.JSX.Element {
+  const activeId = useContext(ActivePageContext)
   return (
     <section
       id={`settings-section-${id}`}
       data-settings-section={id}
-      className={cn('scroll-mt-4', className)}
+      className={cn(
+        'scroll-mt-6',
+        className,
+        activeId !== undefined && activeId !== id && 'hidden'
+      )}
     >
       {children}
     </section>
@@ -69,14 +69,9 @@ export function SettingsSection({
 }
 
 /**
- * Shared settings shell: a left sidebar listing categories with the active one
- * highlighted, a fuzzy search box, and a scrollable content area. Clicking a
- * category (or selecting a search result) scrolls the matching section into
- * view; scroll-spy keeps the active category in sync while the user scrolls.
- *
- * The content remains a single scrollable column (scroll-spy navigation rather
- * than show-one-at-a-time) so the existing save bar and unsaved-changes guard
- * in ProjectSettings keep working unchanged.
+ * Shared settings shell: grouped pages and a search box on the left, the open
+ * page on the right. Below `md` the two take turns: the list fills the width,
+ * and a page opens over it with a way back.
  */
 export function SettingsLayout({
   categories,
@@ -88,122 +83,80 @@ export function SettingsLayout({
 }: SettingsLayoutProps): React.JSX.Element {
   const { t } = useTranslation('settings')
   const contentRef = useRef<HTMLDivElement | null>(null)
-  const [activeId, setActiveId] = useState<string | undefined>(categories[0]?.id)
+  const navRef = useRef<HTMLElement | null>(null)
+  const isListed = (id: string | undefined): id is string =>
+    id !== undefined && categories.some((category) => category.id === id)
+
+  const [target, setTarget] = useState<PageTarget | undefined>(() =>
+    isListed(initialSectionId) ? { id: initialSectionId } : undefined
+  )
+  const [isListOpen, setIsListOpen] = useState(target === undefined)
   const [query, setQuery] = useState('')
-  // While a programmatic scroll is in flight, suppress scroll-spy so the active
-  // highlight follows the click target rather than intermediate sections.
-  const programmaticScrollRef = useRef(false)
-  const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const results = useMemo(() => searchSettings(query, searchIndex), [query, searchIndex])
-  const isSearching = query.trim().length > 0
-
-  const scrollToSection = useCallback((id: string, anchorId?: string) => {
-    const root = contentRef.current
-    if (!root) return
-
-    const target =
-      (anchorId && root.querySelector<HTMLElement>(`#${CSS.escape(anchorId)}`)) ||
-      root.querySelector<HTMLElement>(`[data-settings-section="${CSS.escape(id)}"]`)
-    if (!target) return
-
-    programmaticScrollRef.current = true
-    if (programmaticTimerRef.current) clearTimeout(programmaticTimerRef.current)
-    programmaticTimerRef.current = setTimeout(() => {
-      programmaticScrollRef.current = false
-    }, 600)
-
-    setActiveId(id)
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [])
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: sectionRequestKey re-triggers the scroll for a repeated link to the same section.
-  useEffect(() => {
-    if (initialSectionId) scrollToSection(initialSectionId)
-  }, [initialSectionId, sectionRequestKey, scrollToSection])
-
-  // Scroll-spy: highlight the section nearest the top of the viewport.
-  useEffect(() => {
-    const root = contentRef.current
-    if (!root || categories.length === 0) return
-
-    const sections = Array.from(root.querySelectorAll<HTMLElement>('[data-settings-section]'))
-    if (sections.length === 0) return
-
-    const visible = new Map<string, number>()
-
-    const recompute = (): void => {
-      if (programmaticScrollRef.current) return
-      let topId: string | undefined
-      let bestDistance = Number.POSITIVE_INFINITY
-      // Pick the section whose top edge is closest to the viewport top (0),
-      // not the smallest raw value — sections scrolled past have large negative
-      // tops while still intersecting, and must not stay active.
-      for (const [id, top] of visible) {
-        const distance = Math.abs(top)
-        if (distance < bestDistance) {
-          bestDistance = distance
-          topId = id
-        }
-      }
-      if (topId) setActiveId(topId)
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.settingsSection
-          if (!id) continue
-          if (entry.isIntersecting) {
-            visible.set(id, entry.boundingClientRect.top)
-          } else {
-            visible.delete(id)
-          }
-        }
-        recompute()
-      },
-      {
-        root,
-        threshold: [0, 0.1, 0.5],
-        rootMargin: '0px 0px -70% 0px'
-      }
-    )
-
-    for (const section of sections) observer.observe(section)
-
-    return () => {
-      observer.disconnect()
-      visible.clear()
-    }
-    // Re-run when the set of categories changes (sections added/removed).
-  }, [categories])
-
-  useEffect(() => {
-    return () => {
-      if (programmaticTimerRef.current) clearTimeout(programmaticTimerRef.current)
-    }
-  }, [])
-
-  const handleCategoryKeyDown = (
-    event: React.KeyboardEvent<HTMLButtonElement>,
-    index: number
-  ): void => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      const dir = event.key === 'ArrowDown' ? 1 : -1
-      const next = (index + dir + categories.length) % categories.length
-      const sidebar = event.currentTarget.parentElement
-      const buttons = sidebar?.querySelectorAll<HTMLButtonElement>('[data-category-button]')
-      buttons?.[next]?.focus()
+  // Follow a new deep link while rendering, not in an effect: the page has to be
+  // visible before the parent's own effects scroll to a #hash inside it.
+  const request = `${sectionRequestKey ?? ''}:${initialSectionId ?? ''}`
+  const [handledRequest, setHandledRequest] = useState(request)
+  if (request !== handledRequest) {
+    setHandledRequest(request)
+    if (isListed(initialSectionId)) {
+      setTarget({ id: initialSectionId })
+      setIsListOpen(false)
     }
   }
 
+  const activeId = isListed(target?.id) ? target.id : categories[0]?.id
+  const results = useMemo(() => searchSettings(query, searchIndex), [query, searchIndex])
+  const isSearching = query.trim().length > 0
+
+  const groups = useMemo(() => {
+    const grouped: Array<{ label?: string; pages: SettingsCategory[] }> = []
+    for (const category of categories) {
+      const last = grouped[grouped.length - 1]
+      if (last && last.label === category.group) last.pages.push(category)
+      else grouped.push({ label: category.group, pages: [category] })
+    }
+    return grouped
+  }, [categories])
+
+  useEffect(() => {
+    const root = contentRef.current
+    if (!target || !root) return
+    const anchor = target.anchorId
+      ? root.querySelector<HTMLElement>(`#${CSS.escape(target.anchorId)}`)
+      : null
+    const page = root.querySelector<HTMLElement>(
+      `[data-settings-section="${CSS.escape(target.id)}"]`
+    )
+    ;(anchor ?? page)?.scrollIntoView({ block: 'start' })
+  }, [target])
+
+  const openPage = (id: string, anchorId?: string): void => {
+    setTarget({ id, anchorId })
+    setIsListOpen(false)
+  }
+
+  const handlePageKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    const buttons = Array.from(
+      navRef.current?.querySelectorAll<HTMLButtonElement>('[data-category-button]') ?? []
+    )
+    const step = event.key === 'ArrowDown' ? 1 : -1
+    const next = (buttons.indexOf(event.currentTarget) + step + buttons.length) % buttons.length
+    buttons[next]?.focus()
+  }
+
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden">
-      {/* Sidebar */}
-      <aside className="flex w-56 flex-shrink-0 flex-col border-r border-border/70 bg-sidebar shadow-[inset_-1px_0_0_hsl(var(--background)/0.35)]">
-        <div className="flex h-9 shrink-0 items-center border-b border-border/70 px-2">
-          <div className="relative w-full">
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      <aside
+        className={cn(
+          'w-full flex-shrink-0 flex-col border-border/70 bg-sidebar md:flex md:w-56 md:border-r',
+          isListOpen ? 'flex' : 'hidden'
+        )}
+      >
+        <div className="shrink-0 px-2 pb-1 pt-2">
+          <div className="relative">
             <Search
               size={14}
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
@@ -214,7 +167,7 @@ export function SettingsLayout({
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t('layout.searchPlaceholder')}
               aria-label={t('layout.searchAria')}
-              className="h-7 w-full rounded-md border border-input/80 bg-secondary/35 pl-8 pr-8 text-xs text-foreground outline-none transition-[border-color,background-color] placeholder:text-muted-foreground/70 focus-visible:border-ring/70 focus-visible:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-ring/35"
+              className="h-9 w-full rounded-md border border-input/80 bg-secondary/35 pl-8 pr-8 text-xs text-foreground outline-none transition-[border-color,background-color] placeholder:text-muted-foreground/70 focus-visible:border-ring/70 focus-visible:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-ring/35 md:h-7"
             />
             {query && (
               <button
@@ -230,71 +183,96 @@ export function SettingsLayout({
         </div>
 
         <nav
+          ref={navRef}
           aria-label={t('layout.categoriesAria')}
-          className="flex-1 space-y-0.5 overflow-y-auto p-1.5"
+          className="flex-1 space-y-4 overflow-y-auto p-2"
         >
           {isSearching ? (
             results.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
-                <div className="flex size-8 items-center justify-center rounded-md bg-secondary/50">
-                  <Search size={14} className="text-muted-foreground" />
-                </div>
-                <p className="text-2xs text-muted-foreground">
-                  {t('layout.noResults', { query: query.trim() })}
-                </p>
-              </div>
+              <p className="px-3 py-8 text-center text-2xs text-muted-foreground">
+                {t('layout.noResults', { query: query.trim() })}
+              </p>
             ) : (
-              results.map((result) => (
-                <button
-                  key={`${result.categoryId}-${result.label}`}
-                  type="button"
-                  onClick={() => scrollToSection(result.categoryId, result.anchorId)}
-                  className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-secondary focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <span className="font-medium">{result.label}</span>
-                  <span className="text-2xs text-muted-foreground">
-                    {categories.find((c) => c.id === result.categoryId)?.label}
-                  </span>
-                </button>
-              ))
+              <div className="space-y-0.5">
+                {results.map((result) => (
+                  <button
+                    key={`${result.categoryId}-${result.label}`}
+                    type="button"
+                    onClick={() => openPage(result.categoryId, result.anchorId)}
+                    className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-secondary focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <span className="font-medium">{result.label}</span>
+                    <span className="text-2xs text-muted-foreground">
+                      {categories.find((c) => c.id === result.categoryId)?.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
             )
           ) : (
-            categories.map((category, index) => {
-              const isActive = category.id === activeId
-              return (
-                <button
-                  key={category.id}
-                  type="button"
-                  data-category-button
-                  aria-current={isActive ? 'true' : undefined}
-                  onClick={() => scrollToSection(category.id)}
-                  onKeyDown={(e) => handleCategoryKeyDown(e, index)}
-                  className={cn(
-                    'relative flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-xs transition-colors before:absolute before:left-0 before:h-3.5 before:w-px before:rounded-full before:bg-primary before:opacity-0 before:transition-opacity focus:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-                    isActive
-                      ? 'bg-secondary font-medium text-foreground shadow-[inset_0_1px_0_hsl(var(--foreground)/0.035)] before:opacity-100'
-                      : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
-                  )}
-                >
-                  {category.icon && (
-                    <span className="flex flex-shrink-0 items-center">{category.icon}</span>
-                  )}
-                  <span className="truncate">{category.label}</span>
-                </button>
-              )
-            })
+            groups.map((group) => (
+              <div key={group.pages[0].id} className="space-y-0.5">
+                {group.label && (
+                  <p className="px-2 pb-1 text-2xs font-medium text-muted-foreground">
+                    {group.label}
+                  </p>
+                )}
+                {group.pages.map((page) => {
+                  const isActive = page.id === activeId
+                  return (
+                    <button
+                      key={page.id}
+                      type="button"
+                      data-category-button
+                      aria-current={isActive ? 'true' : undefined}
+                      onClick={() => openPage(page.id)}
+                      onKeyDown={handlePageKeyDown}
+                      className={cn(
+                        'flex h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ring md:h-8 md:text-xs',
+                        isActive
+                          ? 'text-foreground md:bg-secondary md:font-medium'
+                          : 'text-foreground hover:bg-secondary/60 md:text-muted-foreground md:hover:text-foreground'
+                      )}
+                    >
+                      {page.icon && (
+                        <span className="flex flex-shrink-0 items-center">{page.icon}</span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{page.label}</span>
+                      <ChevronRight
+                        size={14}
+                        aria-hidden="true"
+                        className="shrink-0 text-muted-foreground md:hidden"
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+            ))
           )}
         </nav>
 
         {sidebarFooter && <div className="border-t border-border/70 p-2">{sidebarFooter}</div>}
       </aside>
 
-      {/* Content */}
       <div
-        ref={contentRef}
-        className="min-w-0 flex-1 overflow-y-auto bg-background px-8 py-6 pb-24"
+        className={cn(
+          'min-w-0 flex-1 flex-col bg-background md:flex',
+          isListOpen ? 'hidden' : 'flex'
+        )}
       >
-        <div className="mx-auto max-w-[760px] space-y-8">{children}</div>
+        <button
+          type="button"
+          onClick={() => setIsListOpen(true)}
+          className="flex h-11 shrink-0 items-center gap-1 border-b border-border/70 px-3 text-sm text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring md:hidden"
+        >
+          <ChevronLeft size={16} aria-hidden="true" />
+          {t('layout.back')}
+        </button>
+        <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 pb-24 md:px-8">
+          <div className="mx-auto max-w-[760px]">
+            <ActivePageContext.Provider value={activeId}>{children}</ActivePageContext.Provider>
+          </div>
+        </div>
       </div>
     </div>
   )

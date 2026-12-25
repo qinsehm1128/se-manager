@@ -45,7 +45,6 @@ import { RemoteAccessCenter } from '@/components/settings/RemoteAccessCenter'
 import { SettingsGroup, SettingsRow } from '@/components/settings/SettingsGroup'
 import {
   type SettingsCategory,
-  SettingsDivider,
   SettingsLayout,
   SettingsSection
 } from '@/components/settings/SettingsLayout'
@@ -168,43 +167,107 @@ const EMPTY_PLUGIN_SHORTCUTS: Readonly<Record<string, PluginShortcutRegistration
 const EMPTY_PLUGIN_CONFLICTS: Readonly<Record<string, ShortcutConflict[]>> = {}
 
 const APP_PREF_CATEGORY_DEFS = [
-  { id: 'appearance', labelKey: 'categories.appearance', icon: <Palette size={16} /> },
-  { id: 'shell', labelKey: 'categories.shell', icon: <Terminal size={16} /> },
-  { id: 'behavior', labelKey: 'categories.behavior', icon: <Sliders size={16} /> },
+  {
+    id: 'appearance',
+    groupKey: 'groups.general',
+    labelKey: 'categories.appearance',
+    icon: <Palette size={16} />
+  },
+  {
+    id: 'shell',
+    groupKey: 'groups.general',
+    labelKey: 'categories.shell',
+    icon: <Terminal size={16} />
+  },
+  {
+    id: 'behavior',
+    groupKey: 'groups.general',
+    labelKey: 'categories.behavior',
+    icon: <Sliders size={16} />
+  },
   {
     id: 'open-in-links',
+    groupKey: 'groups.general',
     labelKey: 'categories.openInLinks',
     defaultLabel: 'Open In & Links',
     icon: <ExternalLink size={16} />
   },
   {
     id: 'project-defaults',
+    groupKey: 'groups.general',
     labelKey: 'categories.projectDefaults',
     icon: <Monitor size={16} />
   },
-  { id: 'ai-agents', labelKey: 'categories.aiAgents', icon: <Bot size={16} /> },
-  { id: 'agent-hooks', labelKey: 'categories.hooks', icon: <Webhook size={16} /> },
+  {
+    id: 'shortcuts',
+    groupKey: 'groups.general',
+    labelKey: 'categories.shortcuts',
+    icon: <Keyboard size={16} />
+  },
+  {
+    id: 'ai-agents',
+    groupKey: 'groups.agents',
+    labelKey: 'categories.aiAgents',
+    icon: <Bot size={16} />
+  },
+  {
+    id: 'agent-hooks',
+    groupKey: 'groups.agents',
+    labelKey: 'categories.hooks',
+    icon: <Webhook size={16} />
+  },
   {
     id: 'workspace-ops',
+    groupKey: 'groups.agents',
     labelKey: 'categories.workspaceOps',
     defaultLabel: 'Usage & Ops',
     icon: <Activity size={16} />
   },
-  { id: 'remote-access', labelKey: 'categories.remoteAccess', icon: <Monitor size={16} /> },
-  { id: 'shortcuts', labelKey: 'categories.shortcuts', icon: <Keyboard size={16} /> },
-  { id: 'updates', labelKey: 'categories.updates', icon: <Download size={16} /> },
+  {
+    id: 'remote-access',
+    groupKey: 'groups.connections',
+    labelKey: 'categories.remoteAccess',
+    icon: <Monitor size={16} />
+  },
+  {
+    id: 'updates',
+    groupKey: 'groups.system',
+    labelKey: 'categories.updates',
+    icon: <Download size={16} />
+  },
   // Desktop-only; same filtering.
-  { id: 'runtime', labelKey: 'categories.runtime', icon: <Activity size={16} /> },
+  {
+    id: 'runtime',
+    groupKey: 'groups.system',
+    labelKey: 'categories.runtime',
+    icon: <Activity size={16} />
+  },
   // macOS-only; filtered out of the sidebar and the search index below.
-  { id: 'privacy', labelKey: 'categories.privacy', icon: <ShieldCheck size={16} /> },
+  {
+    id: 'privacy',
+    groupKey: 'groups.system',
+    labelKey: 'categories.privacy',
+    icon: <ShieldCheck size={16} />
+  },
   // Desktop-only; same filtering.
   {
     id: 'data-migration',
+    groupKey: 'groups.system',
     labelKey: 'categories.dataMigration',
     icon: <HardDriveDownload size={16} />
   },
-  { id: 'diagnostics', labelKey: 'categories.diagnostics', icon: <FileText size={16} /> },
-  { id: 'reset', labelKey: 'categories.reset', icon: <RotateCcw size={16} /> }
+  {
+    id: 'diagnostics',
+    groupKey: 'groups.system',
+    labelKey: 'categories.diagnostics',
+    icon: <FileText size={16} />
+  },
+  {
+    id: 'reset',
+    groupKey: 'groups.system',
+    labelKey: 'categories.reset',
+    icon: <RotateCcw size={16} />
+  }
 ] as const
 
 const APP_PREF_SEARCH_DEFS = [
@@ -954,6 +1017,7 @@ export default function AppPreferences(): React.JSX.Element {
       ).map((category) => ({
         id: category.id,
         icon: category.icon,
+        group: tSettings(category.groupKey),
         label:
           'defaultLabel' in category
             ? tSettings(category.labelKey, { defaultValue: category.defaultLabel })
@@ -1155,10 +1219,6 @@ export default function AppPreferences(): React.JSX.Element {
     updateSetting('uiZoomLevel', value)
   }
 
-  const handleUiZoomReset = () => {
-    updateSetting('uiZoomLevel', UI_ZOOM_DEFAULT)
-  }
-
   const handleSidebarFontSizeChange = (value: number) => {
     updateSetting('sidebarFontSize', value)
   }
@@ -1342,6 +1402,13 @@ export default function AppPreferences(): React.JSX.Element {
     }
   }
 
+  /** Row reset: defined only while `value` differs from its default. */
+  const resetTo = <T,>(
+    value: T,
+    fallback: T,
+    apply: (fallback: T) => unknown
+  ): (() => void) | undefined => (value === fallback ? undefined : () => void apply(fallback))
+
   const handleResetConfirm = async () => {
     await resetSettings()
     await resetAllShortcuts()
@@ -1391,7 +1458,15 @@ export default function AppPreferences(): React.JSX.Element {
               </div>
 
               <SettingsGroup>
-                <SettingsRow label={tSettings('language.title')} htmlFor="ui-language">
+                <SettingsRow
+                  label={tSettings('language.title')}
+                  onReset={resetTo(
+                    languagePreference,
+                    DEFAULT_APP_SETTINGS.uiLanguage,
+                    handleLanguageChange
+                  )}
+                  htmlFor="ui-language"
+                >
                   <select
                     id="ui-language"
                     value={languagePreference}
@@ -1404,7 +1479,14 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
 
-                <SettingsRow label={tSettings('appearance.uiZoom')}>
+                <SettingsRow
+                  label={tSettings('appearance.uiZoom')}
+                  onReset={resetTo(
+                    uiZoomLevel,
+                    DEFAULT_APP_SETTINGS.uiZoomLevel,
+                    handleUiZoomChange
+                  )}
+                >
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
@@ -1418,19 +1500,16 @@ export default function AppPreferences(): React.JSX.Element {
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {Math.round(uiZoomLevel * 100)}%
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleUiZoomReset}
-                      className="text-xs text-primary hover:underline disabled:opacity-45"
-                      disabled={uiZoomLevel === UI_ZOOM_DEFAULT}
-                    >
-                      {tSettings('appearance.resetZoom')}
-                    </button>
                   </div>
                 </SettingsRow>
 
                 <SettingsRow
                   label={tSettings('appearance.sidebarFontSize')}
+                  onReset={resetTo(
+                    sidebarFontSize,
+                    DEFAULT_APP_SETTINGS.sidebarFontSize,
+                    handleSidebarFontSizeChange
+                  )}
                   htmlFor="sidebar-font-size"
                 >
                   <div className="flex items-center gap-3">
@@ -1447,18 +1526,18 @@ export default function AppPreferences(): React.JSX.Element {
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {sidebarFontSize}px
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleSidebarFontSizeChange(SIDEBAR_FONT_SIZE_DEFAULT)}
-                      className="text-xs text-primary hover:underline disabled:opacity-45"
-                      disabled={sidebarFontSize === SIDEBAR_FONT_SIZE_DEFAULT}
-                    >
-                      {tSettings('appearance.resetToDefault')}
-                    </button>
                   </div>
                 </SettingsRow>
 
-                <SettingsRow label={tSettings('appearance.uiContrast')} htmlFor="ui-contrast">
+                <SettingsRow
+                  label={tSettings('appearance.uiContrast')}
+                  onReset={resetTo(
+                    uiContrast,
+                    DEFAULT_APP_SETTINGS.uiContrast,
+                    handleUiContrastChange
+                  )}
+                  htmlFor="ui-contrast"
+                >
                   <div className="flex items-center gap-3">
                     <input
                       id="ui-contrast"
@@ -1473,19 +1552,16 @@ export default function AppPreferences(): React.JSX.Element {
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {uiContrast}%
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleUiContrastChange(UI_CONTRAST_DEFAULT)}
-                      className="text-xs text-primary hover:underline disabled:opacity-45"
-                      disabled={uiContrast === UI_CONTRAST_DEFAULT}
-                    >
-                      {tSettings('appearance.resetToDefault')}
-                    </button>
                   </div>
                 </SettingsRow>
 
                 <SettingsRow
                   label={tSettings('appearance.floatingBallVisible')}
+                  onReset={resetTo(
+                    floatingBallVisible,
+                    DEFAULT_APP_SETTINGS.floatingBallVisible,
+                    handleFloatingBallVisibleChange
+                  )}
                   htmlFor="floating-ball-visible"
                 >
                   <Switch
@@ -1498,6 +1574,15 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('appearance.floatingBallGlow')}
+                  onReset={
+                    floatingBallVisible
+                      ? resetTo(
+                          floatingBallGlow,
+                          DEFAULT_APP_SETTINGS.floatingBallGlow,
+                          handleFloatingBallGlowChange
+                        )
+                      : undefined
+                  }
                   htmlFor="floating-ball-glow"
                 >
                   <div className="flex items-center gap-3">
@@ -1515,20 +1600,17 @@ export default function AppPreferences(): React.JSX.Element {
                     <span className="w-12 text-right font-mono tabular-nums text-xs text-muted-foreground">
                       {floatingBallGlow}%
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleFloatingBallGlowChange(FLOATING_BALL_GLOW_DEFAULT)}
-                      className="text-xs text-primary hover:underline disabled:opacity-45"
-                      disabled={
-                        !floatingBallVisible || floatingBallGlow === FLOATING_BALL_GLOW_DEFAULT
-                      }
-                    >
-                      {tSettings('appearance.resetToDefault')}
-                    </button>
                   </div>
                 </SettingsRow>
 
-                <SettingsRow label={tSettings('appearance.fontFamily')}>
+                <SettingsRow
+                  label={tSettings('appearance.fontFamily')}
+                  onReset={resetTo(
+                    fontFamily,
+                    DEFAULT_APP_SETTINGS.terminalFontFamily,
+                    handleFontFamilyChange
+                  )}
+                >
                   <select
                     value={fontFamily}
                     onChange={(e) => handleFontFamilyChange(e.target.value)}
@@ -1544,6 +1626,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('appearance.symbolFont')}
+                  onReset={resetTo(
+                    symbolFontFamily,
+                    DEFAULT_APP_SETTINGS.terminalSymbolFontFamily,
+                    handleSymbolFontChange
+                  )}
                   hint={tSettings('appearance.symbolFontHint')}
                 >
                   <select
@@ -1563,7 +1650,14 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
 
-                <SettingsRow label={tSettings('appearance.fontSize', { size: fontSize })}>
+                <SettingsRow
+                  label={tSettings('appearance.fontSize', { size: fontSize })}
+                  onReset={resetTo(
+                    fontSize,
+                    DEFAULT_APP_SETTINGS.terminalFontSize,
+                    handleFontSizeChange
+                  )}
+                >
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
@@ -1581,6 +1675,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('appearance.bufferSize')}
+                  onReset={resetTo(
+                    bufferSize,
+                    DEFAULT_APP_SETTINGS.terminalBufferSize,
+                    handleBufferSizeChange
+                  )}
                   hint={tSettings('appearance.bufferHint')}
                 >
                   <select
@@ -1599,7 +1698,14 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
 
-                <SettingsRow label={tSettings('appearance.maxTerminals')}>
+                <SettingsRow
+                  label={tSettings('appearance.maxTerminals')}
+                  onReset={resetTo(
+                    maxTerminals,
+                    DEFAULT_APP_SETTINGS.maxTerminalsPerProject,
+                    handleMaxTerminalsChange
+                  )}
+                >
                   <select
                     value={maxTerminals}
                     onChange={(e) => handleMaxTerminalsChange(parseInt(e.target.value, 10))}
@@ -1615,6 +1721,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('appearance.renderer')}
+                  onReset={resetTo(
+                    terminalRenderer,
+                    DEFAULT_APP_SETTINGS.terminalRenderer,
+                    handleRendererChange
+                  )}
                   hint={tSettings('appearance.rendererHint')}
                 >
                   <select
@@ -1632,6 +1743,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('appearance.screenReader')}
+                  onReset={resetTo(
+                    terminalScreenReaderMode,
+                    DEFAULT_APP_SETTINGS.terminalScreenReaderMode,
+                    handleScreenReaderModeToggle
+                  )}
                   hint={tSettings('appearance.screenReaderHint')}
                   htmlFor="terminal-screen-reader-switch"
                 >
@@ -1645,6 +1761,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('appearance.images')}
+                  onReset={resetTo(
+                    terminalImages,
+                    DEFAULT_APP_SETTINGS.terminalImages,
+                    handleTerminalImagesToggle
+                  )}
                   hint={tSettings('appearance.imagesHint')}
                   htmlFor="terminal-images-switch"
                 >
@@ -1688,6 +1809,11 @@ export default function AppPreferences(): React.JSX.Element {
               <SettingsGroup>
                 <SettingsRow
                   label={tSettings('shell.label')}
+                  onReset={resetTo(
+                    defaultShell,
+                    DEFAULT_APP_SETTINGS.defaultShell,
+                    handleDefaultShellChange
+                  )}
                   hint={tSettings('shell.overrideHint')}
                 >
                   <select
@@ -1734,6 +1860,11 @@ export default function AppPreferences(): React.JSX.Element {
               <SettingsGroup title={tSettings('behavior.terminalClose')}>
                 <SettingsRow
                   label={tSettings('behavior.confirmTerminalTerminate')}
+                  onReset={resetTo(
+                    confirmTerminalTerminate,
+                    DEFAULT_APP_SETTINGS.confirmTerminalTerminate,
+                    handleConfirmTerminalTerminateToggle
+                  )}
                   hint={tSettings('behavior.confirmTerminalTerminateHint')}
                   htmlFor="confirm-terminal-terminate"
                 >
@@ -1749,6 +1880,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('behavior.confirmTerminalClose')}
+                  onReset={resetTo(
+                    confirmTerminalClose,
+                    DEFAULT_APP_SETTINGS.confirmTerminalClose,
+                    handleConfirmTerminalCloseToggle
+                  )}
                   hint={tSettings('behavior.confirmTerminalCloseHint')}
                   htmlFor="confirm-terminal-close"
                 >
@@ -1762,6 +1898,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('behavior.resumeAgentSessions')}
+                  onReset={resetTo(
+                    resumeAgentSessionsOnRestore,
+                    DEFAULT_APP_SETTINGS.resumeAgentSessionsOnRestore,
+                    handleResumeAgentSessionsToggle
+                  )}
                   hint={tSettings('behavior.resumeAgentSessionsHint')}
                   htmlFor="resume-agent-sessions"
                 >
@@ -1775,6 +1916,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('behavior.enableOrphanDetection')}
+                  onReset={resetTo(
+                    orphanDetectionEnabled,
+                    DEFAULT_APP_SETTINGS.orphanDetectionEnabled,
+                    handleOrphanDetectionToggle
+                  )}
                   hint={tSettings('behavior.orphanDetectionHint')}
                   htmlFor="orphan-detection-toggle"
                 >
@@ -1786,7 +1932,18 @@ export default function AppPreferences(): React.JSX.Element {
                   />
                 </SettingsRow>
 
-                <SettingsRow label={tSettings('behavior.cleanupTimeout')}>
+                <SettingsRow
+                  label={tSettings('behavior.cleanupTimeout')}
+                  onReset={
+                    orphanDetectionEnabled
+                      ? resetTo(
+                          orphanDetectionTimeout,
+                          DEFAULT_APP_SETTINGS.orphanDetectionTimeout,
+                          handleOrphanTimeoutChange
+                        )
+                      : undefined
+                  }
+                >
                   <select
                     value={orphanDetectionTimeout ?? 600000}
                     onChange={(e) =>
@@ -1809,6 +1966,11 @@ export default function AppPreferences(): React.JSX.Element {
               <SettingsGroup title={tSettings('behavior.autoSave')}>
                 <SettingsRow
                   label={tSettings('behavior.enableAutoSave')}
+                  onReset={resetTo(
+                    editorAutoSave,
+                    DEFAULT_APP_SETTINGS.editorAutoSave,
+                    handleEditorAutoSaveToggle
+                  )}
                   hint={tSettings('behavior.autoSaveHint')}
                   htmlFor="editor-auto-save-switch"
                 >
@@ -1820,7 +1982,18 @@ export default function AppPreferences(): React.JSX.Element {
                   />
                 </SettingsRow>
 
-                <SettingsRow label={tSettings('behavior.autoSaveDelay')}>
+                <SettingsRow
+                  label={tSettings('behavior.autoSaveDelay')}
+                  onReset={
+                    editorAutoSave
+                      ? resetTo(
+                          editorAutoSaveDelayMs,
+                          DEFAULT_APP_SETTINGS.editorAutoSaveDelayMs,
+                          handleEditorAutoSaveDelayChange
+                        )
+                      : undefined
+                  }
+                >
                   <select
                     value={
                       EDITOR_AUTO_SAVE_DELAY_OPTIONS.some(
@@ -1848,6 +2021,11 @@ export default function AppPreferences(): React.JSX.Element {
               <SettingsGroup title={tSettings('behavior.documentOpen')}>
                 <SettingsRow
                   label={tSettings('behavior.externalFileDefaultProject')}
+                  onReset={resetTo(
+                    externalFileDefaultProjectId,
+                    DEFAULT_APP_SETTINGS.externalFileDefaultProjectId,
+                    (value) => updateSetting('externalFileDefaultProjectId', value)
+                  )}
                   htmlFor="external-file-default-project"
                 >
                   <select
@@ -1869,6 +2047,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('behavior.externalFileOpenTarget')}
+                  onReset={resetTo(
+                    externalFileOpenTarget,
+                    DEFAULT_APP_SETTINGS.externalFileOpenTarget,
+                    handleExternalFileOpenTargetChange
+                  )}
                   htmlFor="external-file-open-target"
                 >
                   <select
@@ -1886,6 +2069,11 @@ export default function AppPreferences(): React.JSX.Element {
 
                 <SettingsRow
                   label={tSettings('behavior.terminalFileOpenTarget')}
+                  onReset={resetTo(
+                    terminalFileOpenTarget,
+                    DEFAULT_APP_SETTINGS.terminalFileOpenTarget,
+                    handleTerminalFileOpenTargetChange
+                  )}
                   htmlFor="terminal-file-open-target"
                 >
                   <select
@@ -1914,7 +2102,14 @@ export default function AppPreferences(): React.JSX.Element {
                 </h2>
               </div>
               <SettingsGroup>
-                <SettingsRow label={tSettings('projectDefaults.color')}>
+                <SettingsRow
+                  label={tSettings('projectDefaults.color')}
+                  onReset={resetTo(
+                    defaultProjectColor,
+                    DEFAULT_APP_SETTINGS.defaultProjectColor,
+                    (value) => updateSetting('defaultProjectColor', value)
+                  )}
+                >
                   <div className="flex flex-wrap gap-2">
                     {availableColors.map((color) => {
                       const colors = getColorClasses(color)
@@ -1942,8 +2137,6 @@ export default function AppPreferences(): React.JSX.Element {
             </div>
           </SettingsSection>
 
-          <SettingsDivider label={tSettings('groups.acp')} />
-
           {/* AI Agents Section */}
           <SettingsSection id="ai-agents">
             <div className="space-y-4 border-b border-border/70 pb-6">
@@ -1959,6 +2152,15 @@ export default function AppPreferences(): React.JSX.Element {
                 <SettingsGroup>
                   <SettingsRow
                     label={tSettings('aiAgents.preferLocalNpmInstall')}
+                    onReset={
+                      isTauriContext()
+                        ? resetTo(
+                            acpPreferLocalNpmInstall,
+                            DEFAULT_APP_SETTINGS.acpPreferLocalNpmInstall,
+                            handleAcpPreferLocalNpmInstallToggle
+                          )
+                        : undefined
+                    }
                     hint={tSettings('aiAgents.preferLocalNpmInstallHint')}
                     htmlFor="acp-prefer-local-npm-switch"
                   >
@@ -1974,6 +2176,11 @@ export default function AppPreferences(): React.JSX.Element {
                   </SettingsRow>
                   <SettingsRow
                     label={tSettings('aiAgents.prewarm')}
+                    onReset={resetTo(
+                      acpPrewarm,
+                      DEFAULT_APP_SETTINGS.acpPrewarm,
+                      handleAcpPrewarmToggle
+                    )}
                     hint={tSettings('aiAgents.prewarmHint')}
                     htmlFor="acp-prewarm-switch"
                   >
@@ -1984,7 +2191,18 @@ export default function AppPreferences(): React.JSX.Element {
                       onCheckedChange={(checked) => void handleAcpPrewarmToggle(checked)}
                     />
                   </SettingsRow>
-                  <SettingsRow label={tSettings('aiAgents.turnTimeout')}>
+                  <SettingsRow
+                    label={tSettings('aiAgents.turnTimeout')}
+                    onReset={
+                      isTauriContext()
+                        ? resetTo(
+                            acpTurnTimeoutSecs,
+                            DEFAULT_APP_SETTINGS.acpTurnTimeoutSecs,
+                            handleAcpTurnTimeoutChange
+                          )
+                        : undefined
+                    }
+                  >
                     <select
                       value={acpTurnTimeoutSecs === null ? 'null' : String(acpTurnTimeoutSecs)}
                       onChange={(e) =>
@@ -2009,6 +2227,15 @@ export default function AppPreferences(): React.JSX.Element {
                   </SettingsRow>
                   <SettingsRow
                     label={tSettings('aiAgents.turnIdleTimeout')}
+                    onReset={
+                      isTauriContext()
+                        ? resetTo(
+                            acpTurnIdleTimeoutSecs,
+                            DEFAULT_APP_SETTINGS.acpTurnIdleTimeoutSecs,
+                            handleAcpTurnIdleTimeoutChange
+                          )
+                        : undefined
+                    }
                     htmlFor="acp-turn-idle-timeout"
                   >
                     <select
@@ -2038,6 +2265,15 @@ export default function AppPreferences(): React.JSX.Element {
                   </SettingsRow>
                   <SettingsRow
                     label={tSettings('aiAgents.sessionNewTimeout')}
+                    onReset={
+                      isTauriContext()
+                        ? resetTo(
+                            acpSessionNewTimeoutSecs,
+                            DEFAULT_APP_SETTINGS.acpSessionNewTimeoutSecs,
+                            handleAcpSessionNewTimeoutChange
+                          )
+                        : undefined
+                    }
                     htmlFor="acp-session-new-timeout"
                   >
                     <select
@@ -2069,6 +2305,15 @@ export default function AppPreferences(): React.JSX.Element {
                   </SettingsRow>
                   <SettingsRow
                     label={tSettings('aiAgents.sessionReopenTimeout')}
+                    onReset={
+                      isTauriContext()
+                        ? resetTo(
+                            acpSessionReopenTimeoutSecs,
+                            DEFAULT_APP_SETTINGS.acpSessionReopenTimeoutSecs,
+                            handleAcpSessionReopenTimeoutChange
+                          )
+                        : undefined
+                    }
                     htmlFor="acp-session-reopen-timeout"
                   >
                     <select
@@ -2100,6 +2345,15 @@ export default function AppPreferences(): React.JSX.Element {
                   </SettingsRow>
                   <SettingsRow
                     label={tSettings('aiAgents.firstPromptWarmup')}
+                    onReset={
+                      isTauriContext()
+                        ? resetTo(
+                            acpFirstPromptWarmupSecs,
+                            DEFAULT_APP_SETTINGS.acpFirstPromptWarmupSecs,
+                            handleAcpFirstPromptWarmupChange
+                          )
+                        : undefined
+                    }
                     htmlFor="acp-first-prompt-warmup"
                   >
                     <select
@@ -2179,8 +2433,6 @@ export default function AppPreferences(): React.JSX.Element {
               </div>
             </div>
           </SettingsSection>
-
-          <SettingsDivider label={tSettings('groups.remoteAndDiagnostics')} />
 
           <SettingsSection id="remote-access">
             <div className="space-y-4 border-b border-border/70 pb-6">
@@ -2357,8 +2609,6 @@ export default function AppPreferences(): React.JSX.Element {
             </div>
           </SettingsSection>
 
-          <SettingsDivider label={tSettings('groups.updatesAndRuntime')} />
-
           {/* Updates Section (isolated selectors so progress ticks stay local) */}
           <UpdatesSettingsSection />
 
@@ -2376,11 +2626,6 @@ export default function AppPreferences(): React.JSX.Element {
                 <CoreRuntimeSettings />
               </div>
             </SettingsSection>
-          )}
-
-          {(isSettingsCategoryAvailable('privacy', HOST) ||
-            isSettingsCategoryAvailable('data-migration', HOST)) && (
-            <SettingsDivider label={tSettings('groups.privacyAndData')} />
           )}
 
           {/* macOS privacy (TCC) grants */}
@@ -2413,8 +2658,6 @@ export default function AppPreferences(): React.JSX.Element {
               </div>
             </SettingsSection>
           )}
-
-          <SettingsDivider label={tSettings('groups.diagnosticsAndReset')} />
 
           <SettingsSection id="diagnostics">
             <div className="space-y-4 border-b border-border/70 pb-6">
@@ -2487,6 +2730,11 @@ export default function AppPreferences(): React.JSX.Element {
                   <SettingsGroup>
                     <SettingsRow
                       label={tSettings('diagnostics.retention')}
+                      onReset={resetTo(
+                        logRetentionDays,
+                        DEFAULT_APP_SETTINGS.logRetentionDays,
+                        handleLogRetentionChange
+                      )}
                       hint={tSettings('diagnostics.retentionHint')}
                       htmlFor="log-retention-days"
                     >

@@ -1,4 +1,6 @@
+import { RotateCcw } from 'lucide-react'
 import type * as React from 'react'
+import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 
 export interface SettingsGroupProps {
@@ -61,6 +63,11 @@ export interface SettingsRowProps {
   children: React.ReactNode
   /** Optional HTML `for` attribute linking the label to a control. */
   htmlFor?: string
+  /**
+   * Restores the default. Pass it only while the value differs from the
+   * default: the row then carries a dot and a reset button.
+   */
+  onReset?: () => void
   className?: string
 }
 
@@ -70,29 +77,49 @@ export function SettingsRow({
   hint,
   children,
   htmlFor,
+  onReset,
   className
 }: SettingsRowProps): React.JSX.Element {
+  const { t } = useTranslation('common')
   return (
     <div
+      data-settings-row="true"
       className={cn(
-        'flex min-h-11 items-center justify-between gap-4 px-4 py-2.5 text-sm',
+        'relative flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-sm sm:flex-nowrap',
         className
       )}
     >
-      <div className="min-w-0 flex-1">
+      {onReset ? (
+        <span
+          aria-hidden="true"
+          data-setting-modified="true"
+          className="absolute left-1.5 top-1/2 size-1.5 -translate-y-1/2 rounded-full bg-primary"
+        />
+      ) : null}
+      <div className="min-w-0 flex-1 basis-40">
         {htmlFor ? (
-          <label
-            htmlFor={htmlFor}
-            className="block truncate font-medium text-foreground cursor-pointer"
-          >
+          <label htmlFor={htmlFor} className="block cursor-pointer font-medium text-foreground">
             {label}
           </label>
         ) : (
-          <div className="truncate font-medium text-foreground">{label}</div>
+          <div className="font-medium text-foreground">{label}</div>
         )}
-        {hint ? <div className="truncate text-xs text-muted-foreground">{hint}</div> : null}
+        {hint ? <div className="text-pretty text-xs text-muted-foreground">{hint}</div> : null}
       </div>
-      <div className="flex shrink-0 items-center gap-2">{children}</div>
+      <div className="flex shrink-0 items-center gap-2">
+        {onReset ? (
+          <button
+            type="button"
+            onClick={onReset}
+            title={t('actions.reset')}
+            aria-label={t('actions.reset')}
+            className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+          </button>
+        ) : null}
+        {children}
+      </div>
     </div>
   )
 }

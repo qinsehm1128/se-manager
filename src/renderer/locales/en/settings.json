@@ -89,16 +89,14 @@
     "searchAria": "Search settings",
     "clearSearch": "Clear search",
     "categoriesAria": "Settings categories",
-    "noResults": "No settings match “{{query}}”."
+    "noResults": "No settings match “{{query}}”.",
+    "back": "All settings"
   },
   "groups": {
-    "updatesAndRuntime": "Updates & runtime status",
-    "privacyAndData": "Privacy & data",
-    "diagnosticsAndReset": "Diagnostics & reset",
-    "acp": "ACP",
-    "remoteAndDiagnostics": "Remote & diagnostics",
-    "projectEnvironment": "Project environment",
-    "advanced": "Advanced"
+    "general": "General",
+    "agents": "Agents",
+    "connections": "Connections",
+    "system": "System"
   },
   "categories": {
     "appearance": "Terminal Appearance",
@@ -130,7 +128,6 @@
   "appearance": {
     "description": "Customize the look and feel of your terminal.",
     "uiZoom": "UI Zoom Level",
-    "resetZoom": "Reset to 100%",
     "zoomHint": "Zoom the entire interface (50–300%). Also adjustable with Ctrl+=, Ctrl+-, Ctrl+0.",
     "fontFamily": "Font Family",
     "fontFamilyHint": "Choose a monospace font for terminal text.",
@@ -157,8 +154,7 @@
     "floatingBallVisible": "Floating ball",
     "floatingBallVisibleHint": "Show or hide the collapsed floating utility ball.",
     "floatingBallGlow": "Floating ball glow",
-    "floatingBallGlowHint": "Adjust floating ball brightness and luminous glow intensity (0–100%).",
-    "resetToDefault": "Reset to default"
+    "floatingBallGlowHint": "Adjust floating ball brightness and luminous glow intensity (0–100%)."
   },
   "editor": {
     "source": "Source",

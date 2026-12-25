@@ -1,49 +1,12 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SettingsSearchEntry } from '@/lib/settings-search'
 import { type SettingsCategory, SettingsLayout, SettingsSection } from './SettingsLayout'
 
-// jsdom does not implement these; the layout uses them for navigation/scroll-spy.
+// jsdom does not implement this; the layout uses it to land on a page or anchor.
 window.HTMLElement.prototype.scrollIntoView = vi.fn()
 
-// Capture the most recent observer so tests can drive intersection callbacks.
-let lastObserver: IntersectionObserverMock | null = null
-
-class IntersectionObserverMock {
-  callback: IntersectionObserverCallback
-  observed: Element[] = []
-  unobserve = vi.fn()
-  disconnect = vi.fn()
-  takeRecords = vi.fn(() => [])
-  root = null
-  rootMargin = ''
-  thresholds = []
-  constructor(cb: IntersectionObserverCallback) {
-    this.callback = cb
-    lastObserver = this
-  }
-  observe = (el: Element): void => {
-    this.observed.push(el)
-  }
-  /** Test helper: fire the callback with the given section intersections. */
-  emit(items: Array<{ id: string; isIntersecting: boolean; top: number }>): void {
-    const entries = items.map((item) => {
-      const target = this.observed.find(
-        (el) => (el as HTMLElement).dataset.settingsSection === item.id
-      )
-      return {
-        target,
-        isIntersecting: item.isIntersecting,
-        boundingClientRect: { top: item.top } as DOMRectReadOnly
-      } as IntersectionObserverEntry
-    })
-    this.callback(entries, this as unknown as IntersectionObserver)
-  }
-}
-
 beforeEach(() => {
-  lastObserver = null
-  vi.stubGlobal('IntersectionObserver', IntersectionObserverMock)
   ;(window.HTMLElement.prototype.scrollIntoView as ReturnType<typeof vi.fn>).mockClear()
 })
 
@@ -198,22 +161,96 @@ describe('SettingsLayout', () => {
     expect(screen.getByRole('button', { name: 'Updates' })).toBeInTheDocument()
   })
 
-  it('activates the section nearest the viewport top via scroll-spy', () => {
+  it('shows only the open page and keeps what was typed in the others', () => {
+    const { container } = render(
+      <SettingsLayout categories={categories} searchIndex={searchIndex}>
+        <SettingsSection id="appearance">
+          <input aria-label="Draft" />
+        </SettingsSection>
+        <SettingsSection id="shell">
+          <h2>Shell</h2>
+        </SettingsSection>
+      </SettingsLayout>
+    )
+    const page = (id: string) => container.querySelector(`[data-settings-section="${id}"]`)
+    expect(page('appearance')).not.toHaveClass('hidden')
+    expect(page('shell')).toHaveClass('hidden')
+
+    fireEvent.change(screen.getByLabelText('Draft'), { target: { value: 'half typed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Shell' }))
+    expect(page('appearance')).toHaveClass('hidden')
+    expect(page('shell')).not.toHaveClass('hidden')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }))
+    expect(screen.getByLabelText('Draft')).toHaveValue('half typed')
+  })
+
+  it('lists adjacent pages of one group under a single heading', () => {
+    render(
+      <SettingsLayout
+        categories={[
+          { id: 'appearance', label: 'Appearance', group: 'General' },
+          { id: 'shell', label: 'Shell', group: 'General' },
+          { id: 'updates', label: 'Updates', group: 'System' }
+        ]}
+        searchIndex={searchIndex}
+      >
+        <SettingsSection id="appearance">
+          <h2>Appearance</h2>
+        </SettingsSection>
+      </SettingsLayout>
+    )
+    const general = screen.getByText('General').parentElement as HTMLElement
+    expect(within(general).getAllByRole('button')).toHaveLength(2)
+    const system = screen.getByText('System').parentElement as HTMLElement
+    expect(within(system).getByRole('button', { name: 'Updates' })).toBeInTheDocument()
+  })
+
+  it('takes turns between the list and the page on a narrow screen', () => {
+    const { container } = renderLayout()
+    const list = container.querySelector('aside')
+    // Without a deep link the list comes first; `md:flex` keeps both on wide screens.
+    expect(list).toHaveClass('flex', 'md:flex')
+    fireEvent.click(screen.getByRole('button', { name: 'Shell' }))
+    expect(list).toHaveClass('hidden', 'md:flex')
+    fireEvent.click(screen.getByRole('button', { name: 'All settings' }))
+    expect(list).not.toHaveClass('hidden')
+  })
+
+  it('opens straight on the page a deep link names on a narrow screen', () => {
+    const { container } = renderLayout('updates')
+    expect(container.querySelector('aside')).toHaveClass('hidden', 'md:flex')
+  })
+
+  it('lands on the anchor a search result names', () => {
+    const { container } = render(
+      <SettingsLayout
+        categories={categories}
+        searchIndex={[{ categoryId: 'shell', anchorId: 'login-shell', label: 'Login shell' }]}
+      >
+        <SettingsSection id="appearance">
+          <h2>Appearance</h2>
+        </SettingsSection>
+        <SettingsSection id="shell">
+          <div id="login-shell" />
+        </SettingsSection>
+      </SettingsLayout>
+    )
+    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'login' } })
+    fireEvent.click(screen.getByText('Login shell'))
+    const scroll = window.HTMLElement.prototype.scrollIntoView as ReturnType<typeof vi.fn>
+    expect(scroll.mock.contexts).toContain(container.querySelector('#login-shell'))
+    expect(container.querySelector('[data-settings-section="shell"]')).not.toHaveClass('hidden')
+  })
+
+  it('moves between pages with the arrow keys and wraps around', () => {
     renderLayout()
-    expect(lastObserver).not.toBeNull()
-
-    // "shell" is scrolled partway past the top (large negative top) while
-    // "updates" sits just below the viewport edge. The section closest to 0
-    // should win, not the one with the smallest raw top.
-    act(() => {
-      lastObserver?.emit([
-        { id: 'appearance', isIntersecting: false, top: -600 },
-        { id: 'shell', isIntersecting: true, top: -200 },
-        { id: 'updates', isIntersecting: true, top: 20 }
-      ])
-    })
-
-    expect(screen.getByRole('button', { name: 'Updates' })).toHaveAttribute('aria-current', 'true')
-    expect(screen.getByRole('button', { name: 'Shell' })).not.toHaveAttribute('aria-current')
+    const first = screen.getByRole('button', { name: 'Appearance' })
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowUp' })
+    const last = screen.getByRole('button', { name: 'Updates' })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: 'ArrowDown' })
+    expect(first).toHaveFocus()
   })
 })
