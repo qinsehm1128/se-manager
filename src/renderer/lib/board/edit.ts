@@ -128,11 +128,21 @@ export function moveCard(
   return place(board, target, at, card)
 }
 
-/** Removes a card, with its notes and the prose after it. */
+/** Removes a card and its notes, leaving independent prose in the same gap. */
 export function removeCard(board: Board, id: CardId): Card | null {
   const at = find(board, id)
   if (!at) return null
-  return board.lanes[at[0]].cards.splice(at[1], 1)[0]
+  const lane = board.lanes[at[0]]
+  const [card] = lane.cards.splice(at[1], 1)
+  if (card.after.length > 0) {
+    const previous = lane.cards[at[1] - 1]
+    const gap = previous?.after ?? lane.intro
+    for (const line of card.after) gap.push(line)
+    // The writer only inserts the loose separator between two cards.
+    if (!previous && lane.loose && lane.cards.length > 0) gap.push('')
+    card.after = []
+  }
+  return card
 }
 
 /** Adds an empty lane at `at` (after the untitled lane, which stays first). */
@@ -322,6 +332,9 @@ function setTrailingBlanks(lines: string[], n: number): void {
  * the same way. The rest get ids neither board used.
  */
 export function keepIds(board: Board, old: Board): void {
+  // A first read already has unique ids from the parser. An emptied board
+  // can still have retired ids, so only skip pairing before any were issued.
+  if (old.next === 1) return
   const lanePairs = pair(
     old.lanes.map((lane) => lane.title),
     board.lanes.map((lane) => lane.title)
@@ -349,7 +362,20 @@ export function keepIds(board: Board, old: Board): void {
 /** For each item of `new`, the index of the item of `old` it continues: equal items in a longest common order, then within each changed stretch the removed and added items in order (an edited item keeps its place). */
 function pair<T>(old: readonly T[], next: readonly T[]): Array<number | null> {
   const paired: Array<number | null> = new Array(next.length).fill(null)
+  if (old.length === 0 || next.length === 0) return paired
   const runs = diffRuns(old, next)
+  if (!runs) {
+    // Large rewrites: pair only exact matches, taking duplicates in file order.
+    // Leave uncertain identities fresh rather than redirect a pending edit.
+    const positions = new Map<T, number[]>()
+    for (let i = old.length - 1; i >= 0; i--) {
+      const matches = positions.get(old[i])
+      if (matches) matches.push(i)
+      else positions.set(old[i], [i])
+    }
+    for (let i = 0; i < next.length; i++) paired[i] = positions.get(next[i])?.pop() ?? null
+    return paired
+  }
   let o = 0
   let n = 0
   let i = 0
@@ -383,8 +409,9 @@ interface Run {
 }
 
 /** Myers diff over equality, reduced to runs like `stencil_diff::myers_diff`. */
-function diffRuns<T>(old: readonly T[], next: readonly T[]): Run[] {
+function diffRuns<T>(old: readonly T[], next: readonly T[]): Run[] | null {
   const script = myers(old, next)
+  if (!script) return null
   const runs: Run[] = []
   const push = (kind: 'same' | 'added' | 'removed'): void => {
     const lastRun = runs[runs.length - 1]
@@ -403,19 +430,27 @@ function diffRuns<T>(old: readonly T[], next: readonly T[]): Run[] {
   return runs
 }
 
-/** The edit script turning `old` into `next`: a list of `same` / `added` / `removed` steps. */
-function myers<T>(old: readonly T[], next: readonly T[]): Array<'same' | 'added' | 'removed'> {
+const MAX_TRACE_BYTES = 8 * 1024 * 1024
+
+/** The edit script turning `old` into `next`, or null if the trace would exceed its budget. */
+function myers<T>(
+  old: readonly T[],
+  next: readonly T[]
+): Array<'same' | 'added' | 'removed'> | null {
   const n = old.length
   const m = next.length
   const max = n + m
-  if (max === 0) return []
+  const rowSize = (2 * max + 1) * Int32Array.BYTES_PER_ELEMENT
+  // Reserve one row for the live frontier and d+1 rows for backtracking.
+  const maxDepth = Math.floor(MAX_TRACE_BYTES / rowSize) - 2
+  if (Math.abs(n - m) > maxDepth) return null
   const offset = max
   // Classic Myers O((N+M)D) with a trace of the frontier `v` per step.
   const trace: Int32Array[] = []
   const v = new Int32Array(2 * max + 1)
   v[offset + 1] = 0
   let found = -1
-  outer: for (let d = 0; d <= max; d++) {
+  outer: for (let d = 0; d <= Math.min(max, maxDepth); d++) {
     trace.push(Int32Array.from(v))
     for (let k = -d; k <= d; k += 2) {
       let x: number
@@ -436,7 +471,7 @@ function myers<T>(old: readonly T[], next: readonly T[]): Array<'same' | 'added'
       }
     }
   }
-  if (found === -1) return []
+  if (found === -1) return null
   // Backtrack through the trace to recover the script.
   const script: Array<'same' | 'added' | 'removed'> = []
   let x = n

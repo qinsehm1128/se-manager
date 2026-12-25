@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { useShallow } from 'zustand/shallow'
 import { pathBasename } from '@/components/lists'
 import { dispatchTerminalAgentViewAction } from '@/components/terminal/TerminalAgentSurface'
@@ -37,11 +38,14 @@ import { PluginMenuItems } from '@/features/plugins/PluginMenuItems'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
 import { clipboardApi, shellApi } from '@/lib/api'
 import { browserTabHide, browserTabShow } from '@/lib/browser-api'
+import { closeFileTab } from '@/lib/close-file-tab'
 import { getColorClasses } from '@/lib/colors'
+import { flushEditorContent, hasEditorContentFlusher } from '@/lib/editor-content-flush'
 import { captureClosedTabForProject } from '@/lib/reopen-closed-tab'
 import { isPreferredShell } from '@/lib/shell-api'
 import { closingKeepsProcessAlive } from '@/lib/terminal-close-intent'
 import { cn } from '@/lib/utils'
+import { tabFilePath } from '@/lib/workspace-file-tabs'
 import { useAnnotationStore } from '@/stores/annotation-store'
 import { hasUnreadTerminalFailure, useAttentionStore } from '@/stores/attention-store'
 import { getVisibleBroadcastTargets, useBroadcastInputStore } from '@/stores/broadcast-input-store'
@@ -51,7 +55,12 @@ import { type GitStatusState, useGitStatusStore } from '@/stores/git-status-stor
 import { useTerminalHasActivity } from '@/stores/terminal-activity-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import type { AgentChatTab, WorkspaceTab } from '@/stores/workspace-store'
-import { editorTabId, useLeafCount, useWorkspaceStore } from '@/stores/workspace-store'
+import {
+  editorTabId,
+  findPaneById,
+  useLeafCount,
+  useWorkspaceStore
+} from '@/stores/workspace-store'
 import type { ProjectColor } from '@/types/project'
 import type { TabReorderPosition } from '@/types/workspace.types'
 import { EditorTab } from './EditorTab'
@@ -1238,8 +1247,11 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
 
       if (onCloseEditorTab) {
         onCloseEditorTab(filePath)
+      } else if (hasEditorContentFlusher(filePath)) {
+        void closeFileTab(filePath, editorTabId(filePath))
       } else {
         // Fallback: close from store directly
+        if (useEditorStore.getState().openFiles.get(filePath)?.isDirty) return
         const tab = tabs.find(
           (candidate) => candidate.type === 'editor' && candidate.filePath === filePath
         )
@@ -1257,9 +1269,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   const handleCloseBoardTab = useCallback(
     (tab: Extract<WorkspaceTab, { type: 'board' }>) => {
       if (onCloseBoardTab) onCloseBoardTab(tab.filePath)
-      else useWorkspaceStore.getState().closeTab(paneId, tab.id)
+      else void closeFileTab(tab.filePath, tab.id)
     },
-    [onCloseBoardTab, paneId]
+    [onCloseBoardTab]
   )
 
   /**
@@ -1314,7 +1326,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
    * pane's tabs underneath us.
    */
   const closeTabsRelativeTo = useCallback(
-    (anchor: WorkspaceTab, side: 'left' | 'right' | 'others' | 'all'): void => {
+    async (anchor: WorkspaceTab, side: 'left' | 'right' | 'others' | 'all') => {
       const anchorIndex = tabs.findIndex((t) => t.id === anchor.id)
       if (anchorIndex === -1) return
       const inScope = (tab: WorkspaceTab, index: number): boolean => {
@@ -1330,9 +1342,24 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         }
       }
       const doomed = tabs.filter((tab, index) => tab.type === anchor.type && inScope(tab, index))
+      // Preflight the whole batch before removing even one tab. The per-tab
+      // close still checks for edits that arrived while its siblings flushed.
+      const pending = doomed
+        .map(tabFilePath)
+        .filter((path): path is string => path !== null && hasEditorContentFlusher(path))
+      if (pending.length) {
+        try {
+          await Promise.all(pending.map(flushEditorContent))
+        } catch {
+          toast.error(t('failedSaveFile'))
+          return
+        }
+        const pane = findPaneById(useWorkspaceStore.getState().root, paneId)
+        if (pane?.type !== 'leaf' || doomed.some((tab) => !pane.tabs.includes(tab))) return
+      }
       for (const tab of doomed) closeTabByKind(tab)
     },
-    [tabs, closeTabByKind]
+    [tabs, closeTabByKind, paneId, t]
   )
 
   /**

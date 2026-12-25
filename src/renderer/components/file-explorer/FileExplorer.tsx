@@ -29,6 +29,7 @@ import {
   PENDING_REVEAL_LINE_GLOBAL,
   type PendingRevealLineWindow
 } from '@/lib/editor-events'
+import { changeFileTreeEntry, flushFileTreeDrafts } from '@/lib/editor-file-operations'
 import { showOpenedFile } from '@/lib/file-open-target'
 import { readPasteboardFilePaths } from '@/lib/file-pasteboard'
 import { getPreviewKind, isTextPreview } from '@/lib/file-preview'
@@ -36,7 +37,6 @@ import { logFrontendError } from '@/lib/log-api'
 import { openBoardFile } from '@/lib/task-board'
 import { openTerminalAtCwd } from '@/lib/terminal-spawn'
 import { cn } from '@/lib/utils'
-import { fileTabIds } from '@/lib/workspace-file-tabs'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useActiveFilePath, useEditorStore } from '@/stores/editor-store'
 import {
@@ -50,7 +50,6 @@ import { useGitStatusStore } from '@/stores/git-status-store'
 import { matchesShortcut, useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { useProjectStore } from '@/stores/project-store'
 
-import { useWorkspaceStore } from '@/stores/workspace-store'
 import { FileTreeContextMenuContent } from './FileTreeContextMenu'
 import { ReplaceDialog } from './ReplaceDialog'
 import { SearchOptionsBar } from './SearchOptionsBar'
@@ -186,6 +185,19 @@ export function FileExplorer({
   // A list, not a single entry: the confirm dialog reports `selectedPaths.size`,
   // so holding one entry made it promise "delete 3" and then delete one.
   const [deleteConfirm, setDeleteConfirm] = useState<DirectoryEntry[] | null>(null)
+  const [discardDrafts, setDiscardDrafts] = useState(false)
+  const requestDelete = useCallback(
+    async (targets: DirectoryEntry[]) => {
+      const dirty = await flushFileTreeDrafts(targets)
+      if (dirty === null) {
+        toast.error(t('fileExplorer.operationFailed'))
+        return
+      }
+      setDiscardDrafts(dirty)
+      setDeleteConfirm(targets)
+    },
+    [t]
+  )
   const [searchResultTab, setSearchResultTab] = useState<'content' | 'files'>('content')
   const [expandedSearchResultPaths, setExpandedSearchResultPaths] = useState<Set<string>>(new Set())
   // Through `readPersistedPanelSize` rather than a hand-rolled read: it is the
@@ -699,7 +711,7 @@ export function FileExplorer({
             }
           }
         }
-        if (targets.length > 0) setDeleteConfirm(targets)
+        if (targets.length > 0) void requestDelete(targets)
         return
       }
 
@@ -717,6 +729,7 @@ export function FileExplorer({
     copySelected,
     cutSelected,
     pasteWithFeedback,
+    requestDelete,
     selectedPaths,
     directoryContents,
     clearSelection,
@@ -912,7 +925,7 @@ export function FileExplorer({
   const handleDelete = useCallback(
     (entry: DirectoryEntry) => {
       if (selectedPaths.size <= 1 || !selectedPaths.has(entry.path)) {
-        setDeleteConfirm([entry])
+        void requestDelete([entry])
         return
       }
       const targets: DirectoryEntry[] = []
@@ -920,9 +933,9 @@ export function FileExplorer({
         const found = findEntryByPath(path)
         if (found) targets.push(found)
       }
-      setDeleteConfirm(targets.length > 0 ? targets : [entry])
+      void requestDelete(targets.length > 0 ? targets : [entry])
     },
-    [selectedPaths, findEntryByPath]
+    [selectedPaths, findEntryByPath, requestDelete]
   )
 
   const handleCopyPath = useCallback((path: string) => {
@@ -969,7 +982,7 @@ export function FileExplorer({
           result = await filesystemApi.createDirectory(fullPath)
         }
       } else if (inlineInput.mode === 'rename' && inlineInput.existingEntry) {
-        result = await filesystemApi.renameFile(inlineInput.existingEntry.path, fullPath)
+        result = await changeFileTreeEntry(inlineInput.existingEntry, { renameTo: fullPath })
       }
 
       if (!result?.success) {
@@ -978,17 +991,6 @@ export function FileExplorer({
         return
       }
 
-      // Success side-effects
-      if (inlineInput.mode === 'rename' && inlineInput.existingEntry) {
-        // If the renamed file was open in editor, close old tab
-        const editorState = useEditorStore.getState()
-        if (editorState.openFiles.has(inlineInput.existingEntry.path)) {
-          editorState.closeFile(inlineInput.existingEntry.path)
-          for (const id of fileTabIds(inlineInput.existingEntry.path)) {
-            useWorkspaceStore.getState().removeTab(id)
-          }
-        }
-      }
       await refreshDirectory(inlineInput.parentPath)
       if (inlineInput.mode === 'create') {
         // GH-539: newly created entries are selected and revealed in the tree.
@@ -1022,13 +1024,23 @@ export function FileExplorer({
     const newContents = new Map(store.directoryContents)
     const parentsToRefresh = new Set<string>()
     let directoryWasDeleted = false
+    let remaining: DirectoryEntry[] | null = null
 
     for (const target of deleteConfirm) {
       const isDir = target.type === 'directory'
-      const result = await filesystemApi.deletePath(target.path, { recursive: isDir })
+      const result = await changeFileTreeEntry(target, { discard: discardDrafts })
 
       if (!result.success) {
-        toast.error(t('fileExplorer.deleteFailed', { path: target.path, message: result.error }))
+        if (result.needsConfirmation) {
+          remaining = deleteConfirm.slice(deleteConfirm.indexOf(target))
+          break
+        }
+        toast.error(
+          t('fileExplorer.deleteFailed', {
+            path: target.path,
+            message: result.error ?? t('fileExplorer.operationFailed')
+          })
+        )
         // Keep going. Abandoning the rest on the first failure is exactly what
         // "it said 3 and removed 1" looks like from the outside.
         continue
@@ -1037,23 +1049,8 @@ export function FileExplorer({
       const normalizedDeletePath = target.path.replace(/\\/g, '/')
       parentsToRefresh.add(normalizedDeletePath.substring(0, normalizedDeletePath.lastIndexOf('/')))
 
-      // Re-read per iteration: closeFile mutates the store, so a snapshot taken
-      // before the loop goes stale after the first deletion.
-      const editorState = useEditorStore.getState()
-      const workspaceState = useWorkspaceStore.getState()
-
       if (isDir) {
         directoryWasDeleted = true
-        for (const [openFilePath] of editorState.openFiles) {
-          const normalizedOpenPath = openFilePath.replace(/\\/g, '/')
-          if (
-            normalizedOpenPath === normalizedDeletePath ||
-            normalizedOpenPath.startsWith(`${normalizedDeletePath}/`)
-          ) {
-            editorState.closeFile(openFilePath)
-            for (const id of fileTabIds(openFilePath)) workspaceState.removeTab(id)
-          }
-        }
 
         for (const key of newContents.keys()) {
           if (key === normalizedDeletePath || key.startsWith(`${normalizedDeletePath}/`)) {
@@ -1061,9 +1058,6 @@ export function FileExplorer({
             newContents.delete(key)
           }
         }
-      } else if (editorState.openFiles.has(target.path)) {
-        editorState.closeFile(target.path)
-        for (const id of fileTabIds(target.path)) workspaceState.removeTab(id)
       }
     }
 
@@ -1078,8 +1072,9 @@ export function FileExplorer({
     for (const parentPath of parentsToRefresh) {
       await refreshDirectory(parentPath)
     }
-    setDeleteConfirm(null)
-  }, [deleteConfirm, refreshDirectory, t])
+    setDeleteConfirm(remaining)
+    if (remaining) setDiscardDrafts(true)
+  }, [deleteConfirm, discardDrafts, refreshDirectory, t])
 
   const handleSearchMatchClick = useCallback(
     async (filePath: string, lineNumber: number) => {
@@ -2126,6 +2121,11 @@ export function FileExplorer({
               {deleteConfirm.length === 1
                 ? t('fileExplorer.deleteConfirm', { name: deleteConfirm[0].name })
                 : t('fileExplorer.deleteConfirmMany', { count: deleteConfirm.length })}
+              {discardDrafts && (
+                <strong className="block text-destructive">
+                  {t('fileExplorer.discardDrafts')}
+                </strong>
+              )}
             </p>
             <div className="flex justify-end gap-2">
               <button

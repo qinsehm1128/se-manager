@@ -22,6 +22,25 @@ describe('line merge', () => {
     expect(mergeEditorText('a', 'm', 'm')).toBe('m')
     expect(editorConflictDiff('a\nm', 'a\nd')).toBe('@@ 2 @@\n- m\n+ d')
   })
+  it('treats a shifted duplicate-line edit as a conflict when it may touch the other side', () => {
+    // Deleting the first of two equal lines and editing that same line: the
+    // deletion can slide onto the untouched line, so it must not auto-merge.
+    expect(mergeEditorText('x\nx\nz', 'x\nz', 'y\nx\nz')).toBeNull()
+    // The same deletion reported at its other equivalent position.
+    expect(mergeEditorText('x\nx\nz', 'x\nz', 'x\ny\nz')).toBeNull()
+    // Editing a line outside every equivalent position still merges.
+    expect(mergeEditorText('x\nx\nz', 'x\nz', 'x\nx\nZ')).toBe('x\nZ')
+    // A unique insertion between duplicates is unambiguous.
+    expect(mergeEditorText('a\na\n', 'a\nn\na\n', 'A\na\n')).toBe('A\nn\na\n')
+    // Duplicates at the end of the file slide only as far as the file goes.
+    expect(mergeEditorText('z\nx\nx', 'z\nx', 'z\nx\ny')).toBeNull()
+    expect(mergeEditorText('z\nx\nx', 'z\nx', 'Z\nx\nx')).toBe('Z\nx')
+  })
+  it('detects ambiguous repeated blocks and repeated insertions on either side', () => {
+    expect(mergeEditorText('a\nb\na\nb\nz', 'a\nb\nz', 'A\nb\na\nb\nz')).toBeNull()
+    expect(mergeEditorText('x\nx\nz', 'y\nx\nz', 'x\nx\nx\nz')).toBeNull()
+    expect(mergeEditorText('x\nx\nz', 'x\nx\nx\nz', 'x\nx\nZ')).toBe('x\nx\nx\nZ')
+  })
 })
 
 const path = '/repo/a.ts'
@@ -85,10 +104,85 @@ describe('checked editor save', () => {
     expect(write).toHaveBeenCalledOnce()
     expect(file()).toMatchObject({ isDirty: true, autoSavePaused: true })
 
-    write.mockResolvedValueOnce(missing).mockResolvedValue({ success: true, data: undefined })
+    // The path is still absent when the save rechecks the disk.
+    read.mockResolvedValueOnce({ success: false, error: 'deleted', code: 'READ_ERROR' })
+    write
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValue({ success: true, data: undefined })
     expect(await state().saveFile(path)).toBe(true)
     expect(write).toHaveBeenLastCalledWith(path, 'mine\r\nb\r\n')
     expect(file()).toMatchObject({ isDirty: false, autoSavePaused: false })
+  })
+  it('never treats a read failure alone as permission to restore', async () => {
+    const failure = { success: false, error: 'denied', code: 'READ_ERROR' } as const
+    write
+      .mockReset()
+      .mockResolvedValueOnce({ success: false, error: 'missing', code: 'FILE_MISSING' })
+      .mockResolvedValueOnce(failure)
+    read.mockResolvedValueOnce(failure)
+    expect(await state().saveFile(path)).toBe(false)
+    expect(write).toHaveBeenLastCalledWith(path, 'a\r\nb\r\n', 'a\r\nb\r\n')
+    expect(file()?.isDirty).toBe(true)
+  })
+  it('handles a recreation after the failed read but before the final check', async () => {
+    write
+      .mockReset()
+      .mockResolvedValueOnce({ success: false, error: 'missing', code: 'FILE_MISSING' })
+      .mockResolvedValueOnce(changed)
+    read.mockResolvedValueOnce({ success: false, error: 'gone', code: 'READ_ERROR' })
+    vi.mocked(requestEditorConflict).mockResolvedValueOnce(null)
+    expect(await state().saveFile(path)).toBe(false)
+    expect(requestEditorConflict).toHaveBeenCalledWith(path, 'mine\r\nb\r\n', 'disk\r\nb\r\n')
+    expect(write.mock.calls.every((call) => call.length === 3)).toBe(true)
+  })
+  it('stops if the original buffer closed while checking for recreation', async () => {
+    const missing = { success: false, error: 'missing', code: 'FILE_MISSING' } as const
+    write
+      .mockReset()
+      .mockResolvedValueOnce(missing)
+      .mockImplementationOnce(async () => {
+        state().closeFile(path)
+        return missing
+      })
+    read.mockResolvedValueOnce({ success: false, error: 'gone', code: 'READ_ERROR' })
+    expect(await state().saveFile(path)).toBe(false)
+    expect(write.mock.calls.every((call) => call.length === 3)).toBe(true)
+  })
+  it('keeps the draft and the recreated file when the conflict is dismissed', async () => {
+    const missing = { success: false, error: 'missing', code: 'FILE_MISSING' } as const
+    write
+      .mockReset()
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValue({ success: true, data: undefined })
+    read.mockResolvedValueOnce(data('recreated\r\nb\r\n'))
+    vi.mocked(requestEditorConflict).mockResolvedValueOnce(null)
+    expect(await state().saveFile(path)).toBe(false)
+    // The recreated file is never the target of an unchecked write.
+    expect(write).toHaveBeenCalledOnce()
+    expect(requestEditorConflict).toHaveBeenCalledWith(path, 'mine\r\nb\r\n', 'recreated\r\nb\r\n')
+    expect(file()).toMatchObject({ isDirty: true, content: 'mine\r\nb\r\n' })
+  })
+  it('asks before replacing a recreated file, then checks the chosen disk version', async () => {
+    const missing = { success: false, error: 'missing', code: 'FILE_MISSING' } as const
+    write
+      .mockReset()
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValue({ success: true, data: undefined })
+    read.mockResolvedValueOnce(data('recreated\r\nb\r\n'))
+    vi.mocked(requestEditorConflict).mockResolvedValueOnce('mine')
+    expect(await state().saveFile(path)).toBe(true)
+    expect(write).toHaveBeenLastCalledWith(path, 'mine\r\nb\r\n', 'recreated\r\nb\r\n')
+  })
+  it('restores through a checked write when the recreated file equals the base', async () => {
+    const missing = { success: false, error: 'missing', code: 'FILE_MISSING' } as const
+    write
+      .mockReset()
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValue({ success: true, data: undefined })
+    read.mockResolvedValueOnce(data('a\r\nb\r\n'))
+    expect(await state().saveFile(path)).toBe(true)
+    expect(write).toHaveBeenLastCalledWith(path, 'mine\r\nb\r\n', 'a\r\nb\r\n')
   })
   it('does not report an auto save as failed when typing continued', async () => {
     write.mockReset().mockImplementationOnce(async () => {

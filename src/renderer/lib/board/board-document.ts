@@ -28,6 +28,11 @@ import {
   toggleSubtask,
   toMarkdown
 } from '@/lib/board'
+import {
+  bumpEditorContentRevision,
+  flushEditorContentNow,
+  trackBoardEdits
+} from '@/lib/editor-content-flush'
 import { logFrontendError } from '@/lib/log-api'
 import { type EditorFileState, useEditorStore } from '@/stores/editor-store'
 
@@ -55,6 +60,8 @@ export class BoardDocument {
   /** The buffer text `board` stands for. Not `toMarkdown(board)`: that differs for mixed line endings. */
   private syncedText: string | null = null
   private loadToken = 0
+  private editQueue: Promise<void> = Promise.resolve()
+  private queuedEdits = 0
 
   constructor(readonly filePath: string) {
     this.syncFromBuffer()
@@ -109,7 +116,7 @@ export class BoardDocument {
     void logFrontendError({
       level: 'warn',
       source: 'board-document.load',
-      message: `open failed path=${this.filePath} reason=${error ?? 'buffer not opened'}`
+      message: 'Board buffer could not be opened'
     })
   }
 
@@ -130,12 +137,59 @@ export class BoardDocument {
   private write(board: Board): void {
     const text = toMarkdown(board)
     this.syncedText = text
+    bumpEditorContentRevision(this.filePath)
     useEditorStore.getState().updateContent(this.filePath, text)
     this.update({ board })
   }
 
+  private logFlushFailure(): void {
+    void logFrontendError({
+      level: 'warn',
+      source: 'board-document.edit',
+      message: 'Could not commit pending editor input'
+    })
+  }
+
+  /** Runs a board mutation only after pending editor input is committed to the buffer. */
+  private afterFlush(action: () => boolean): boolean {
+    let pending: Promise<void> | undefined
+    if (this.queuedEdits === 0) {
+      try {
+        pending = flushEditorContentNow(this.filePath)
+      } catch {
+        this.logFlushFailure()
+        return false
+      }
+    }
+    if (this.queuedEdits > 0 || pending) {
+      this.queuedEdits += 1
+      this.editQueue = this.editQueue.then(async () => {
+        try {
+          if (pending) await pending
+          else {
+            const next = flushEditorContentNow(this.filePath)
+            if (next) await next
+          }
+          // Never resurrect a file closed or renamed while waiting for rich text.
+          if (this.buffer()) action()
+        } catch {
+          this.logFlushFailure()
+        } finally {
+          this.queuedEdits -= 1
+        }
+      })
+      trackBoardEdits(this.filePath, this.editQueue)
+      return false
+    }
+    return action()
+  }
+
   /** Applies one undoable edit; false when the file is not open or nothing changed. */
   private edit(run: (board: Board) => void): boolean {
+    return this.afterFlush(() => this.applyEdit(run))
+  }
+
+  private applyEdit(run: (board: Board) => void): boolean {
     if (!this.syncFromBuffer()) {
       // The store drops idle files past its limit: reopen, then apply the edit.
       void this.load().then(() => {
@@ -148,6 +202,14 @@ export class BoardDocument {
     run(board)
     if (toMarkdown(board) === toMarkdown(before)) return false
     this.history.record(before)
+    this.write(board)
+    return true
+  }
+
+  private applyHistory(step: (board: Board) => Board | null): boolean {
+    if (!this.syncFromBuffer()) return false
+    const board = step(this.stateValue.board)
+    if (!board) return false
     this.write(board)
     return true
   }
@@ -218,17 +280,11 @@ export class BoardDocument {
   }
 
   undo(): boolean {
-    if (!this.syncFromBuffer()) return false
-    const board = this.history.undoLast(this.stateValue.board)
-    if (board) this.write(board)
-    return board !== null
+    return this.afterFlush(() => this.applyHistory((board) => this.history.undoLast(board)))
   }
 
   redo(): boolean {
-    if (!this.syncFromBuffer()) return false
-    const board = this.history.redoLast(this.stateValue.board)
-    if (board) this.write(board)
-    return board !== null
+    return this.afterFlush(() => this.applyHistory((board) => this.history.redoLast(board)))
   }
 }
 

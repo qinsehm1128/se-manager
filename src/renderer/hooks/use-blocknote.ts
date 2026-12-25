@@ -11,6 +11,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { mermaidBlockSpec } from '@/components/editor/mermaid-block-spec'
 import type { TocHeading } from '@/hooks/use-toc-headings'
+import { bumpEditorContentRevision, editorContentRevision } from '@/lib/editor-content-flush'
 import { requestSaveEditorFile } from '@/lib/editor-save'
 import { findWikilinksInText, unescapeWikilinksInMarkdown } from '@/lib/markdown-wikilink'
 import { isTauriContext, resolveTauriAssetPath } from '@/lib/tauri-runtime'
@@ -294,13 +295,23 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
       }
+      const revision = editorContentRevision(filePathRef.current)
       debounceTimerRef.current = setTimeout(async () => {
         if (isReplacingRef.current) return
+        const version = documentVersionRef.current
         try {
-          const version = documentVersionRef.current
           const markdown = unescapeWikilinksInMarkdown(
             await editor.blocksToMarkdownLossy(editor.document)
           )
+          // Drop a result superseded while converting (newer edit or external write).
+          if (
+            isReplacingRef.current ||
+            version !== documentVersionRef.current ||
+            version === syncedVersionRef.current ||
+            revision !== editorContentRevision(filePathRef.current)
+          ) {
+            return
+          }
           onChangeRef.current(markdown)
           syncedVersionRef.current = version
         } catch {
@@ -326,6 +337,7 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
       }
+      bumpEditorContentRevision(filePathRef.current)
       await runReplace(markdown, token)
     },
     [runReplace]
@@ -337,17 +349,21 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       debounceTimerRef.current = null
     }
     if (isReplacingRef.current) return null
-    if (documentVersionRef.current === syncedVersionRef.current) return null
-    try {
+    const revision = editorContentRevision(filePathRef.current)
+    while (documentVersionRef.current !== syncedVersionRef.current) {
       const version = documentVersionRef.current
       const markdown = unescapeWikilinksInMarkdown(
         await editor.blocksToMarkdownLossy(editor.document)
       )
-      syncedVersionRef.current = version
-      return markdown
-    } catch {
-      return null
+      if (isReplacingRef.current || revision !== editorContentRevision(filePathRef.current)) {
+        return null
+      }
+      if (version === documentVersionRef.current) {
+        syncedVersionRef.current = version
+        return markdown
+      }
     }
+    return null
   }, [editor])
 
   const flushPendingContent = useCallback(async (): Promise<void> => {

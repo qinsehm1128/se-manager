@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   type Board,
   boardTemplate,
@@ -405,6 +405,16 @@ describe('card edits', () => {
     expect(toggleSubtask(board, 999, 0)).toBe(false)
   })
 
+  it('keeps independent prose and code when deleting consecutive cards with notes', () => {
+    const text =
+      '## Todo\n- [ ] A\n  note\n\n说明\n\n- [ ] B\n\n```md\n- [ ] example\n```\n\n- [ ] C'
+    const board = parseBoard(text)
+    removeCard(board, id(board, 'B'))
+    expect(toMarkdown(board)).toBe(text.replace('\n- [ ] B\n', ''))
+    removeCard(board, id(board, 'A'))
+    expect(toMarkdown(board)).toBe('## Todo\n\n说明\n\n```md\n- [ ] example\n```\n\n- [ ] C')
+  })
+
   it('sets text and removes cards', () => {
     const board = parseBoard('## A\n- [ ] a\n- [ ] b\n')
     const a = id(board, 'a')
@@ -485,6 +495,40 @@ describe('ids and history', () => {
     for (let i = 0; i < 200; i++) board = history.undoLast(board)!
     expect(board.lanes[0].cards[0].text).toBe('5')
     expect(history.canUndo()).toBe(false)
+  })
+
+  it('uses the parsed ids on first load without allocating a diff trace', () => {
+    const board = parseBoard('- [ ] task\n'.repeat(20_000))
+    const next = board.next
+    const copy = vi.spyOn(Int32Array, 'from').mockImplementation(() => {
+      throw new Error('unexpected diff trace on first load')
+    })
+    try {
+      keepIds(board, parseBoard(''))
+      expect(board.next).toBe(next)
+      expect(new Set(board.lanes[0].cards.map((card) => card.id)).size).toBe(20_000)
+    } finally {
+      copy.mockRestore()
+    }
+  })
+
+  it('bounds the diff trace and pairs duplicate titles in order on a large rewrite', () => {
+    const old = parseBoard(`- [ ] same\n${'- [ ] old\n'.repeat(1000)}- [ ] same\n`)
+    const next = parseBoard(`${'- [ ] new\n'.repeat(1000)}- [ ] same\n- [ ] same\n`)
+    const copy = vi.spyOn(Int32Array, 'from')
+    try {
+      keepIds(next, old)
+      let bytes = 0
+      for (const result of copy.mock.results) {
+        if (result.type === 'return') bytes += result.value.byteLength
+      }
+      expect(bytes).toBeLessThanOrEqual(8 * 1024 * 1024)
+    } finally {
+      copy.mockRestore()
+    }
+    const ids = next.lanes[0].cards.map((card) => card.id)
+    expect(ids.slice(-2)).toEqual([old.lanes[0].cards[0].id, old.lanes[0].cards[1001].id])
+    expect(new Set(ids).size).toBe(ids.length)
   })
 
   it('keeps the ids of cards still there and of edited ones in place on a reread', () => {

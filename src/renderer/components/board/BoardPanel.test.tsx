@@ -79,6 +79,43 @@ describe('BoardPanel', () => {
     expect(screen.getByText('B')).toBeInTheDocument()
   })
 
+  it.each([
+    'Delete',
+    'Backspace',
+    ' ',
+    'ArrowRight',
+    'ArrowDown'
+  ])('ignores %j for a filtered-out selection when focus returns to the board', async (key) => {
+    const text = '## Todo\n- [ ] A\n- [ ] B\n\n## Doing\n'
+    const board = await open(text)
+    fireEvent.click(screen.getByText('A'))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'B' } })
+    board.focus()
+    fireEvent.keyDown(board, { key, altKey: key.startsWith('Arrow') })
+    expect(content()).toBe(text)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } })
+    expect(screen.getByText('A').closest('li')).not.toHaveAttribute('aria-current')
+  })
+
+  it('ignores a drop after the dragged card is filtered out', async () => {
+    const text = '## Todo\n- [ ] A\n- [ ] B\n\n## Doing\n'
+    await open(text)
+    fireEvent.dragStart(screen.getByText('A'), { dataTransfer: { setData: vi.fn() } })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'B' } })
+    fireEvent.drop(lane('Doing'))
+    expect(content()).toBe(text)
+  })
+
+  it('disables lane deletion when the lane contains filtered-out cards', async () => {
+    await open('## Todo\n- [ ] A\n- [ ] B\n')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'B' } })
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Lane actions' }), { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: /Delete lane/ })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
+  })
+
   it('edits notes and ticks subtasks without touching the rest', async () => {
     await open('## Todo\n- [ ] A\n  - [ ] sub\n- [ ] B\n')
     fireEvent.click(screen.getByRole('checkbox', { name: 'sub' }))

@@ -21,6 +21,8 @@ const EDITOR_TAB_LIMIT = 15
 // Preview reads contain no editable buffer, but their timestamps still belong
 // to one tab/request lifetime. Late metadata must not resurrect or regress it.
 const previewRequests = new Map<string, symbol>()
+// File-tree rename/delete owns these paths until its disk and buffer updates finish.
+export const changingEditorPaths = new Set<string>()
 
 function getExtname(filePath: string): string {
   const name = filePath.split(/[\\/]/).pop() || filePath
@@ -116,7 +118,10 @@ export interface EditorState {
   openFiles: Map<string, EditorFileState>
   activeFilePath: string | null
 
-  openFile: (path: string, options?: { activate?: boolean }) => Promise<void>
+  openFile: (
+    path: string,
+    options?: { activate?: boolean; isCurrent?: () => boolean }
+  ) => Promise<void>
   closeFile: (path: string) => void
   closeFileIfIdle: (path: string) => boolean
   updateContent: (path: string, content: string) => void
@@ -137,7 +142,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   openFiles: new Map<string, EditorFileState>(),
   activeFilePath: null,
 
-  openFile: async (path, { activate = true } = {}): Promise<void> => {
+  openFile: async (path, { activate = true, isCurrent } = {}): Promise<void> => {
     const { openFiles } = get()
 
     // Already open, just activate if requested
@@ -161,6 +166,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
     if (previewRequest && previewRequests.get(path) !== previewRequest) return
     if (previewRequest) previewRequests.delete(path)
+    if (isCurrent && !isCurrent()) return
     if (!result.success) {
       throw new Error(result.error)
     }
@@ -180,7 +186,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       let oldestTime = Infinity
 
       newFiles.forEach((file, filePath) => {
-        if (filePath !== activeFilePath && !file.isDirty && file.lastModified < oldestTime) {
+        if (
+          filePath !== activeFilePath &&
+          !changingEditorPaths.has(filePath) &&
+          !file.isDirty &&
+          file.lastModified < oldestTime
+        ) {
           oldestTime = file.lastModified
           oldestPath = filePath
         }
@@ -236,6 +247,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   closeFileIfIdle: (path: string): boolean => {
+    if (changingEditorPaths.has(path)) return false
     const { openFiles } = get()
     const file = openFiles.get(path)
     if (!file) return false
@@ -279,7 +291,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // returning to the original content clears it (and any pending timer).
     if (content !== file.content) {
       clearAutoSaveFailure(path)
-      if (isDirty) {
+      if (isDirty && !changingEditorPaths.has(path)) {
         scheduleAutoSave(path)
       } else {
         cancelAutoSave(path)
@@ -289,6 +301,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   saveFile: async (path: string, auto = false): Promise<boolean> => {
     await flushEditorContent(path)
+    if (changingEditorPaths.has(path)) return false
 
     const { openFiles } = get()
     const file = openFiles.get(path)
@@ -382,7 +395,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
       }, 1500)
 
-      // Typing during an auto save is not a failure: its own timer saves the rest.
+      // Undoing to the old baseline during I/O may have cancelled the pending timer.
+      if (!clean) scheduleAutoSave(path)
       return clean || auto
     } catch {
       void logFrontendError({ source: 'editor.save', message: 'Editor save failed' })
@@ -445,7 +459,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!file) return
 
     // Don't reload dirty files silently
-    if (file.isDirty) return
+    if (file.isDirty || changingEditorPaths.has(path)) return
 
     const previewRequest = isDiskPreview(getPreviewKind(path)) ? Symbol(path) : null
     if (previewRequest) previewRequests.set(path, previewRequest)

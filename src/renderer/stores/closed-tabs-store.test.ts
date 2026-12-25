@@ -155,7 +155,10 @@ describe('closed-tabs-store & reopenLastClosedTab', () => {
 
     const result = await reopenLastClosedTab({ projectId: 'proj-a' })
     expect(result.reopened).toBe(true)
-    expect(openFileSpy).toHaveBeenCalledWith(filePath)
+    expect(openFileSpy).toHaveBeenCalledWith(filePath, {
+      activate: true,
+      isCurrent: expect.any(Function)
+    })
 
     const reopenedFile = useEditorStore.getState().openFiles.get(filePath)
     expect(reopenedFile?.cursorPosition).toEqual({ line: 12, col: 5 })
@@ -325,7 +328,10 @@ describe('closed-tabs-store & reopenLastClosedTab', () => {
 
     captureClosedTabForProject({ projectId: 'proj-a', paneId: 'pane-right', tab })
     expect(await reopenLastClosedTab({ projectId: 'proj-a' })).toMatchObject({ reopened: true })
-    expect(openFileSpy).toHaveBeenCalledWith(filePath, { activate: false })
+    expect(openFileSpy).toHaveBeenCalledWith(filePath, {
+      activate: false,
+      isCurrent: expect.any(Function)
+    })
     const pane = findPaneById(useWorkspaceStore.getState().root, 'pane-right')
     expect(pane?.type === 'leaf' && pane.tabs).toEqual([tab])
 
@@ -379,6 +385,15 @@ describe('closed-tabs-store & reopenLastClosedTab', () => {
     expect(fileFail).toEqual({ reopened: false, reason: 'file-open-failed' })
     openFileSpy.mockRestore()
 
+    expect(
+      useClosedTabsStore
+        .getState()
+        .getClosedTabs('proj-a')
+        .map((item) => item.tabId)
+    ).toEqual([editorTabId('/repo/a/missing.ts'), terminalTabId('term-fail')])
+  })
+
+  it('reports an empty history when no tab has been closed', async () => {
     const empty = await reopenLastClosedTab({ projectId: 'proj-a' })
     expect(empty).toEqual({ reopened: false, reason: 'empty' })
   })

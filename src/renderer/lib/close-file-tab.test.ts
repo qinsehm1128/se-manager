@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/api', () => ({ filesystemApi: {} }))
 
@@ -7,6 +7,10 @@ import { type EditorFileState, useEditorStore } from '@/stores/editor-store'
 import { useProjectStore } from '@/stores/project-store'
 import { getAllLeafPanes, useWorkspaceStore } from '@/stores/workspace-store'
 import { closeFileTab, discardFileTab } from './close-file-tab'
+import {
+  registerEditorContentFlusher,
+  unregisterEditorContentFlusher
+} from './editor-content-flush'
 import { boardTabId, editorTabId } from './workspace-file-tabs'
 
 const path = '/repo/TODO.md'
@@ -37,12 +41,60 @@ beforeEach(() => {
 })
 
 describe('closeFileTab', () => {
+  afterEach(() => unregisterEditorContentFlusher(path))
+
+  it('checks the final tab only after pending editor input reaches the buffer', async () => {
+    open({ content: 'a', originalContent: 'a' })
+    registerEditorContentFlusher(path, async () => {
+      await Promise.resolve()
+      useEditorStore.getState().updateContent(path, 'ab')
+    })
+    const closing = closeFileTab(path, boardTabId(path))
+    expect(isOpen()).toBe(true)
+    expect(await closing).toBe('dirty')
+    expect(useEditorStore.getState().openFiles.get(path)?.content).toBe('ab')
+    expect(tabIds()).toEqual([boardTabId(path)])
+  })
+
+  it.each(['flush failure', 'project switch'])('aborts on %s during close', async (reason) => {
+    open()
+    registerEditorContentFlusher(path, async () => {
+      await Promise.resolve()
+      if (reason === 'flush failure') throw new Error('failed')
+      useProjectStore.setState({ activeProjectId: 'proj-b' })
+    })
+    await closeFileTab(path, boardTabId(path))
+    expect(tabIds()).toEqual([boardTabId(path)])
+    expect(isOpen()).toBe(true)
+    expect(closedIds()).toEqual([])
+  })
+
   it('keeps unsaved edits with the other tab of the same file', () => {
     open({ isDirty: true })
     useWorkspaceStore.getState().addEditorTab(path)
     expect(closeFileTab(path, boardTabId(path))).toBe('closed')
     expect(tabIds()).toEqual([editorTabId(path)])
     expect(isOpen()).toBe(true)
+  })
+
+  it('keeps a split pane intact when its final editor cannot flush', async () => {
+    open()
+    const workspace = useWorkspaceStore.getState()
+    workspace.splitPane(workspace.activePaneId, 'horizontal', {
+      type: 'editor',
+      id: editorTabId(path),
+      filePath: path
+    })
+    registerEditorContentFlusher(path, async () => {
+      await Promise.resolve()
+      throw new Error('failed')
+    })
+    const split = useWorkspaceStore.getState().root
+    expect(split.type).toBe('split')
+    expect(await closeFileTab(path, editorTabId(path))).toBe('failed')
+    expect(useWorkspaceStore.getState().root).toBe(split)
+    expect(isOpen()).toBe(true)
+    expect(closedIds()).toEqual([])
   })
 
   it('asks before the last tab drops unsaved edits', () => {

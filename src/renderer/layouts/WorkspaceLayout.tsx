@@ -130,6 +130,7 @@ import { browserTabHide, browserTabShow } from '@/lib/browser-api'
 import { closeFileTab, discardFileTab } from '@/lib/close-file-tab'
 import { runCloseFlush } from '@/lib/close-flush'
 import { getColorClasses } from '@/lib/colors'
+import { flushEditorContent } from '@/lib/editor-content-flush'
 import { isSaveFileShortcut, requestSaveEditorFile } from '@/lib/editor-save'
 import { showOpenedFile } from '@/lib/file-open-target'
 import { closeFloatingItem } from '@/lib/floating-close'
@@ -449,7 +450,9 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const [terminateConfirmLoading, setTerminateConfirmLoading] = useState(false)
   const [closingTerminalIds, setClosingTerminalIds] = useState<string[]>([])
   /** The file tab waiting for a save/discard answer. */
-  const [dirtyClose, setDirtyClose] = useState<{ filePath: string; tabId: string } | null>(null)
+  const [dirtyQueue, setDirtyQueue] = useState<
+    { filePath: string; tabId: string; projectId: string | null }[]
+  >([])
   const [isCommandHistoryOpen, setIsCommandHistoryOpen] = useState(false)
   const [pendingTerminalRoot, setPendingTerminalRoot] = useState<{
     paneId: string
@@ -936,9 +939,21 @@ export default function WorkspaceLayout(): React.JSX.Element {
   // declaration-order dependency. The ref is updated each render.
   const handleCloseTerminalRef = useRef<((id: string, tabId: string) => void) | null>(null)
 
-  const requestCloseFileTab = useCallback((filePath: string, tabId: string) => {
-    if (closeFileTab(filePath, tabId) === 'dirty') setDirtyClose({ filePath, tabId })
-  }, [])
+  const dirtyClose = dirtyQueue.find((item) => item.projectId === activeProjectId) ?? null
+
+  const requestCloseFileTab = useCallback(
+    async (filePath: string, tabId: string) => {
+      const result = await closeFileTab(filePath, tabId)
+      if (result === 'failed') toast.error(t('failedSaveFile'))
+      if (result === 'dirty') {
+        setDirtyQueue((queue) => [
+          ...queue.filter((item) => item.projectId === activeProjectId && item.tabId !== tabId),
+          { filePath, tabId, projectId: activeProjectId }
+        ])
+      }
+    },
+    [activeProjectId, t]
+  )
 
   /** Close the active tab (reused by keyboard shortcut and native menu event). */
   const closeActiveTab = useCallback(() => {
@@ -1399,21 +1414,36 @@ export default function WorkspaceLayout(): React.JSX.Element {
     }
   }, [])
 
-  // Intercept app close to check for unsaved files
-  useEffect(() => {
-    return windowApi.onCloseRequested(() => {
-      endCoreSessionsOnCloseRef.current = false
+  const requestAppClose = useCallback(
+    async (endCoreSessions: boolean) => {
+      endCoreSessionsOnCloseRef.current = endCoreSessions
+      try {
+        await Promise.all(
+          Array.from(useEditorStore.getState().openFiles.keys(), flushEditorContent)
+        )
+      } catch {
+        endCoreSessionsOnCloseRef.current = false
+        windowApi.respondToClose('cancel')
+        toast.error(t('failedSaveFile'))
+        return
+      }
       const dirtyCount = useEditorStore.getState().getDirtyFileCount()
       if (dirtyCount > 0) {
         setAppCloseDirtyCount(dirtyCount)
         setIsAppCloseDialogOpen(true)
       } else {
-        void closeAppWithPersistenceFlush()
+        await closeAppWithPersistenceFlush()
       }
+    },
+    [closeAppWithPersistenceFlush, t]
+  )
 
+  useEffect(() => {
+    return windowApi.onCloseRequested(() => {
+      void requestAppClose(false)
       return Promise.resolve(false)
     })
-  }, [closeAppWithPersistenceFlush])
+  }, [requestAppClose])
 
   // Tray Quit is an explicit app-quit request. It reuses the renderer's
   // existing dirty-file prompt and persistence flush instead of bypassing it
@@ -1423,14 +1453,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
     let unlisten: UnlistenFn | undefined
     let disposed = false
     listen<{ endCoreSessions?: boolean } | null>('tray:quit-requested', (event) => {
-      endCoreSessionsOnCloseRef.current = event?.payload?.endCoreSessions === true
-      const dirtyCount = useEditorStore.getState().getDirtyFileCount()
-      if (dirtyCount > 0) {
-        setAppCloseDirtyCount(dirtyCount)
-        setIsAppCloseDialogOpen(true)
-      } else {
-        void closeAppWithPersistenceFlush()
-      }
+      void requestAppClose(event?.payload?.endCoreSessions === true)
     })
       .then((fn) => {
         if (disposed) {
@@ -1446,7 +1469,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
       disposed = true
       unlisten?.()
     }
-  }, [closeAppWithPersistenceFlush])
+  }, [requestAppClose])
 
   // Listen for native menu "Close Tab" event (macOS Cmd+W intercepted by menu bar)
   useEffect(() => {
@@ -3142,30 +3165,38 @@ export default function WorkspaceLayout(): React.JSX.Element {
     [requestCloseFileTab]
   )
 
-  const handleDiscardAndClose = useCallback(() => {
+  const handleDiscardAndClose = useCallback(async () => {
     if (!dirtyClose) return
-    discardFileTab(dirtyClose.filePath, dirtyClose.tabId)
-    setDirtyClose(null)
-  }, [dirtyClose])
+    const result = await discardFileTab(dirtyClose.filePath, dirtyClose.tabId)
+    if (result === 'failed') toast.error(t('failedSaveFile'))
+    setDirtyQueue((queue) => queue.filter((item) => item !== dirtyClose))
+  }, [dirtyClose, t])
 
   const handleSaveThenClose = useCallback(async () => {
     if (!dirtyClose) return
-    const saved = await useEditorStore.getState().saveFile(dirtyClose.filePath)
-    if (!saved) {
+    const saved = await useEditorStore
+      .getState()
+      .saveFile(dirtyClose.filePath)
+      .catch(() => false)
+    if (!saved || (await closeFileTab(dirtyClose.filePath, dirtyClose.tabId)) !== 'closed') {
       toast.error(t('failedSaveFile'))
-      setDirtyClose(null)
-      return
     }
-    handleDiscardAndClose()
-  }, [dirtyClose, handleDiscardAndClose, t])
+    setDirtyQueue((queue) => queue.filter((item) => item !== dirtyClose))
+  }, [dirtyClose, t])
 
   const handleCancelDirtyClose = useCallback(() => {
-    setDirtyClose(null)
+    setDirtyQueue([])
   }, [])
 
   // App close dialog handlers
   const handleSaveAllAndClose = useCallback(async () => {
-    await useEditorStore.getState().saveAllDirty()
+    try {
+      await useEditorStore.getState().saveAllDirty()
+      await Promise.all(Array.from(useEditorStore.getState().openFiles.keys(), flushEditorContent))
+    } catch {
+      toast.error(t('someFilesFailedSave'))
+      return
+    }
     const remaining = useEditorStore.getState().getDirtyFileCount()
     if (remaining > 0) {
       toast.error(t('someFilesFailedSave'))

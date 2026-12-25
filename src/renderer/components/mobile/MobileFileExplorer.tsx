@@ -36,8 +36,8 @@ import {
   SheetTitle
 } from '@/components/ui/sheet'
 import { filesystemApi, persistenceApi } from '@/lib/api'
+import { changeFileTreeEntry, flushFileTreeDrafts } from '@/lib/editor-file-operations'
 import { sortDirectoryEntries } from '@/lib/filesystem-sort'
-import { fileTabIds } from '@/lib/workspace-file-tabs'
 import { useActiveFilePath, useEditorStore } from '@/stores/editor-store'
 import { useFileExplorer, useFileExplorerActions } from '@/stores/file-explorer-store'
 import { useActiveProjectId } from '@/stores/project-store'
@@ -112,7 +112,7 @@ export function MobileFileExplorer({
 }: MobileFileExplorerProps): React.JSX.Element {
   const isSheet = variant === 'sheet'
   const isActive = isSheet ? Boolean(open) : (open ?? true)
-  const { t } = useTranslation('mobile')
+  const { t } = useTranslation(['mobile', 'workspace'])
   const {
     roots: rawRoots,
     rootPath,
@@ -134,6 +134,7 @@ export function MobileFileExplorer({
   const [creating, setCreating] = useState<CreateState | null>(null)
   const [createSubmitting, setCreateSubmitting] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<DirectoryEntry | null>(null)
+  const [discardDrafts, setDiscardDrafts] = useState(false)
   // Tracks the project root we've already restored the persisted folder for.
   // Prevents re-reading persistence (and clobbering the in-session folder) on
   // every drawer reopen — the component stays mounted across close, so
@@ -210,17 +211,14 @@ export function MobileFileExplorer({
     return comparePath(parent) === rootCompare ? canonicalRoot : parent
   }
 
-  function closeAffectedTabs(target: DirectoryEntry): void {
-    const editor = useEditorStore.getState()
-    const targetNorm = normalizePath(target.path)
-    const prefix = `${targetNorm}/`
-    for (const openPath of Array.from(editor.openFiles.keys())) {
-      const openNorm = normalizePath(openPath)
-      if (openNorm === targetNorm || (target.type === 'directory' && openNorm.startsWith(prefix))) {
-        editor.closeFile(openPath)
-        for (const id of fileTabIds(openPath)) useWorkspaceStore.getState().removeTab(id)
-      }
+  async function requestDelete(entry: DirectoryEntry): Promise<void> {
+    const dirty = await flushFileTreeDrafts([entry])
+    if (dirty === null) {
+      toast.error(t('files.deleteFailed'))
+      return
     }
+    setDiscardDrafts(dirty)
+    setPendingDelete(entry)
   }
 
   async function handleOpenFile(entry: DirectoryEntry): Promise<void> {
@@ -298,12 +296,11 @@ export function MobileFileExplorer({
       return
     }
     setRenaming(null)
-    const result = await filesystemApi.renameFile(entry.path, newPath)
+    const result = await changeFileTreeEntry(entry, { renameTo: newPath })
     if (!result.success) {
       toast.error(t('files.renameFailed'), { description: result.error })
       return
     }
-    closeAffectedTabs(entry)
     if (currentPath && normalizePath(currentPath).startsWith(`${normalizePath(entry.path)}/`)) {
       setCurrentPath(parent)
       setNavigationDirection(-1)
@@ -313,14 +310,16 @@ export function MobileFileExplorer({
   }
 
   async function handleDelete(entry: DirectoryEntry): Promise<void> {
-    const result = await filesystemApi.deletePath(entry.path, {
-      recursive: entry.type === 'directory'
-    })
+    const result = await changeFileTreeEntry(entry, { discard: discardDrafts })
     if (!result.success) {
+      if (result.needsConfirmation) {
+        setDiscardDrafts(true)
+        setPendingDelete(entry)
+        return
+      }
       toast.error(t('files.deleteFailed'), { description: result.error })
       return
     }
-    closeAffectedTabs(entry)
     const parent = parentOf(entry.path)
     if (
       currentPath &&
@@ -662,7 +661,7 @@ export function MobileFileExplorer({
                 type="button"
                 className="flex h-11 items-center gap-3 rounded-md px-3 text-sm text-destructive hover:bg-accent"
                 onClick={() => {
-                  setPendingDelete(actionEntry)
+                  void requestDelete(actionEntry)
                   setActionEntry(null)
                 }}
               >
@@ -691,6 +690,11 @@ export function MobileFileExplorer({
             {pendingDelete?.type === 'directory'
               ? t('files.deleteFolderDescription')
               : t('files.deleteFileDescription')}
+            {discardDrafts && (
+              <strong className="block text-destructive">
+                {t('workspace:fileExplorer.discardDrafts')}
+              </strong>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

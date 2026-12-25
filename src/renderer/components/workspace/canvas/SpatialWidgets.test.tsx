@@ -77,7 +77,7 @@ vi.mock('@/stores/terminal-store', () => ({
 }))
 vi.mock('@/stores/editor-store', () => ({
   useEditorStore: Object.assign(vi.fn(), {
-    getState: () => ({ closeFileIfIdle: probe.closeFileIfIdle })
+    getState: () => ({ openFiles: new Map(), closeFileIfIdle: probe.closeFileIfIdle })
   })
 }))
 vi.mock('@/stores/browser-session-store', () => ({

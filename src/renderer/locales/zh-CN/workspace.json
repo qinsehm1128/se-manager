@@ -191,6 +191,7 @@
     "resizeAria": "调整文件资源管理器大小",
     "deleteConfirm": "删除“{{name}}”吗？此操作无法撤销。",
     "deleteConfirmMany": "删除选中的 {{count}} 项吗？此操作无法撤销。",
+    "discardDrafts": "未保存的修改将丢失。",
     "cancel": "取消",
     "delete": "删除",
     "deleteFailed": "删除 {{path}} 失败：{{message}}",

@@ -144,26 +144,71 @@ export function captureClosedTabForProject(params: {
   }
 }
 
-/** Loads a closed tab's file; returns why it could not, e.g. when it is gone. */
 async function openClosedFile(
-  filePath: string,
-  options?: { activate: boolean }
-): Promise<ReopenClosedTabResult | null> {
+  entry: Extract<ClosedTabEntry, { type: 'editor' | 'board' }>,
+  targetPaneId: string
+): Promise<ReopenClosedTabResult> {
+  // Invalidate permanently on navigation, even if the same project or pane id
+  // becomes active again before the read completes.
+  let cancelled = false
+  const stopProject = useProjectStore.subscribe(({ activeProjectId }) => {
+    if (activeProjectId !== entry.projectId) cancelled = true
+  })
+  const stopWorkspace = useWorkspaceStore.subscribe((state, previous) => {
+    if (
+      state.activeScopeKey !== previous.activeScopeKey ||
+      findPaneById(state.root, targetPaneId)?.type !== 'leaf'
+    )
+      cancelled = true
+  })
+  const isCurrent = () => !cancelled
+  const { filePath } = entry
   let error: string | undefined
   try {
-    await (options
-      ? useEditorStore.getState().openFile(filePath, options)
-      : useEditorStore.getState().openFile(filePath))
-    if (useEditorStore.getState().openFiles.has(filePath)) return null
+    await useEditorStore
+      .getState()
+      .openFile(filePath, { activate: entry.type === 'editor', isCurrent })
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    stopProject()
+    stopWorkspace()
   }
-  void logFrontendError({
-    level: 'warn',
-    source: 'reopen-closed-tab',
-    message: 'Failed to reopen the file of a closed tab'
-  })
-  return { reopened: false, reason: 'file-open-failed', error }
+  if (cancelled) return { reopened: false, reason: 'no-pane' }
+  const editor = useEditorStore.getState()
+  if (error !== undefined || !editor.openFiles.has(filePath)) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'reopen-closed-tab',
+      message: 'Failed to reopen the file of a closed tab'
+    })
+    return { reopened: false, reason: 'file-open-failed', error }
+  }
+
+  const workspace = useWorkspaceStore.getState()
+  if (entry.type === 'editor') {
+    workspace.addEditorTab(filePath, targetPaneId)
+  } else {
+    workspace.addBoardTab(filePath, targetPaneId)
+  }
+
+  // Boards are singletons across panes; editors may exist in several panes.
+  const root = useWorkspaceStore.getState().root
+  const tabId = entry.type === 'editor' ? editorTabId(filePath) : boardTabId(filePath)
+  const pane =
+    entry.type === 'editor' ? findPaneById(root, targetPaneId) : findPaneContainingTab(root, tabId)
+  if (pane?.type !== 'leaf' || !pane.tabs.some((tab) => tab.id === tabId)) {
+    return { reopened: false, reason: 'no-pane' }
+  }
+  if (entry.type === 'editor') {
+    if (entry.viewMode) editor.setViewMode(filePath, entry.viewMode)
+    if (entry.cursorPosition) {
+      editor.updateCursorPosition(filePath, entry.cursorPosition.line, entry.cursorPosition.col)
+    }
+    if (typeof entry.scrollTop === 'number') editor.updateScrollTop(filePath, entry.scrollTop)
+  }
+  if (entry.color) workspace.setTabColor(pane.id, tabId, entry.color)
+  return { reopened: true, entry, mode: 'restored' }
 }
 
 function resolveTargetPaneId(preferredPaneId: string): string | null {
@@ -190,6 +235,15 @@ function isTerminalProcessAlive(terminalId: string): boolean {
   )
 }
 
+interface ReopenOptions {
+  projectId?: string | null
+  defaultCwd?: string
+  defaultShell?: string
+  maxTerminalsPerProject?: number
+}
+
+const pendingReopens = new Set<string>()
+
 /**
  * Reopen the most recently closed tab for the given project.
  * - Restores into the original pane if still present, else active/first pane.
@@ -200,28 +254,41 @@ function isTerminalProcessAlive(terminalId: string): boolean {
  *   otherwise spawn a fresh plain shell in the original cwd without re-running commands.
  */
 export async function reopenLastClosedTab(
-  options: {
-    projectId?: string | null
-    defaultCwd?: string
-    defaultShell?: string
-    maxTerminalsPerProject?: number
-  } = {}
+  options: ReopenOptions = {}
 ): Promise<ReopenClosedTabResult> {
   const projectId = options.projectId ?? useProjectStore.getState().activeProjectId
   if (!projectId) {
     return { reopened: false, reason: 'empty' }
   }
 
-  const entry = useClosedTabsStore.getState().popClosedTab(projectId)
+  const entry = useClosedTabsStore
+    .getState()
+    .getClosedTabs(projectId)
+    .find((item) => !pendingReopens.has(item.id))
   if (!entry) {
     return { reopened: false, reason: 'empty' }
   }
 
   const targetPaneId = resolveTargetPaneId(entry.paneId)
-  if (!targetPaneId) {
+  if (!targetPaneId || projectId !== useProjectStore.getState().activeProjectId) {
     return { reopened: false, reason: 'no-pane' }
   }
 
+  pendingReopens.add(entry.id)
+  try {
+    const result = await restoreTab(entry, targetPaneId, options)
+    if (result.reopened) useClosedTabsStore.getState().popClosedTab(projectId, entry.id)
+    return result
+  } finally {
+    pendingReopens.delete(entry.id)
+  }
+}
+
+async function restoreTab(
+  entry: ClosedTabEntry,
+  targetPaneId: string,
+  options: ReopenOptions
+): Promise<ReopenClosedTabResult> {
   const workspaceStore = useWorkspaceStore.getState()
 
   switch (entry.type) {
@@ -280,40 +347,9 @@ export async function reopenLastClosedTab(
       return { reopened: true, entry, mode: 'respawned', terminalId: spawnResult.terminalId }
     }
 
-    case 'editor': {
-      const failed = await openClosedFile(entry.filePath)
-      if (failed) return failed
-      if (entry.viewMode) {
-        useEditorStore.getState().setViewMode(entry.filePath, entry.viewMode)
-      }
-      if (entry.cursorPosition) {
-        useEditorStore
-          .getState()
-          .updateCursorPosition(entry.filePath, entry.cursorPosition.line, entry.cursorPosition.col)
-      }
-      if (typeof entry.scrollTop === 'number') {
-        useEditorStore.getState().updateScrollTop(entry.filePath, entry.scrollTop)
-      }
-      useWorkspaceStore.getState().addEditorTab(entry.filePath, targetPaneId)
-      if (entry.color) {
-        useWorkspaceStore
-          .getState()
-          .setTabColor(targetPaneId, editorTabId(entry.filePath), entry.color)
-      }
-      return { reopened: true, entry, mode: 'restored' }
-    }
-
-    case 'board': {
-      const failed = await openClosedFile(entry.filePath, { activate: false })
-      if (failed) return failed
-      useWorkspaceStore.getState().addBoardTab(entry.filePath, targetPaneId)
-      if (entry.color) {
-        useWorkspaceStore
-          .getState()
-          .setTabColor(targetPaneId, boardTabId(entry.filePath), entry.color)
-      }
-      return { reopened: true, entry, mode: 'restored' }
-    }
+    case 'editor':
+    case 'board':
+      return openClosedFile(entry, targetPaneId)
 
     case 'processes': {
       useWorkspaceStore.getState().addTabToPane(targetPaneId, {
