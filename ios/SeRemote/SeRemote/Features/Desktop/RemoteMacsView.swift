@@ -269,7 +269,7 @@ struct RemoteMacsView: View {
             Text(String(localized: "No Macs yet"))
                 .font(SeNocturneType.font(16, weight: .semibold))
                 .foregroundStyle(palette.ink)
-            Text(String(localized: "Open Termul on the Mac, allow Remote Control, then scan the pairing code with this iPhone. It reconnects automatically on the same network."))
+            Text(String(localized: "Open Se on the Mac, allow Remote Control, then scan the pairing code with this iPhone. It reconnects automatically on the same network."))
                 .font(SeNocturneType.font(11))
                 .foregroundStyle(palette.inkSecondary)
                 .multilineTextAlignment(.center)

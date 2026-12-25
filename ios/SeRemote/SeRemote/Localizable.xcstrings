@@ -7331,12 +7331,12 @@
         }
       }
     },
-    "Open Termul on the Mac, allow Remote Control, then scan the pairing code with this iPhone. It reconnects automatically on the same network." : {
+    "Open Se on the Mac, allow Remote Control, then scan the pairing code with this iPhone. It reconnects automatically on the same network." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上打开 Termul 并允许远控，再用这台 iPhone 扫描配对码。同一网络下会自动重连。"
+            "value" : "在 Mac 上打开 Se 并允许远控，再用这台 iPhone 扫描配对码。同一网络下会自动重连。"
           }
         }
       }
@@ -10955,12 +10955,12 @@
         }
       }
     },
-    "Stored only in this iPhone's keychain behind Face ID. Never uploaded to Termul; deleted when you unpair or forget it." : {
+    "Stored only in this iPhone's keychain behind Face ID. Never uploaded to Se; deleted when you unpair or forget it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只保存在这台 iPhone 的钥匙串中并受 Face ID 保护，不会上传到 Termul；取消配对或忘记时删除。"
+            "value" : "只保存在这台 iPhone 的钥匙串中并受 Face ID 保护，不会上传到 Se；取消配对或忘记时删除。"
           }
         }
       }
@@ -11452,12 +11452,12 @@
         }
       }
     },
-    "Termul does not store your Mac password anywhere but this iPhone's keychain, and never sends desktop frames for training." : {
+    "Se does not store your Mac password anywhere but this iPhone's keychain, and never sends desktop frames for training." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Termul 只在这台 iPhone 的钥匙串中保存你的 Mac 密码，也不会把桌面画面用于训练。"
+            "value" : "Se 只在这台 iPhone 的钥匙串中保存你的 Mac 密码，也不会把桌面画面用于训练。"
           }
         }
       }

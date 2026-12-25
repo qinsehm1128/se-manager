@@ -109,7 +109,7 @@ enum DesktopSessionPreviewSeed {
             context.fill(CGRect(origin: .zero, size: size))
             UIColor(red: 0.14, green: 0.12, blue: 0.18, alpha: 1).setFill()
             context.fill(CGRect(x: 0, y: 0, width: size.width, height: 120))
-            let text = "claude — ~/code/termul — studio-m4"
+            let text = "claude — ~/code/se — studio-m4"
             text.draw(at: CGPoint(x: 60, y: 40), withAttributes: [
                 .font: UIFont.monospacedSystemFont(ofSize: 44, weight: .medium),
                 .foregroundColor: UIColor(red: 0.81, green: 0.78, blue: 0.89, alpha: 1),

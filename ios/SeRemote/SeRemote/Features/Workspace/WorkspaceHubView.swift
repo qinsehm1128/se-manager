@@ -375,7 +375,7 @@ struct WorkspaceHubView: View {
     WorkspaceHubView(
         host: "MacBook Pro",
         latency: "",
-        project: "Termul",
+        project: "Se",
         branch: "main",
         tools: [
             WorkspaceTool(id: "git", title: "Git", detail: "2 changed files", note: "Read only", icon: .git, metricIsLoaded: true),
@@ -384,7 +384,7 @@ struct WorkspaceHubView: View {
             WorkspaceTool(id: "screenText", title: ToolDestination.screenText.title, detail: "Terminal snapshot", note: "", icon: .textview)
         ],
         projects: [
-            WorkspaceProject(id: "p1", name: "Termul", branch: "main", detail: "2 changed files", hasChanges: true),
+            WorkspaceProject(id: "p1", name: "Se", branch: "main", detail: "2 changed files", hasChanges: true),
             WorkspaceProject(id: "p2", name: "se-server", branch: "dev", detail: "0 live terminals", hasChanges: false)
         ]
     )
@@ -395,7 +395,7 @@ struct WorkspaceHubView: View {
     WorkspaceHubView(
         host: "MacBook Pro",
         latency: "",
-        project: "Termul",
+        project: "Se",
         branch: "main",
         tools: [
             WorkspaceTool(id: "git", title: "Git", detail: "2 changed files", note: "Read only", icon: .git, metricIsLoaded: true)

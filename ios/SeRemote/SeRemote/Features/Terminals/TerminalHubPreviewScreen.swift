@@ -106,7 +106,7 @@ struct TerminalHubPreviewScreen: View {
         }
         let projects: [HostProject] = decode("""
         [{"id":"ns-req-go","name":"Ns-req-go","path":"/Users/qs/ns-req-go","liveTerminalCount":1},
-         {"id":"termul","name":"Termul","path":"/Users/qs/project/me/termul","liveTerminalCount":3},
+         {"id":"se","name":"Se","path":"/Users/me/project/se","liveTerminalCount":3},
          {"id":"qin","name":"qin-code","path":"/Users/qs/project/qs/qin-code","liveTerminalCount":1},
          {"id":"portal","name":"dslpayment-portal","path":"/Users/qs/project/dsl/dslpayment-portal","liveTerminalCount":2},
          {"id":"deploy","name":"se-server-deploy","path":"/Users/qs/project/ops/se-server-deploy","liveTerminalCount":2},
@@ -114,7 +114,7 @@ struct TerminalHubPreviewScreen: View {
         """)
         let groups: [HostProjectGroup] = decode("""
         [{"id":"g-ns","name":"ns公司开发聚合","projectIds":["ns-req-go","portal","ns"]},
-         {"id":"g-qs","name":"Qs","projectIds":["termul","qin","deploy"]}]
+         {"id":"g-qs","name":"Qs","projectIds":["se","qin","deploy"]}]
         """)
         let syncUUID = "44502aae-bb84-4582-b5f0-b2a348c49214"
         let cleanUUID = "9b12f3c4-7d21-4e90-8a11-7e55d0c812ab"
@@ -139,9 +139,9 @@ struct TerminalHubPreviewScreen: View {
                 summary("t-codex", "portal", "codex", "/Users/qs/project/dsl/dslpayment-portal", "feat/login-split"),
                 summary("t-portal", "portal", "pnpm dev", "/Users/qs/project/dsl/dslpayment-portal", "feat/login-split"),
                 // Multi-terminal project (3 terminals in Termul)
-                summary("t-dev", "termul", "pnpm tauri dev", "/Users/qs/project/me/termul", "main"),
-                summary("t-claude", "termul", "claude", "/Users/qs/project/me/termul", "main"),
-                summary("t-zsh", "termul", "zsh", "/Users/qs/project/me/termul/ios/SeRemote", "main"),
+                summary("t-dev", "se", "pnpm tauri dev", "/Users/me/project/se", "main"),
+                summary("t-claude", "se", "claude", "/Users/me/project/se", "main"),
+                summary("t-zsh", "se", "zsh", "/Users/me/project/se/ios/SeRemote", "main"),
                 // Single-terminal project with distinct command
                 summary("t-cargo", "qin", "cargo test -p qin-core", "/Users/qs/project/qs/qin-code", "main"),
                 // Quick-terminal-owned shells (must be excluded from Projects tab & UUID hidden)
@@ -164,8 +164,8 @@ struct TerminalHubPreviewScreen: View {
                     port: 5173,
                     pid: 4210,
                     processName: "vite",
-                    cwd: "/Users/qs/project/me/termul",
-                    worktreePath: "/Users/qs/project/me/termul",
+                    cwd: "/Users/me/project/se",
+                    worktreePath: "/Users/me/project/se",
                     url: "http://localhost:5173",
                     protocolName: "http"
                 ),

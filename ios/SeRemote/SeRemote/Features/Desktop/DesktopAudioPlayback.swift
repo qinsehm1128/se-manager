@@ -173,7 +173,7 @@ actor DesktopAudioPlaybackEngine {
     static let channels: UInt32 = 2
 
     private var buffer = DesktopAudioJitterBuffer()
-    private let queue = DispatchQueue(label: "se.desktop.audio", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "\(HostLog.subsystem).desktop.audio", qos: .userInteractive)
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var converter: AVAudioConverter?

@@ -230,9 +230,11 @@ function infoPlistBuildSettings(key: string): string[] {
  * identifier would mean the two builds own different keychains and containers.
  */
 function projectBundleIds(): string[] {
-  const bundleIds = [...read(PBXPROJ).matchAll(/PRODUCT_BUNDLE_IDENTIFIER = (.*);/g)].map((match) =>
+  const declared = [...read(PBXPROJ).matchAll(/PRODUCT_BUNDLE_IDENTIFIER = (.*);/g)].map((match) =>
     match[1].replace(/^"|"$/g, '')
   )
+  // The test targets extend the app's identifier; only the app's own is a contract.
+  const bundleIds = declared.filter((id) => !declared.some((other) => id.startsWith(`${other}.`)))
   expect(bundleIds.length, `${PBXPROJ} sets no bundle identifier`).toBeGreaterThan(0)
   expect(new Set(bundleIds).size, 'build configurations disagree on the bundle id').toBe(1)
   return bundleIds

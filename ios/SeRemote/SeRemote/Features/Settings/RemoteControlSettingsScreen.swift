@@ -42,7 +42,7 @@ struct RemoteControlSettingsScreen: View {
                 securityGroup
                 availabilityGroup
                 diagnosticsGroup
-                Text(String(localized: "Termul does not store your Mac password anywhere but this iPhone's keychain, and never sends desktop frames for training."))
+                Text(String(localized: "Se does not store your Mac password anywhere but this iPhone's keychain, and never sends desktop frames for training."))
                     .font(SeNocturneType.font(10))
                     .foregroundStyle(palette.inkTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -69,7 +69,7 @@ struct RemoteControlSettingsScreen: View {
                 .disabled(passwordEntry.isEmpty)
             Button("Cancel", role: .cancel) { passwordEntry = "" }
         } message: {
-            Text(String(localized: "Stored only in this iPhone's keychain behind Face ID. Never uploaded to Termul; deleted when you unpair or forget it."))
+            Text(String(localized: "Stored only in this iPhone's keychain behind Face ID. Never uploaded to Se; deleted when you unpair or forget it."))
         }
     }
 
@@ -278,7 +278,7 @@ struct RemoteControlSettingsScreen: View {
     }
 
     private func shareDiagnostics() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("termul-diagnostics.txt")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("se-diagnostics.txt")
         do {
             try diagnosticsSnapshotText.data(using: .utf8)?.write(to: url, options: [.atomic, .completeFileProtection])
             shareURL = url
