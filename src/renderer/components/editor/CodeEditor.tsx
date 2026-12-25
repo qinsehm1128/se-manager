@@ -4,6 +4,7 @@ import type { ImperativePanelGroupHandle, PanelOnResize } from 'react-resizable-
 import { useShallow } from 'zustand/shallow'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useCodeMirror, type VisibleLineRange } from '@/hooks/use-codemirror'
+import { useEditorLsp } from '@/hooks/use-editor-lsp'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import {
   registerEditorContentFlusher,
@@ -11,6 +12,7 @@ import {
 } from '@/lib/editor-content-flush'
 import {
   EDITOR_REVEAL_LINE_EVENT,
+  type EditorRevealLineDetail,
   PENDING_REVEAL_LINE_GLOBAL,
   type PendingRevealLineWindow
 } from '@/lib/editor-events'
@@ -95,6 +97,7 @@ export function CodeEditor({
       gitDiff
     })
 
+  const goToDefinition = useEditorLsp(view, filePath, readOnly)
   const getPanelWidth = useCallback((): number => {
     return layoutWidth || layoutRef.current?.clientWidth || 1000
   }, [layoutWidth])
@@ -212,10 +215,14 @@ export function CodeEditor({
   }, [initialCursorPosition, initialScrollTop, isVisible, restoreViewState, view])
 
   useEffect(() => {
+    const reveal = ({ lineNumber, searchTerm, character }: EditorRevealLineDetail) => {
+      if (character === undefined) scrollToLine(lineNumber, searchTerm)
+      else scrollToLine(lineNumber, undefined, character)
+    }
     const pending = (window as unknown as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL]
 
     if (pending && pending.filePath === filePath && isVisible && view) {
-      scrollToLine(pending.lineNumber, pending.searchTerm)
+      reveal(pending)
       lastAppliedLineRef.current = pending.lineNumber
       pendingRevealLineRef.current = null
       pendingRevealTermRef.current = undefined
@@ -223,11 +230,7 @@ export function CodeEditor({
     }
 
     const handler = (event: Event): void => {
-      const customEvent = event as CustomEvent<{
-        filePath: string
-        lineNumber: number
-        searchTerm?: string
-      }>
+      const customEvent = event as CustomEvent<EditorRevealLineDetail>
       if (!customEvent.detail) return
       if (customEvent.detail.filePath !== filePath) return
 
@@ -237,7 +240,10 @@ export function CodeEditor({
         return
       }
 
-      scrollToLine(customEvent.detail.lineNumber, customEvent.detail.searchTerm)
+      reveal(customEvent.detail)
+      if (customEvent.detail === pending || customEvent.detail.character !== undefined) {
+        ;(window as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL] = undefined
+      }
       lastAppliedLineRef.current = customEvent.detail.lineNumber
       pendingRevealLineRef.current = null
       pendingRevealTermRef.current = undefined
@@ -298,7 +304,17 @@ export function CodeEditor({
             <div className="relative h-full w-full">
               <div ref={containerRef} className="w-full h-full overflow-hidden" />
               {isVisible && selection && (
-                <div className="absolute bottom-3 right-4 z-10">
+                <div className="absolute bottom-3 right-4 z-10 flex items-center gap-1">
+                  {goToDefinition && (
+                    <button
+                      type="button"
+                      onClick={goToDefinition}
+                      title="Alt+F12"
+                      className="rounded border bg-popover px-2 py-1 text-xs text-popover-foreground"
+                    >
+                      {t('behavior.goToDefinition')}
+                    </button>
+                  )}
                   <SelectionDraftMenu filePath={filePath} excerpts={selection} />
                 </div>
               )}

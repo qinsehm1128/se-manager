@@ -51,6 +51,7 @@ import {
   MIN_FRAME_HEIGHT,
   MIN_FRAME_WIDTH
 } from '@/types/terminal-canvas'
+import { executeLsp } from './lsp-capability'
 import {
   getSpatialCanvasAdapter,
   type SpatialCanvasEvent,
@@ -355,6 +356,33 @@ export const RENDERER_GROUP_C_CATALOG: readonly HostCapabilityDescriptor[] = [
     class: 'R',
     scope: 'theme catalog',
     confirm: 'none',
+    exposure: 'OPEN',
+    backend: 'renderer'
+  },
+  {
+    op: 'se.lsp.status',
+    group: 'C',
+    class: 'R',
+    scope: 'global',
+    confirm: 'none',
+    exposure: 'OPEN',
+    backend: 'renderer'
+  },
+  {
+    op: 'se.lsp.request',
+    group: 'C',
+    class: 'W',
+    scope: 'project',
+    confirm: 'per-call',
+    exposure: 'OPEN',
+    backend: 'renderer'
+  },
+  {
+    op: 'se.lsp.configure',
+    group: 'C',
+    class: 'W',
+    scope: 'global',
+    confirm: 'per-call',
     exposure: 'OPEN',
     backend: 'renderer'
   },
@@ -2295,7 +2323,9 @@ export async function handleHostGatewayRequest(
       if (rendererDescriptor) {
         // Bind implicit project scope before an asynchronous authorization/confirmation.
         const canvasOp = canonicalOp.startsWith('se.workspace.layout.')
-        const activeProject = canvasOp ? useProjectStore.getState().activeProjectId : undefined
+        const lspOp = canonicalOp.startsWith('se.lsp.')
+        const activeProject =
+          canvasOp || lspOp ? useProjectStore.getState().activeProjectId : undefined
         const spatial = canvasOp ? getSpatialCanvasAdapter() : undefined
         let confirmationToken: string | undefined
         if (desktop) {
@@ -2325,7 +2355,7 @@ export async function handleHostGatewayRequest(
             })
           }
           if (!auth.success) return auth
-          if (canvasOp && asRecord(auth.data).authorized !== true) {
+          if ((canvasOp || lspOp) && asRecord(auth.data).authorized !== true) {
             return {
               success: false,
               code: 'CAPABILITY_FORBIDDEN',
@@ -2355,7 +2385,9 @@ export async function handleHostGatewayRequest(
             error: 'Canvas context changed during authorization'
           }
         }
-        const result = executeRendererCapability(canonicalOp, opParams)
+        const result = lspOp
+          ? await executeLsp(canonicalOp, opParams, activeProject)
+          : executeRendererCapability(canonicalOp, opParams)
         if (!result.success) return result
         return {
           success: true,

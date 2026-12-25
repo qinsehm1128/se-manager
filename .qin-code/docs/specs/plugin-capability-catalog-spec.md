@@ -839,6 +839,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 
 | op id | source | class | scope | confirm | exposure | provider | notes |
 |---|---|---|---|---|---|---|---|
+| se.lsp.configure | LanguageServers.tsx + types/settings.ts + lsp-capability.ts | W | global | per-call | OPEN | renderer | `{enabled}` toggles `languageServers`, default off. `se.lsp.request` projects only diagnostics/hover/completion/definition on active-project bound editors; no arbitrary command, flags or buffer substitution. |
 | se.editor.quoteSelection | SelectionDraftMenu.tsx + DiffSelectionDraft.tsx + SendToAgentMenu.tsx | W | project | per-call | OPEN | renderer | Selected editor text or Git rows → relative path, line range and fenced code in an existing same-project chat draft or tracked agent terminal with bracketed paste. Reuses draft append/terminal write; no submit. |
 | editor.open_file | editor-store.ts:118 (sig :97, action :488) | R/W | one file in editor | none | OPEN | renderer | Reads via fs_* (A/B) and opens a tab; path checks belong to fs.read. |
 | workspace.open_processes | workspace-store.ts (`addProcessesTab`) | W | one tab per window | none | OPEN | renderer | Opens or focuses the task manager tab; persisted with the pane layout. |

@@ -41,6 +41,7 @@ import { AttentionNotificationsSettings } from '@/components/settings/AttentionN
 import { CliResumeDefaultsSettings } from '@/components/settings/CliResumeDefaultsSettings'
 import { CoreRuntimeSettings } from '@/components/settings/CoreRuntimeSettings'
 import { DataMigrationSettings } from '@/components/settings/DataMigrationSettings'
+import { LanguageServers } from '@/components/settings/LanguageServers'
 import { MacosPermissionsSettings } from '@/components/settings/MacosPermissionsSettings'
 import { OpenInAndLinksSettings } from '@/components/settings/OpenInAndLinksSettings'
 import { RemoteAccessCenter } from '@/components/settings/RemoteAccessCenter'
@@ -410,6 +411,22 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'behavior.autoSaveDelay',
     descriptionKey: 'behavior.autoSaveDelayHint',
     keywords: ['editor', 'autosave', 'delay', 'timeout']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.languageServers',
+    descriptionKey: 'behavior.goToDefinition',
+    keywords: [
+      'lsp',
+      'editor',
+      'completion',
+      'hover',
+      'diagnostics',
+      '补全',
+      '悬停',
+      '诊断',
+      'Alt+F12'
+    ]
   },
   {
     categoryId: 'behavior',
@@ -2143,6 +2160,10 @@ export default function AppPreferences(): React.JSX.Element {
                   />
                 </SettingsRow>
               </SettingsGroup>
+
+              <LanguageServers
+                onChange={(enabled) => void updateSetting('languageServers', enabled)}
+              />
 
               <SettingsGroup title={tSettings('behavior.documentOpen')}>
                 <SettingsRow

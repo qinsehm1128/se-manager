@@ -197,6 +197,7 @@ export interface AppSettings {
   editorAutoSaveDelayMs: number
   /** Enable Vim keybindings in CodeMirror editors. Off by default. */
   vimMode: boolean
+  languageServers: boolean
   /** ACP per-turn idle timeout in seconds, or null = use the env var / Rust
    * default (unlimited by default). Set via App Preferences; pushed to the
    * Rust core. */
@@ -478,6 +479,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   editorAutoSave: false,
   editorAutoSaveDelayMs: 1000,
   vimMode: false,
+  languageServers: false,
   acpTurnIdleTimeoutSecs: null,
   acpSessionNewTimeoutSecs: null,
   acpSessionReopenTimeoutSecs: null,
