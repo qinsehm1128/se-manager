@@ -2,7 +2,7 @@
 
 | 元信息 | 当前值 |
 |---|---|
-| **文档版本** | **`v1.5.0`** |
+| **文档版本** | **`v1.6.0`** |
 | **适用宿主版本** | `Se Manager v0.19.5+`（插件 ABI `v1`） |
 | **能力目录修订** | `2026-12-15.canvas.v2`（Rust 注册表与共享画布 Group C 目录） |
 | **最后更新** | `2026-12-26` |
@@ -16,6 +16,7 @@
 
 | 文档版本 | 日期 | 对应宿主版本 | 变更摘要 |
 |---|---|---|---|
+| `v1.6.0` | 2026-12-26 | `v0.20.0` | 新增 `se.lsp.status`（本机安装状态）、`se.lsp.configure`（`{enabled}`）和 `se.lsp.request`。后两项逐次确认。查询仅接受当前项目已启用的编辑器文件 `{path,language,action,line,character}`，操作为 `diagnostics`（无需位置）、`hover`、`completion` 或 `definition`；行和 UTF-16 列从 0 起。不接受命令、参数或替代正文。 |
 | `v1.5.0` | 2026-12-26 | `v0.20.0` | 新增项目内替换 `se.search.replacePreview`（只读预览）与 `se.search.replaceApply`（`per-call`，按预览摘要写入）；`se.search.content` 支持 `options`（大小写、全字、正则、包含与排除路径）并返回匹配位置 `ranges`。新增 `se.editor.recentFiles`（只读最近文件）。同步能力计数（554 项注册 / 517 项可调用）。 |
 | `v1.4.0` | 2026-12-15 | `v0.19.12` | 共享画布限定活动项目，扩展 `canvas.get` 的 `container` 和 `frames.update` 的 `move` / `arrange`；`reset` 所有目标校验项目，新增裸别名。目录 `2026-12-15.canvas.v2`，规范操作数不变（§6.2.1）。 |
 | `v1.3.1` | 2026-12-15 | `v0.19.12` | 桌面 Rust 注册表同步 4 项画布能力及其裸别名，目录修订 `2026-12-15.canvas.v1`（551 项注册 / 514 项可调用）；明确桌面授权与活动项目校验的分工。 |

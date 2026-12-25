@@ -405,6 +405,11 @@ export const webServerFilesystem = {
  * Directory picker browse op routed to `se-server` (`/fs/browse`). Returns
  * one level of children so `DirectoryPicker` can navigate host directories.
  */
+export const webServerLsp = {
+  status: <T>() => getJson<T>('/processes/lsp/status'),
+  request: <T>(request: unknown) => postJson<T>('/processes/lsp', request)
+}
+
 export const webServerProcesses = {
   list: () => getJson<ProcessSnapshot>('/processes'),
   end: (request: EndProcessRequest) => postJson<EndProcessResult>('/processes/end', request)

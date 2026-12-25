@@ -16,6 +16,7 @@ export interface EditorRevealLineDetail {
   filePath: string
   lineNumber: number
   searchTerm?: string
+  character?: number
 }
 
 /**

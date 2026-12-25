@@ -4510,6 +4510,8 @@ pub fn run() {
             file_preview::read_image_preview,
             db_browser::read_data_page,
             procs::list_processes,
+            web::lsp::lsp_status,
+            web::lsp::lsp_request,
             procs::end_process,
             document_preview::read_pdf_preview,
             document_preview::list_archive_entries,
@@ -4991,6 +4993,7 @@ pub fn run() {
         // processes, skip the durable-persistence stages that need real async
         // time. When the graceful path did run, `CLEANUP_DONE` short-circuits it.
         if matches!(event, RunEvent::Exit) {
+            tauri::async_runtime::block_on(web::lsp::shutdown());
             crate::remote::desktop::DesktopService::stop_host_media();
             // Last reading before the process goes away. Cheap (one sample) and
             // non-blocking, so it fits inside the bounded exit reap.

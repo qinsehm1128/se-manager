@@ -34,6 +34,8 @@ pub mod file_preview;
 pub mod db_browser;
 #[path = "../procs.rs"]
 pub mod procs;
+#[path = "../lsp.rs"]
+pub mod lsp;
 pub mod fs_api;
 pub mod memory_index_api;
 // Rust 1.95 diagnoses three legacy callback adapters inside this pre-existing
