@@ -3,6 +3,7 @@ import {
   ClipboardPaste,
   Copy,
   Edit2,
+  ExternalLink,
   FilePlus,
   Files,
   FolderOpen,
@@ -40,7 +41,7 @@ interface FileTreeContextMenuContentProps {
   onPaste: (destinationPath: string) => void
   onDuplicate: () => void
   onOpenInTerminal: (dirPath: string) => void
-  /** @deprecated Merged into the unified Open in… submenu; kept optional for caller compatibility. */
+  /** Opens the file in the system's default app, which the Open in… submenu does not list. */
   onOpenWithExternal?: (filePath: string) => void
   onShowInFileManager: (path: string) => void
   /** Optional handler to inject `@filepath` into the active agent or terminal. */
@@ -107,6 +108,7 @@ export function FileTreeContextMenuContent({
   onPaste,
   onDuplicate,
   onOpenInTerminal,
+  onOpenWithExternal,
   onShowInFileManager,
   onSendToAgent,
   sshHost,
@@ -204,6 +206,13 @@ export function FileTreeContextMenuContent({
       {isTauriContext() && (
         <ContextMenuItem onSelect={() => onShowInFileManager(entry.path)}>
           <FolderOpen className="mr-2 h-4 w-4" /> {t('fileContext.showInFileManager')}
+        </ContextMenuItem>
+      )}
+
+      {/* Open with External App (files only, desktop-only — no browser equivalent) */}
+      {isTauriContext() && !isDir && onOpenWithExternal && (
+        <ContextMenuItem onSelect={() => onOpenWithExternal(entry.path)}>
+          <ExternalLink className="mr-2 h-4 w-4" /> {t('fileContext.openWithExternal')}
         </ContextMenuItem>
       )}
 
