@@ -37,6 +37,7 @@ import { useContextBarSettingsStore } from '@/stores/context-bar-settings-store'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
+import { useRecentFilesStore } from '@/stores/recent-files-store'
 import { useSidebarStore } from '@/stores/sidebar-store'
 import { useTerminalCanvasStore } from '@/stores/terminal-canvas-store'
 import { useTerminalStore } from '@/stores/terminal-store'
@@ -156,6 +157,7 @@ const PART_C_ALIASES: Readonly<Record<string, string>> = {
   'settings.reset': 'se.settings.reset',
   'theme.get': 'se.theme.get',
   'theme.list': 'se.theme.list',
+  'editor.recent_files': 'se.editor.recentFiles',
   'theme.set': 'se.theme.set',
   'shortcuts.list': 'se.shortcuts.list',
   'shortcuts.set': 'se.shortcuts.set',
@@ -352,6 +354,15 @@ export const RENDERER_GROUP_C_CATALOG: readonly HostCapabilityDescriptor[] = [
     group: 'C',
     class: 'R',
     scope: 'theme catalog',
+    confirm: 'none',
+    exposure: 'OPEN',
+    backend: 'renderer'
+  },
+  {
+    op: 'se.editor.recentFiles',
+    group: 'C',
+    class: 'R',
+    scope: 'recent files',
     confirm: 'none',
     exposure: 'OPEN',
     backend: 'renderer'
@@ -1389,6 +1400,10 @@ function executeRendererCapability(
       }))
       return { success: true, data: { themes: [...builtIn, ...custom] } }
     }
+    // --- Editor ---
+    case 'se.editor.recentFiles':
+      return { success: true, data: { paths: useRecentFilesStore.getState().paths } }
+
     case 'se.theme.set': {
       const themeId = asString(params.themeId) ?? asString(params.colorTheme)
       const appearanceMode = asString(params.appearanceMode) as

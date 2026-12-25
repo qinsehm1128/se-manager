@@ -25,11 +25,15 @@ use std::collections::BTreeMap;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 
 use crate::commands::{
-    build_search_args, configure_background_command, detect_rg_path, resolve_rg_path,
-    search_processes, validated_search_root, FileSearchMatch, FileSearchResponse, FileSearchResult,
-    RgInfoResponse, SearchContentCancelRequest, SearchContentRequest, MAX_SEARCH_QUERY_LEN,
+    build_search_args, configure_background_command, detect_rg_path, file_name_search_args,
+    resolve_rg_path, search_processes, validated_search_root, FileSearchMatch, FileSearchResponse,
+    FileSearchResult, RgInfoResponse, SearchContentCancelRequest, SearchContentRequest,
+    MAX_SEARCH_QUERY_LEN,
 };
-use crate::web::fs_api::IpcBody;
+use crate::search_filter::{list_paths, match_ranges, SearchError, SearchFilter};
+use crate::search_replace::{self, ReplaceApplyRequest, ReplaceRequest, ReplaceResult};
+use crate::web::auth::IngressProvenance;
+use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
 
 /// `GET /search/rg-info` — return the resolved ripgrep binary info. Reuses
@@ -140,7 +144,24 @@ pub async fn content(
 
     let max_files_with_matches: usize = 100;
     let max_matches_per_file: usize = 30;
-    let args = build_search_args(&trimmed_query, &validated_root, max_matches_per_file);
+    let filter = match SearchFilter::new(&trimmed_query, &validated_root, &req.options) {
+        Ok(filter) => filter,
+        Err(error) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<FileSearchResponse>::err(
+                    error.message,
+                    error.code,
+                )),
+            );
+        }
+    };
+    let args = build_search_args(
+        &trimmed_query,
+        &validated_root,
+        max_matches_per_file,
+        &req.options,
+    );
 
     let result = tokio::task::spawn_blocking(
         move || -> Result<FileSearchResponse, (String, &'static str)> {
@@ -193,6 +214,9 @@ pub async fn content(
                     Some(p) => p.replace('\\', "/"),
                     None => continue,
                 };
+                if !filter.accepts(&file_path) {
+                    continue;
+                }
 
                 let line_number = match parsed
                     .get("data")
@@ -227,6 +251,7 @@ pub async fn content(
                     }
                     matches.push(FileSearchMatch {
                         line_number,
+                        ranges: match_ranges(&parsed, &line_text),
                         line_text,
                     });
                 }
@@ -253,6 +278,144 @@ pub async fn content(
         Ok(Err((msg, code))) => IpcBody::<FileSearchResponse>::err(msg, code),
         Err(e) => {
             IpcBody::<FileSearchResponse>::err(format!("search task failed: {e}"), "SEARCH_ERROR")
+        }
+    };
+    (StatusCode::OK, Json(body))
+}
+
+const MAX_FILE_NAMES: usize = 100;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileNameSearchResponse {
+    pub files: Vec<String>,
+    pub truncated: bool,
+}
+
+/// `POST /search/file-names` — file name search with the root boundary, query
+/// limit and options of [`content`], capped like the desktop stream.
+pub async fn file_names(
+    State(state): State<AppState>,
+    Json(req): Json<SearchContentRequest>,
+) -> impl IntoResponse {
+    let result = file_name_search(&state, req).await;
+    (
+        StatusCode::OK,
+        Json(match result {
+            Ok(found) => IpcBody::ok(found),
+            Err((message, code)) => {
+                log::warn!(target: "se_manager::web::search_api", "operation=search_file_names stable_code={code}");
+                IpcBody::err(message, code)
+            }
+        }),
+    )
+}
+
+async fn file_name_search(
+    state: &AppState,
+    req: SearchContentRequest,
+) -> Result<FileNameSearchResponse, (String, String)> {
+    let fail = |code: &str, message: String| (message, code.to_string());
+    let query = req.query.trim().to_string();
+    if query.is_empty() {
+        return Ok(FileNameSearchResponse {
+            files: vec![],
+            truncated: false,
+        });
+    }
+    if query.chars().count() > MAX_SEARCH_QUERY_LEN {
+        return Err(fail(
+            "QUERY_TOO_LONG",
+            format!("Search query too long (max {MAX_SEARCH_QUERY_LEN} characters)"),
+        ));
+    }
+    let root = project_search_root(state, &req.scope_root, &req.root_path)?;
+    let filter = SearchFilter::new(&query, &root, &req.options)
+        .map_err(|error| fail(error.code, error.message))?;
+    let args = file_name_search_args(&query, &root, false, &req.options);
+    tokio::task::spawn_blocking(move || {
+        list_paths(args, MAX_FILE_NAMES, |path| filter.accepts_name(path))
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("search task failed: {error}")))
+    .map(|(paths, truncated)| FileNameSearchResponse {
+        files: paths.iter().map(|path| path.replace('\\', "/")).collect(),
+        truncated,
+    })
+    .map_err(|message| fail("SEARCH_ERROR", message))
+}
+
+/// The search root, if it lies inside its scope and a project of this host.
+fn project_search_root(
+    state: &AppState,
+    scope_root: &str,
+    root_path: &str,
+) -> Result<String, (String, String)> {
+    let invalid = |error: String| {
+        (
+            format!("Invalid search path: {error}"),
+            "PATH_VALIDATION_FAILED".to_string(),
+        )
+    };
+    let root = validated_search_root(scope_root, root_path).map_err(invalid)?;
+    let canonical = std::path::Path::new(&root)
+        .canonicalize()
+        .map_err(|error| invalid(error.to_string()))?;
+    let project_root = state.project_root.read();
+    let outside = crate::web::git_api::ensure_within_project_boundary::<()>(
+        &canonical,
+        &project_root,
+        &state.registry,
+    );
+    if outside.is_some() {
+        return Err((
+            "Search root is outside the project".to_string(),
+            "OUTSIDE_PROJECT_ROOT".to_string(),
+        ));
+    }
+    Ok(root)
+}
+
+/// `POST /search/replace-preview` — what a project-wide replace would change.
+pub async fn replace_preview(
+    State(state): State<AppState>,
+    Json(req): Json<ReplaceRequest>,
+) -> impl IntoResponse {
+    let root = project_search_root(&state, &req.scope_root, &req.root_path);
+    replace_response("preview", root, move || search_replace::preview(&req)).await
+}
+
+/// `POST /search/replace-apply` — writes the chosen files. Local operator only,
+/// like every other file write.
+pub async fn replace_apply(
+    State(state): State<AppState>,
+    axum::Extension(provenance): axum::Extension<IngressProvenance>,
+    Json(req): Json<ReplaceApplyRequest>,
+) -> impl IntoResponse {
+    if let Some(forbidden) = check_local_only::<ReplaceResult>(provenance) {
+        log::warn!(target: "se_manager::web::search_api", "operation=replace_apply stable_code=FORBIDDEN");
+        return (StatusCode::OK, Json(forbidden));
+    }
+    let root = project_search_root(&state, &req.replace.scope_root, &req.replace.root_path);
+    replace_response("apply", root, move || search_replace::apply(&req)).await
+}
+
+async fn replace_response<T: Send + 'static>(
+    stage: &str,
+    root: Result<String, (String, String)>,
+    work: impl FnOnce() -> Result<T, SearchError> + Send + 'static,
+) -> (StatusCode, Json<IpcBody<T>>) {
+    let result = match root {
+        Ok(_) => search_replace::run(work)
+            .await
+            .map_err(|error| (error.message, error.code.to_string())),
+        Err(error) => Err(error),
+    };
+    let body = match result {
+        Ok(data) => IpcBody::ok(data),
+        Err((message, code)) => {
+            log::warn!(target: "se_manager::web::search_api", "operation=replace stage={stage} stable_code={code}");
+            IpcBody::err(message, code)
         }
     };
     (StatusCode::OK, Json(body))
@@ -350,6 +513,9 @@ mod tests {
         axum::Router::new()
             .route("/search/rg-info", get(rg_info))
             .route("/search/content", post(content))
+            .route("/search/file-names", post(file_names))
+            .route("/search/replace-preview", post(replace_preview))
+            .route("/search/replace-apply", post(replace_apply))
             .route("/search/cancel", post(cancel))
             .with_state(state)
     }
@@ -440,5 +606,204 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body: IpcBody<()> = body_as_json(resp.into_body()).await;
         assert!(body.success, "cancel of unknown id should succeed");
+    }
+
+    async fn search<T: serde::de::DeserializeOwned>(
+        route: &str,
+        root: &std::path::Path,
+        query: &str,
+        options: serde_json::Value,
+    ) -> IpcBody<T> {
+        let request = serde_json::json!({
+            "scopeRoot": root, "rootPath": root, "query": query, "options": options
+        });
+        body_as_json(post_json(test_state(), route, &request).await.into_body()).await
+    }
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let dir = tempfile::tempdir_in(base).unwrap();
+        for (path, text) in files {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    fn names(paths: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut names: Vec<String> = paths
+            .into_iter()
+            .map(|path| path.rsplit('/').next().unwrap_or_default().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn content_search_applies_options_without_opening_built_in_exclusions() {
+        let dir = project(&[
+            ("src/a.ts", "const Tab = 1"),
+            ("src/b.ts", "const tab = 1"),
+            ("src/c.md", "Tab"),
+            ("node_modules/x/d.ts", "Tab"),
+        ]);
+        for (query, options, wanted) in [
+            ("tab", serde_json::json!({}), vec!["a.ts", "b.ts", "c.md"]),
+            (
+                "Tab",
+                serde_json::json!({ "caseSensitive": true, "include": ["*.ts"] }),
+                vec!["a.ts"],
+            ),
+            (
+                "t.b = \\d",
+                serde_json::json!({ "regex": true, "exclude": ["b.*"] }),
+                vec!["a.ts"],
+            ),
+            ("ta", serde_json::json!({ "wholeWord": true }), vec![]),
+        ] {
+            let body: IpcBody<FileSearchResponse> =
+                search("/search/content", dir.path(), query, options).await;
+            let found = body.data.expect("search succeeds").results;
+            assert_eq!(names(found.into_iter().map(|file| file.file_path)), wanted);
+        }
+    }
+
+    #[tokio::test]
+    async fn file_name_search_applies_options_and_reports_the_cap() {
+        let dir = project(&[
+            ("src/Tab.tsx", ""),
+            ("src/TabBar.tsx", ""),
+            ("lib/tab.ts", ""),
+            ("node_modules/tab.js", ""),
+        ]);
+        for (options, wanted) in [
+            (
+                serde_json::json!({}),
+                vec!["Tab.tsx", "TabBar.tsx", "tab.ts"],
+            ),
+            (
+                serde_json::json!({ "include": ["src"] }),
+                vec!["Tab.tsx", "TabBar.tsx"],
+            ),
+            (
+                serde_json::json!({ "wholeWord": true }),
+                vec!["Tab.tsx", "tab.ts"],
+            ),
+            (
+                serde_json::json!({ "caseSensitive": true, "exclude": ["*Bar*"] }),
+                vec![],
+            ),
+        ] {
+            let query = if wanted.is_empty() { "tAB" } else { "tab" };
+            let body: IpcBody<FileNameSearchResponse> =
+                search("/search/file-names", dir.path(), query, options).await;
+            let found = body.data.expect("search succeeds");
+            assert_eq!(names(found.files), wanted);
+            assert!(!found.truncated);
+        }
+
+        let many: Vec<String> = (0..MAX_FILE_NAMES + 5)
+            .map(|at| format!("n{at}.txt"))
+            .collect();
+        let files: Vec<(&str, &str)> = many.iter().map(|name| (name.as_str(), "")).collect();
+        let dir = project(&files);
+        let body: IpcBody<FileNameSearchResponse> = search(
+            "/search/file-names",
+            dir.path(),
+            ".txt",
+            serde_json::json!({}),
+        )
+        .await;
+        let found = body.data.expect("search succeeds");
+        assert_eq!(found.files.len(), MAX_FILE_NAMES);
+        assert!(found.truncated);
+    }
+
+    #[tokio::test]
+    async fn unusable_searches_are_refused_with_a_code() {
+        let dir = project(&[("a.txt", "x")]);
+        for route in ["/search/content", "/search/file-names"] {
+            for (query, options, code) in [
+                ("(", serde_json::json!({ "regex": true }), "INVALID_REGEX"),
+                (
+                    "x",
+                    serde_json::json!({ "include": ["{a"] }),
+                    "INVALID_GLOB",
+                ),
+            ] {
+                let body: IpcBody<serde_json::Value> =
+                    search(route, dir.path(), query, options).await;
+                assert_eq!(body.code.as_deref(), Some(code), "{route}");
+            }
+            let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let body: IpcBody<serde_json::Value> =
+                search(route, outside, "x", serde_json::json!({})).await;
+            assert_eq!(
+                body.code.as_deref(),
+                Some("OUTSIDE_PROJECT_ROOT"),
+                "{route}"
+            );
+        }
+    }
+
+    async fn replace(
+        provenance: IngressProvenance,
+        route: &str,
+        body: serde_json::Value,
+    ) -> IpcBody<serde_json::Value> {
+        let response = test_router(test_state())
+            .layer(axum::Extension(provenance))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(route)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        body_as_json(response.into_body()).await
+    }
+
+    #[tokio::test]
+    async fn replace_routes_preview_for_all_but_write_for_the_local_operator() {
+        let dir = project(&[("a.txt", "old text")]);
+        let mut request = serde_json::json!({
+            "scopeRoot": dir.path(), "rootPath": dir.path(),
+            "query": "old", "replacement": "new"
+        });
+        let remote = IngressProvenance::PublicTunnel;
+        let found = replace(remote, "/search/replace-preview", request.clone()).await;
+        let file = &found.data.expect("preview")["files"][0];
+        assert_eq!(file["path"], "a.txt");
+        request["files"] = serde_json::json!([{ "path": "a.txt", "digest": file["digest"] }]);
+
+        let refused = replace(remote, "/search/replace-apply", request.clone()).await;
+        assert_eq!(refused.code.as_deref(), Some("FORBIDDEN"));
+        let path = dir.path().join("a.txt");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old text");
+
+        let local = IngressProvenance::LocalOperator;
+        let done = replace(local, "/search/replace-apply", request).await;
+        assert_eq!(done.data.expect("result")["replaced"][0]["count"], 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new text");
+    }
+
+    #[tokio::test]
+    async fn replace_routes_stay_inside_the_project() {
+        let request = serde_json::json!({
+            "scopeRoot": "/usr", "rootPath": "/usr", "query": "old", "replacement": "new",
+            "files": []
+        });
+        for route in ["/search/replace-preview", "/search/replace-apply"] {
+            let body = replace(IngressProvenance::LocalOperator, route, request.clone()).await;
+            assert_eq!(
+                body.code.as_deref(),
+                Some("OUTSIDE_PROJECT_ROOT"),
+                "{route}"
+            );
+        }
     }
 }

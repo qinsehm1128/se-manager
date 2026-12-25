@@ -7,6 +7,7 @@ import { useContextBarSettingsStore } from '@/stores/context-bar-settings-store'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { resetNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
+import { useRecentFilesStore } from '@/stores/recent-files-store'
 import { useSidebarStore } from '@/stores/sidebar-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
@@ -125,6 +126,18 @@ describe('host-capability-router', () => {
     expect((themeList.data as { data: { themes: unknown[] } }).data.themes.length).toBeGreaterThan(
       0
     )
+
+    useRecentFilesStore.setState({ paths: ['/work/app/a.ts'] })
+    const recentFiles = await handleHostGatewayRequest(
+      'host.invoke',
+      { op: 'se.editor.recentFiles', params: {} },
+      TEST_SESSION,
+      deps
+    )
+    expect(recentFiles).toMatchObject({
+      success: true,
+      data: { data: { paths: ['/work/app/a.ts'] } }
+    })
 
     const themeSet = await handleHostGatewayRequest(
       'host.invoke',

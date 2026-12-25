@@ -1,4 +1,8 @@
-import type { DirectoryEntry, FileSearchResult } from '@shared/types/filesystem.types'
+import type {
+  DirectoryEntry,
+  FileSearchOptions,
+  FileSearchResult
+} from '@shared/types/filesystem.types'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/shallow'
 import { runtimeT } from '@/i18n/runtime'
@@ -132,6 +136,7 @@ export interface FileExplorerState {
   /** Per-root failures; `rootLoadError` mirrors the focused root for compatibility. */
   rootLoadErrors: Map<string, FileExplorerRootError>
   searchQuery: string
+  searchOptions: FileSearchOptions
   searchResults: FileSearchResult[]
   searchFileNameMatches: string[] | null
   searchLoading: boolean
@@ -210,6 +215,7 @@ export interface FileExplorerState {
   setRootLoadError: (error: FileExplorerRootError | null) => void
   restoreExpandedDirs: (dirs: string[]) => Promise<void>
   setSearchQuery: (query: string) => void
+  setSearchOptions: (options: FileSearchOptions) => void
   searchInRoot: (query: string, requestId: number) => Promise<void>
   resetSearch: () => void
 }
@@ -355,6 +361,7 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
   rootLoadError: null,
   rootLoadErrors: new Map<string, FileExplorerRootError>(),
   searchQuery: '',
+  searchOptions: {},
   searchResults: [],
   searchFileNameMatches: null,
   searchLoading: false,
@@ -1018,6 +1025,14 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
     set({ searchQuery: query })
   },
 
+  setSearchOptions: (options: FileSearchOptions): void => {
+    cancelActiveSearchStreams()
+    set({
+      searchOptions: options,
+      searchLastCompletedQuery: ''
+    })
+  },
+
   searchInRoot: async (query: string, requestId: number): Promise<void> => {
     const { rootPath, roots } = get()
     if (!rootPath) {
@@ -1074,18 +1089,22 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
     cancelActiveSearchStreams()
     activeSearchRequestId = requestId
 
-    const { searchLastCompletedQuery, searchResults } = get()
+    const { searchLastCompletedQuery, searchResults, searchOptions } = get()
     if (
       searchLastCompletedQuery &&
+      !searchOptions.caseSensitive &&
+      !searchOptions.wholeWord &&
+      !searchOptions.regex &&
       trimmed.toLowerCase().startsWith(searchLastCompletedQuery.toLowerCase()) &&
       searchResults.length > 0
     ) {
       const filtered = searchResults
         .map((file) => ({
           ...file,
-          matches: file.matches.filter((match) =>
-            match.lineText.toLowerCase().includes(trimmed.toLowerCase())
-          )
+          matches: file.matches
+            .filter((match) => match.lineText.toLowerCase().includes(trimmed.toLowerCase()))
+            // The ranges mark the shorter query these results were found with.
+            .map(({ lineNumber, lineText }) => ({ lineNumber, lineText }))
         }))
         .filter((file) => file.matches.length > 0)
       set({
@@ -1117,8 +1136,21 @@ export const useFileExplorerStore = create<FileExplorerState>((set, get) => ({
       activeContentSearchIds.add(searchId)
       activeFileNameSearchIds.add(searchId)
       const [content, fileNames] = await Promise.all([
-        filesystemApi.searchContentStreamStart(searchId, searchRoot, searchRoot, trimmed),
-        filesystemApi.searchFileNamesStreamStart(searchId, searchRoot, searchRoot, trimmed)
+        filesystemApi.searchContentStreamStart(
+          searchId,
+          searchRoot,
+          searchRoot,
+          trimmed,
+          searchOptions
+        ),
+        filesystemApi.searchFileNamesStreamStart(
+          searchId,
+          searchRoot,
+          searchRoot,
+          trimmed,
+          false,
+          searchOptions
+        )
       ])
       return { searchId, content, fileNames }
     })
@@ -1205,6 +1237,7 @@ export function useFileExplorer(): Pick<
   | 'searchScannedFiles'
   | 'searchFailedFiles'
   | 'searchLastCompletedQuery'
+  | 'searchOptions'
 > {
   return useFileExplorerStore(
     useShallow((state) => ({
@@ -1227,7 +1260,8 @@ export function useFileExplorer(): Pick<
       searchTruncated: state.searchTruncated,
       searchScannedFiles: state.searchScannedFiles,
       searchFailedFiles: state.searchFailedFiles,
-      searchLastCompletedQuery: state.searchLastCompletedQuery
+      searchLastCompletedQuery: state.searchLastCompletedQuery,
+      searchOptions: state.searchOptions
     }))
   )
 }
@@ -1258,6 +1292,7 @@ export function useFileExplorerActions(): Pick<
   | 'setRootLoadError'
   | 'restoreExpandedDirs'
   | 'setSearchQuery'
+  | 'setSearchOptions'
   | 'searchInRoot'
   | 'resetSearch'
 > {
@@ -1287,6 +1322,7 @@ export function useFileExplorerActions(): Pick<
       setRootLoadError: state.setRootLoadError,
       restoreExpandedDirs: state.restoreExpandedDirs,
       setSearchQuery: state.setSearchQuery,
+      setSearchOptions: state.setSearchOptions,
       searchInRoot: state.searchInRoot,
       resetSearch: state.resetSearch
     }))

@@ -518,15 +518,17 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 | se.worktree.baseBranch | worktree_resolve_base_branch — commands.rs:2241 | R | project | none | OPEN | `(projectPath)` → `BaseBranchInfo` (origin/HEAD → main/master/current, detached flag). |
 | se.worktree.copyIncludeFiles | worktree_copy_include_files — commands.rs:2255 | W | project | none | OPEN | `(projectPath, worktreePath)` → `IncludeCopyResult{ran,copied,skipped}`. Copies `.worktree-include` entries; symlink/escape defenses. |
 
-#### Search (6)
+#### Search (8)
 
 | op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
 |---|---|---|---|---|---|---|
 | se.search.rgInfo | search_get_rg_info — commands.rs:3253 | R | global | none | OPEN | `()` → `{sidecarBinaryName, resolvedPath, source, exists}`. Leaks an install path only. |
-| se.search.content | search_content — commands.rs:3929 | R | project | none | OPEN | `{scopeRoot, rootPath, query}` → `{results[], truncated, scannedFiles, failedFiles}`. One-shot, capped 100 files × 30 matches. |
-| se.search.contentStream | search_content_stream — commands.rs:3266 | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId}` → `()` + `search-content-batch`/`-done` events. Streaming yes. Query capped; root validated against `scopeRoot`. |
+| se.search.content | search_content — commands.rs; HTTP `POST /search/content` — web/search_api.rs | R | project | none | OPEN | `{scopeRoot, rootPath, query, options?}` → `{results[], truncated, scannedFiles, failedFiles}`. One-shot, capped 100 files × 30 matches. `options`: `{caseSensitive, wholeWord, regex, include[], exclude[]}`; unusable ones fail with `INVALID_REGEX` or `INVALID_GLOB`. Each match carries `ranges` as UTF-16 offsets. |
+| se.search.contentStream | search_content_stream — commands.rs:3266 | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId, options?}` → `()` + `search-content-batch`/`-done` events. Streaming yes. Query capped; root validated against `scopeRoot`. |
+| se.search.replacePreview | search_replace_preview — commands.rs; HTTP `POST /search/replace-preview` — web/search_api.rs | R | project | none | OPEN | `{scopeRoot, rootPath, query, replacement, options?}` → `{root, files[{path, digest, count, lines[], hiddenLines}], truncated, skipped}`. Writes nothing; at most 500 files. With `options.regex`, `$1`/`${name}` insert groups. |
+| se.search.replaceApply | search_replace_apply — commands.rs; HTTP `POST /search/replace-apply` — web/search_api.rs (local operator only) | W | project | per-call | OPEN | Preview request + `files[{path, digest}]` → `{replaced[], failed[{path, code, message}]}`. Writes a file only while it still has the previewed `digest`; refuses links, paths outside the root and read-only files. |
 | se.search.cancel | search_content_cancel — commands.rs:3557 | W | project | none | OPEN | `{searchId}` → `()`. Kills the rg child. |
-| se.search.fileNames | search_file_names_stream — commands.rs:3575 | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId, includeIgnored?}` → `()` + `search-file-names-batch`/`-done`. Streaming yes; ignored bucket capped at 20. |
+| se.search.fileNames | search_file_names_stream — commands.rs; HTTP `POST /search/file-names` — web/search_api.rs (one response, capped at 100) | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId, includeIgnored?, options?}` → `()` + `search-file-names-batch`/`-done`. Streaming yes; ignored bucket capped at 20. |
 | se.search.cancel | search_file_names_cancel — commands.rs:3905 | W | project | none | OPEN | **Merged** into `se.search.cancel` (same kill-by-searchId registry, different map). |
 
 #### Filesystem / pasteboard / editor / shell (13)
@@ -835,6 +837,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | workspace.open_processes | workspace-store.ts (`addProcessesTab`) | W | one tab per window | none | OPEN | renderer | Opens or focuses the task manager tab; persisted with the pane layout. |
 | editor.open_board | task-board.ts (`openBoardFile` / `openTaskBoard`), workspace-store.ts (`addBoardTab`) | R/W | one Markdown file in editor | none | OPEN | renderer | Shows a Markdown task file as a board tab over the same editor buffer; `openTaskBoard` creates `TODO.md` only when the folder listing proves it absent. Path checks belong to fs.read / fs.write. |
 | editor.floating_preview | floating-doc-store.ts + FloatingDocPreview.tsx | R/W | floating document preview | none | OPEN | renderer | Manages floating doc list/mode (`collapsed`/`floating`/`fullscreen`), Markdown/HTML live preview and source editing, and workspace tab promotion. |
+| editor.recent_files | recent-files-store.ts (`paths`), persisted as `settings/recent-files` by use-recent-files.ts | R | recent files | none | OPEN | renderer | Up to 100 absolute paths of all projects, latest first. Discloses local paths. |
 | settings.external_file_routing | types/settings.ts + external-file-router.ts | R/W | settings/app doc | none | OPEN | renderer | Configures `externalFileDefaultProjectId`, `externalFileOpenTarget`, and `terminalFileOpenTarget` (covered by `settings.set` / `settings.changed`). |
 | terminal.open/select | terminal-store.ts:169 (`addTerminal`) / :166 (`selectTerminal`) | W | terminal list | none | OPEN | renderer | Spawn itself is `terminal_spawn` (A/B). |
 | terminal.close/reopen | terminal-store.ts:191 / :192 / :193 | W | one terminal view | none | OPEN | renderer | View lifecycle, not process kill. |
@@ -884,19 +887,19 @@ No orphan scope-C command was found. An exhaustive `#[tauri::command]` ↔ handl
 
 | exposure | count |
 |---|---|
-| OPEN | 93 |
+| OPEN | 94 |
 | OPEN-REDACTED | 4 |
 | SECRET-EXCLUDED | 5 |
 | INTERNAL | 8 |
-| **total** | **110** |
+| **total** | **111** |
 
 | provider | count |
 |---|---|
 | rust-main | 64 |
-| renderer | 46 |
+| renderer | 47 |
 | mcp-core | 0 |
 | plugin-core | 0 |
-| **total** | **110** |
+| **total** | **111** |
 
 Counts above are Part C rows with an explicit provider, not canonical registry IDs. For example, `ui.rail.get/set` occupies one row, while `workspace.layout.reset` extends an existing operation.
 

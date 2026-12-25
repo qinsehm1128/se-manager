@@ -2506,6 +2506,24 @@ pub const CAPABILITY_CATALOG: &[CapabilityDescriptor] = &[
         CapabilityBackend::Rust,
     ),
     cap(
+        "se.search.replacePreview",
+        CapabilityGroup::B,
+        CapabilityClass::Read,
+        "project",
+        ConfirmLevel::None,
+        CapabilityExposure::Open,
+        CapabilityBackend::Rust,
+    ),
+    cap(
+        "se.search.replaceApply",
+        CapabilityGroup::B,
+        CapabilityClass::Write,
+        "project",
+        ConfirmLevel::PerCall,
+        CapabilityExposure::Open,
+        CapabilityBackend::Rust,
+    ),
+    cap(
         "se.fs.copyEntries",
         CapabilityGroup::B,
         CapabilityClass::Write,
@@ -4135,6 +4153,15 @@ pub const CAPABILITY_CATALOG: &[CapabilityDescriptor] = &[
         CapabilityBackend::Renderer,
     ),
     cap(
+        "se.editor.recentFiles",
+        CapabilityGroup::C,
+        CapabilityClass::Read,
+        "recent files",
+        ConfirmLevel::None,
+        CapabilityExposure::Open,
+        CapabilityBackend::Renderer,
+    ),
+    cap(
         "se.editor.floatingPreview",
         CapabilityGroup::C,
         CapabilityClass::Write,
@@ -5237,6 +5264,7 @@ pub const CAPABILITY_ALIASES: &[(&str, &str)] = &[
     ),
     ("editor.open_file", "se.editor.openFile"),
     ("editor.floating_preview", "se.editor.floatingPreview"),
+    ("editor.recent_files", "se.editor.recentFiles"),
     (
         "settings.external_file_routing",
         "se.settings.externalFileRouting",

@@ -29,6 +29,7 @@ import { useMenuUpdaterListener } from '@/hooks/use-menu-updater-listener'
 import { usePreventFileDropNavigation } from '@/hooks/use-prevent-file-drop-navigation'
 import { usePreventNativeContextMenu } from '@/hooks/use-prevent-native-context-menu'
 import { useProjectsAutoSave, useProjectsLoader } from '@/hooks/use-projects-persistence'
+import { useRecentFiles } from '@/hooks/use-recent-files'
 import { useRemoteProjects } from '@/hooks/use-remote-projects'
 import { useSessionWorkspaceBootstrap } from '@/hooks/use-session-workspace-sync'
 import { useAppliedSidebarFontSizeSync } from '@/hooks/use-sidebar-font-size'
@@ -140,6 +141,7 @@ function FullPortableAppEffects(): React.JSX.Element | null {
   usePreventNativeContextMenu()
   usePluginHostContext()
   useExternalFileOpen()
+  useRecentFiles()
 
   useEffect(() => {
     return usePluginsStore.getState().subscribe()

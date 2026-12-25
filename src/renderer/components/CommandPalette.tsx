@@ -47,6 +47,7 @@ import { OPEN_PORTS_PANEL_EVENT } from '@/components/workspace/WorktreePortsPane
 import { useConversationStore } from '@/features/agent-session/stores/conversation-store'
 import { pluginApi } from '@/features/plugins/plugin-api'
 import { getPluginViewIcon } from '@/features/plugins/view-icons'
+import { useFileNameSearch } from '@/hooks/use-file-name-search'
 import { usePinnedCommandIds, useTogglePinnedCommand } from '@/hooks/use-pinned-commands'
 import { useRecentCommandIds, useSaveRecentCommand } from '@/hooks/use-recent-commands'
 import { recoverTerminals, reloadAndRecover } from '@/hooks/use-terminal-recovery'
@@ -66,8 +67,10 @@ import { cn } from '@/lib/utils'
 import { type GlobalMemorySearchHit, worktreeOpsApi } from '@/lib/worktree-ops-api'
 import { isUrgentAttentionKind, useAttentionStore } from '@/stores/attention-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
+import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import { usePluginsStore } from '@/stores/plugins-store'
 import { useProjectStore } from '@/stores/project-store'
+import { useRecentFilesStore } from '@/stores/recent-files-store'
 import { useTerminalCanvasStore } from '@/stores/terminal-canvas-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { getAllLeafPanes, useWorkspaceStore } from '@/stores/workspace-store'
@@ -82,6 +85,8 @@ import {
 export const CLOSE_LINGER_MS = 300
 const MEMORY_SEARCH_DEBOUNCE_MS = 180
 const MEMORY_SEARCH_MIN_CHARS = 2
+const MAX_RECENT_FILES_SHOWN = 8
+const MAX_FILES_SHOWN = 20
 
 type CommandShortcutId =
   | 'newTerminal'
@@ -105,6 +110,9 @@ type CommandShortcutId =
 
 interface CommandPaletteProps {
   isOpen: boolean
+  /** Lists nothing but files. */
+  filesOnly?: boolean
+  onOpenFile?: (path: string) => void
   onClose: () => void
   projects: Project[]
   onSwitchProject: (id: string) => void
@@ -133,6 +141,7 @@ export type CommandCategory =
   | 'projects'
   | 'worktrees'
   | 'tabs'
+  | 'files'
   | 'workspace'
   | 'navigation'
   | 'tools'
@@ -145,6 +154,7 @@ const DEFAULT_CATEGORY_ORDER: CommandCategory[] = [
   'projects',
   'worktrees',
   'tabs',
+  'files',
   'workspace',
   'navigation',
   'tools',
@@ -439,6 +449,8 @@ const SETTINGS_DEEP_LINKS = [
 
 export function CommandPalette({
   isOpen,
+  filesOnly = false,
+  onOpenFile,
   onClose,
   projects,
   onSwitchProject,
@@ -481,6 +493,10 @@ export function CommandPalette({
   const workspaceRoot = useWorkspaceStore((state) => state.root)
   const browserTabs = useBrowserSessionStore((state) => state.tabs)
   const conversationSummaries = useConversationStore((state) => state.summariesById)
+
+  const recentFiles = useRecentFilesStore((state) => state.paths)
+  const explorerRoots = useFileExplorerStore((state) => state.roots)
+  const explorerRootPath = useFileExplorerStore((state) => state.rootPath)
 
   const reducedMotion = useReducedMotion() ?? false
   const [query, setQuery] = useState('')
@@ -552,7 +568,7 @@ export function CommandPalette({
 
   useEffect(() => {
     const trimmed = query.trim()
-    if (!isOpen || trimmed.length < MEMORY_SEARCH_MIN_CHARS || pastedUrl) {
+    if (!isOpen || filesOnly || trimmed.length < MEMORY_SEARCH_MIN_CHARS || pastedUrl) {
       memoryRequestSeqRef.current += 1
       setMemoryHits([])
       setMemoryLoading(false)
@@ -581,7 +597,19 @@ export function CommandPalette({
     }, MEMORY_SEARCH_DEBOUNCE_MS)
 
     return () => clearTimeout(timer)
-  }, [isOpen, pastedUrl, query])
+  }, [filesOnly, isOpen, pastedUrl, query])
+
+  const fileRoots = useMemo(
+    () =>
+      (explorerRoots.length > 0 ? explorerRoots.map((root) => root.path) : [explorerRootPath ?? ''])
+        .map((root) => root.replace(/\\/g, '/').replace(/\/$/, ''))
+        .filter(Boolean),
+    [explorerRootPath, explorerRoots]
+  )
+  const { files: foundFiles, loading: filesLoading } = useFileNameSearch(
+    isOpen && onOpenFile && !pastedUrl ? query : '',
+    fileRoots
+  )
 
   const executePluginCommand = useCallback(
     async (pluginId: string, commandId: string) => {
@@ -633,6 +661,8 @@ export function CommandPalette({
           return t('commandPalette.categories.worktrees', 'Worktrees')
         case 'tabs':
           return t('commandPalette.categories.tabs', 'Open Tabs')
+        case 'files':
+          return t('commandPalette.categories.files', 'Files')
         case 'workspace':
           return t('commandPalette.categories.workspace', 'Workspace')
         case 'navigation':
@@ -1333,18 +1363,72 @@ export function CommandPalette({
     return projects.find((project) => project.isGitRepo) ?? null
   }, [activeProjectId, projects])
 
+  const trimmedQuery = query.trim()
+
+  const fileCommands: CommandDef[] = useMemo(() => {
+    if (!isHydrated || !onOpenFile) return []
+    // Files in a tab are already listed there.
+    const listed = new Set(
+      filesOnly
+        ? []
+        : getAllLeafPanes(workspaceRoot).flatMap((leaf) =>
+            leaf.tabs.flatMap((tab) => (tab.type === 'editor' ? [tab.filePath] : []))
+          )
+    )
+    const commands: CommandDef[] = []
+    for (const path of [...recentFiles, ...foundFiles]) {
+      const root = fileRoots.find((candidate) => path.startsWith(`${candidate}/`))
+      if (!root || listed.has(path)) continue
+      listed.add(path)
+      const relative = path.slice(root.length + 1)
+      commands.push({
+        id: `file:${path}`,
+        category: 'files',
+        icon: <FileCode2 aria-hidden="true" size={15} />,
+        label: pathTail(path),
+        description: fileRoots.length > 1 ? `${pathTail(root)}/${relative}` : relative,
+        pinnable: false,
+        execute: () => onOpenFile(path)
+      })
+    }
+    if (!trimmedQuery) return commands.slice(0, MAX_RECENT_FILES_SHOWN)
+    const heading = getCategoryLabel('files')
+    return commands
+      .map((cmd) => ({ cmd, score: evaluateCommandMatch(trimmedQuery, cmd, heading).score }))
+      .filter(({ score }) => score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, MAX_FILES_SHOWN)
+      .map(({ cmd }) => cmd)
+  }, [
+    fileRoots,
+    filesOnly,
+    foundFiles,
+    getCategoryLabel,
+    isHydrated,
+    onOpenFile,
+    recentFiles,
+    trimmedQuery,
+    workspaceRoot
+  ])
+
   const baseCommands = useMemo(
-    () => [
-      ...quickActionCommands,
-      ...terminalCommands,
-      ...coreCommands,
-      ...worktreeCommands,
-      ...openTabCommands,
-      ...settingsDeepLinkCommands,
-      ...memoryCommands
-    ],
+    () =>
+      filesOnly
+        ? fileCommands
+        : [
+            ...quickActionCommands,
+            ...terminalCommands,
+            ...coreCommands,
+            ...worktreeCommands,
+            ...openTabCommands,
+            ...fileCommands,
+            ...settingsDeepLinkCommands,
+            ...memoryCommands
+          ],
     [
       coreCommands,
+      fileCommands,
+      filesOnly,
       memoryCommands,
       openTabCommands,
       quickActionCommands,
@@ -1354,13 +1438,16 @@ export function CommandPalette({
     ]
   )
 
-  const trimmedQuery = query.trim()
-
   const rankedSections = useMemo(() => {
-    const sections = rankSectionsByQuality(baseCommands, trimmedQuery, getCategoryLabel)
+    const sections = rankSectionsByQuality(baseCommands, trimmedQuery, getCategoryLabel).map(
+      (section) =>
+        section.category === 'files' && !trimmedQuery
+          ? { ...section, heading: t('commandPalette.recentFiles') }
+          : section
+    )
 
     // Fallback: "Create worktree <query>" when searching, not a URL, and no worktree matched.
-    if (trimmedQuery.length > 0 && !pastedUrl && targetGitProject) {
+    if (!filesOnly && trimmedQuery.length > 0 && !pastedUrl && targetGitProject) {
       const hasWorktreeMatch = sections.some((section) => section.category === 'worktrees')
       if (!hasWorktreeMatch) {
         const fallbackCmd: CommandDef = {
@@ -1397,6 +1484,7 @@ export function CommandPalette({
     return sections
   }, [
     baseCommands,
+    filesOnly,
     getCategoryLabel,
     onCreateWorktree,
     pastedUrl,
@@ -1406,6 +1494,7 @@ export function CommandPalette({
   ])
 
   const { pinnedCommands, recentCommands } = useMemo(() => {
+    if (filesOnly) return { pinnedCommands: [], recentCommands: [] }
     const commandById = new Map(coreCommands.map((cmd) => [cmd.id, cmd]))
 
     const pinned: CommandDef[] = []
@@ -1422,7 +1511,7 @@ export function CommandPalette({
     recent.sort((a, b) => recentCommandIds.indexOf(a.id) - recentCommandIds.indexOf(b.id))
 
     return { pinnedCommands: pinned, recentCommands: recent }
-  }, [coreCommands, pinnedCommandIds, recentCommandIds])
+  }, [coreCommands, filesOnly, pinnedCommandIds, recentCommandIds])
 
   const pinnedIdSet = useMemo(() => new Set(pinnedCommandIds), [pinnedCommandIds])
 
@@ -1644,14 +1733,20 @@ export function CommandPalette({
         >
           <CommandInput
             ref={inputRef}
-            placeholder={t('commandPalette.searchPlaceholder')}
+            placeholder={t(
+              filesOnly
+                ? 'commandPalette.searchFilesPlaceholder'
+                : 'commandPalette.searchPlaceholder'
+            )}
             value={query}
             onValueChange={setQuery}
             className="h-9 py-1.5 text-sm"
           />
           <CommandList className="max-h-[52vh] px-1 py-1">
-            {!hasResults && !memoryLoading && (
-              <CommandEmpty>{t('commandPalette.empty')}</CommandEmpty>
+            {!hasResults && isHydrated && !memoryLoading && !filesLoading && (
+              <CommandEmpty>
+                {t(filesOnly ? 'commandPalette.emptyFiles' : 'commandPalette.empty')}
+              </CommandEmpty>
             )}
 
             {pinnedCommands.length > 0 && trimmedQuery === '' && (
@@ -1684,6 +1779,13 @@ export function CommandPalette({
               >
                 <span className="h-3 w-3 animate-pulse rounded bg-secondary" />
                 <span className="h-2.5 w-28 animate-pulse rounded bg-secondary" />
+              </div>
+            )}
+
+            {filesLoading && !memoryLoading && (
+              <div className="flex items-center gap-2 px-3 py-2 text-2xs text-muted-foreground">
+                <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                <span>{t('commandPalette.searchingFiles')}</span>
               </div>
             )}
 
