@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { desktopCapabilitiesApi } from '@/lib/desktop-capabilities-api'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { DEFAULT_APP_SETTINGS } from '@/types/settings'
@@ -36,6 +36,7 @@ describe('DesktopCapabilitiesSettings', () => {
     )
     useAppSettingsStore.getState().setSettings({ ...DEFAULT_APP_SETTINGS })
   })
+  afterEach(() => vi.unstubAllEnvs())
 
   it('shows the preference even while idle and never acquires a lease itself', async () => {
     useAppSettingsStore.getState().updateSetting('desktopPreventSleep', true)
@@ -49,13 +50,27 @@ describe('DesktopCapabilitiesSettings', () => {
     expect(update).toHaveBeenCalledWith('desktopPreventSleep', true)
     expect(invoke.mock.calls).toEqual([['desktop_capabilities_state']])
     const startup = screen.getByRole('switch', { name: 'desktop.startAtLogin' })
-    expect(startup).toBeChecked()
+    expect(startup).not.toBeChecked()
     expect(startup).toBeDisabled()
+    expect(login).not.toHaveBeenCalled()
+    await expect(desktopCapabilitiesApi.setAutostart(true)).rejects.toThrow('development')
     expect(enable).not.toHaveBeenCalled()
     expect(disable).not.toHaveBeenCalled()
   })
 
+  it('shows what the system says about login start in a release build', async () => {
+    vi.stubEnv('DEV', false)
+    render(<DesktopCapabilitiesSettings />)
+    const startup = screen.getByRole('switch', { name: 'desktop.startAtLogin' })
+    await waitFor(() => expect(startup).toBeChecked())
+    login.mockResolvedValue(false)
+    fireEvent.click(startup)
+    await waitFor(() => expect(disable).toHaveBeenCalledOnce())
+    await waitFor(() => expect(startup).not.toBeChecked())
+  })
+
   it('does not hide unsupported sleep behind an autostart error', async () => {
+    vi.stubEnv('DEV', false)
     login.mockRejectedValueOnce(new Error('login error'))
     invoke.mockResolvedValueOnce({ agentSleepSupported: false })
     render(<DesktopCapabilitiesSettings />)

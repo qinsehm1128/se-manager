@@ -495,8 +495,16 @@ pub use conversation::{
 };
 pub use pty::{PtyManager, SpawnOptions};
 
-fn product_display_name() -> &'static str {
-    brand::canonical().display_name
+/// Where conversations keep their files by default. Reads the brand seam, so it
+/// has to run on the setup thread (FORBID-07). The folder with the old name stays
+/// listable and is never moved.
+fn default_workspace_base(handle: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    let paths = handle.path();
+    let base = paths.document_dir().or_else(|_| {
+        log::warn!("[conversation-bootstrap] document directory unavailable; using home directory");
+        paths.home_dir()
+    });
+    Some(base.ok()?.join(crate::brand::canonical().display_name))
 }
 
 fn ssh_credential_service() -> &'static str {
@@ -3568,7 +3576,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
 
-    #[cfg(desktop)]
+    // A development binary must not end up among the login items.
+    #[cfg(all(desktop, not(debug_assertions)))]
     {
         use tauri_plugin_autostart::MacosLauncher;
         builder = builder.plugin(
@@ -3646,28 +3655,7 @@ pub fn run() {
                 .ok()
                 .filter(|value| !value.trim().is_empty())
                 .map(std::path::PathBuf::from)
-                // Named by the brand seam, not a literal (T-A16). Resolved on
-                // the setup thread, where the override lives (FORBID-07); the
-                // `or_else`/`map` closures run inline here, not off-thread.
-                // T-M06 keeps the pre-rename sibling root listable and openable
-                // — the user's files there are never moved.
-                .or_else(|| {
-                    handle
-                        .path()
-                        .document_dir()
-                        .ok()
-                        .map(|path| path.join(product_display_name()))
-                })
-                .or_else(|| {
-                    log::warn!(
-                        "[conversation-bootstrap] document directory unavailable; using home directory"
-                    );
-                    handle
-                        .path()
-                        .home_dir()
-                        .ok()
-                        .map(|path| path.join(product_display_name()))
-                })
+                .or_else(|| default_workspace_base(&handle))
                 .ok_or_else(|| {
                     "CONVERSATION_ROOT_INVALID: no document or home directory is available"
                         .to_string()

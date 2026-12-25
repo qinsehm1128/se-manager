@@ -24,12 +24,12 @@ export const desktopCapabilitiesApi = {
   },
   async autostartEnabled(): Promise<boolean> {
     requireDesktop()
-    return isEnabled()
+    // Development builds do not load the plugin.
+    return import.meta.env.DEV ? false : isEnabled()
   },
   async setAutostart(enabled: boolean): Promise<boolean> {
     requireDesktop()
-    if (import.meta.env.DEV && enabled)
-      throw new Error('Login start is disabled in development builds')
+    if (import.meta.env.DEV) throw new Error('Login start is disabled in development builds')
     if (enabled) await enable()
     else await disable()
     return isEnabled()
