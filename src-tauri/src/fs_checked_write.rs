@@ -1,6 +1,7 @@
 use crate::commands::IpcResult;
-use std::fs::{OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use crate::search_replace::Temporary;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use tauri_plugin_fs::FsExt;
 
@@ -23,6 +24,7 @@ pub(crate) fn checked_write(
             "FILE_MISSING"
         });
     }
+    let _guard = crate::write_lock::acquire();
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -46,13 +48,62 @@ pub(crate) fn checked_write(
     if &bytes[start..] != expected.as_bytes() {
         return Err("FILE_CHANGED");
     }
-    if content != expected {
-        file.seek(SeekFrom::Start(start as u64))
-            .and_then(|_| file.write_all(content.as_bytes()))
-            .and_then(|()| file.set_len((start + content.len()) as u64))
-            .map_err(|_| "WRITE_ERROR")?;
+    if content == expected {
+        return Ok(());
     }
-    Ok(())
+    let replacement = [&bytes[..start], content.as_bytes()].concat();
+    let temporary = replacement_file(path, &file, &replacement);
+    // It may have been saved or replaced by another program in the meantime.
+    if !is_at(&file, path) || std::fs::read(path).ok().as_ref() != Some(&bytes) {
+        return Err("FILE_CHANGED");
+    }
+    if temporary.is_some_and(|temporary| temporary.replace(path).is_ok()) {
+        return Ok(());
+    }
+    overwrite(&mut file, &replacement).map_err(|error| {
+        log::warn!("[editor] checked write failed error={error}");
+        if let Err(error) = overwrite(&mut file, &bytes) {
+            log::error!("[editor] restoring the previous content failed error={error}");
+        }
+        "WRITE_ERROR"
+    })
+}
+
+/// The new content beside the file, to take its place in one step. None where that
+/// is impossible or would cut a hard link or change the owner.
+fn replacement_file(path: &Path, file: &File, bytes: &[u8]) -> Option<Temporary> {
+    let metadata = file.metadata().ok()?;
+    let temporary = Temporary::write(path, bytes, metadata.permissions()).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let copy = temporary.metadata().ok()?;
+        if metadata.nlink() > 1 || (copy.uid(), copy.gid()) != (metadata.uid(), metadata.gid()) {
+            return None;
+        }
+    }
+    Some(temporary)
+}
+
+/// Whether `path` still names the opened file.
+#[cfg(unix)]
+fn is_at(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |metadata: &std::fs::Metadata| (metadata.dev(), metadata.ino());
+    matches!((file.metadata(), std::fs::metadata(path)), (Ok(a), Ok(b)) if id(&a) == id(&b))
+}
+
+/// Windows names no file by a stable number; the content is compared instead.
+#[cfg(not(unix))]
+fn is_at(_file: &File, path: &Path) -> bool {
+    path.exists()
+}
+
+fn overwrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    file.set_len(bytes.len() as u64)?;
+    file.sync_all()
 }
 
 // The plugin's runtime scope only contains dynamically granted paths. Also
@@ -147,6 +198,59 @@ mod tests {
         // The browser keeps the mark in its text.
         assert_eq!(checked_write(&path, "\u{feff}x", "\u{feff}yz"), Ok(()));
         assert_eq!(std::fs::read_to_string(&path)?, "\u{feff}yz");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_write_replaces_the_file_but_keeps_modes_and_hard_links() -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("run.sh");
+        std::fs::write(&path, "base")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750))?;
+        let before = std::fs::metadata(&path)?;
+        assert_eq!(checked_write(&path, "base", "new"), Ok(()));
+        let after = std::fs::metadata(&path)?;
+        // A new inode means that a failed write could not have damaged the old one.
+        assert_ne!(after.ino(), before.ino());
+        assert_eq!(after.mode() & 0o777, 0o750);
+
+        let link = dir.path().join("link");
+        std::fs::hard_link(&path, &link)?;
+        assert_eq!(checked_write(&path, "new", "both"), Ok(()));
+        assert_eq!(std::fs::read_to_string(&link)?, "both");
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_write_works_where_no_file_can_be_created() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file");
+        std::fs::write(&path, "a longer text")?;
+        let mode = |mode| std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode));
+        mode(0o555)?;
+        let result = checked_write(&path, "a longer text", "short");
+        mode(0o755)?;
+        assert_eq!(result, Ok(()));
+        assert_eq!(std::fs::read_to_string(&path)?, "short");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_was_moved_away_is_not_taken_for_the_one_at_the_path() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file");
+        std::fs::write(&path, "same")?;
+        let file = File::open(&path)?;
+        assert!(is_at(&file, &path));
+        std::fs::rename(&path, dir.path().join("old"))?;
+        std::fs::write(&path, "same")?;
+        assert!(!is_at(&file, &path));
         Ok(())
     }
 }

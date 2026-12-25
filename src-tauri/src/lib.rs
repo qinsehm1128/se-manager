@@ -36,6 +36,7 @@ mod editor_workspaces;
 pub mod external_open;
 mod file_pasteboard;
 mod fs_checked_write;
+mod write_lock;
 mod fs_copy;
 /// Batch resolution of reported file paths (diff headers, stack traces,
 /// terminal links) into existing absolute paths.

@@ -1,8 +1,4 @@
 use crate::browser_tab_manager::{BrowserBounds, BrowserTabInfo, BrowserTabManager};
-use crate::search_filter::{match_ranges, SearchFilter, SearchOptions};
-use crate::search_replace::{
-    self, ReplaceApplyRequest, ReplacePreview, ReplaceRequest, ReplaceResult,
-};
 use crate::conversation::TerminalSpawnIntentV1;
 use crate::core::TerminalServiceHandle;
 use crate::migrations::{
@@ -16,6 +12,10 @@ use crate::pty::manager::{
 };
 use crate::pty::{PtyManager, SpawnOptions};
 use crate::remote;
+use crate::search_filter::{match_ranges, SearchFilter, SearchOptions};
+use crate::search_replace::{
+    self, ReplaceApplyRequest, ReplacePreview, ReplaceRequest, ReplaceResult,
+};
 use crate::trackers::{
     CwdTracker, ExitCodeTracker, GitBlameLine, GitCommit, GitStatus, GitStatusDetail, GitTracker,
 };
@@ -167,9 +167,7 @@ async fn acp_core_ipc<T: serde::de::DeserializeOwned>(
 /// Mutating conversation/scheduled/memory commands are real user actions: if
 /// the desktop uses a lazy ACP Core handle, start it before proxying so the
 /// owning writer is the single authority.
-async fn ensure_acp_core_for_write(
-    acp: &crate::core::AcpServiceHandle,
-) -> Result<(), String> {
+async fn ensure_acp_core_for_write(acp: &crate::core::AcpServiceHandle) -> Result<(), String> {
     if acp.is_lazy_core() {
         acp.ensure_core_client()
             .await
@@ -3556,12 +3554,7 @@ pub(crate) fn matching_files_args(
     args
 }
 
-fn push_match_args(
-    args: &mut Vec<String>,
-    query: &str,
-    root_path: &str,
-    options: &SearchOptions,
-) {
+fn push_match_args(args: &mut Vec<String>, query: &str, root_path: &str, options: &SearchOptions) {
     args.push("--max-filesize".to_string());
     args.push("1M".to_string());
     if !options.regex {
@@ -3691,7 +3684,11 @@ fn rank_search_hits(
 /// and `--no-ignore --hidden` are added so ignored/hidden files surface;
 /// classification + non-ignored-first ranking happen after the walk. See ADR
 /// 0003.
-pub(crate) fn build_file_name_search_args(query: &str, root_path: &str, include_ignored: bool) -> Vec<String> {
+pub(crate) fn build_file_name_search_args(
+    query: &str,
+    root_path: &str,
+    include_ignored: bool,
+) -> Vec<String> {
     // Escape glob metacharacters that ripgrep would otherwise interpret as
     // wildcards (`*`, `?`, `[`, `]`, `{`, `}`, `\`) so the query is matched
     // as a substring of the basename. `{`/`}` are alternation in globset.
@@ -3848,7 +3845,7 @@ pub async fn search_content_stream(
     let filter = match SearchFilter::new(&trimmed_query, &validated_root, &request.options) {
         Ok(filter) => filter,
         Err(error) => {
-            let _ = app_handle.emit(
+            if let Err(emit_error) = app_handle.emit(
                 "search-content-done",
                 SearchContentDoneEvent {
                     search_id: request.search_id,
@@ -3858,7 +3855,9 @@ pub async fn search_content_stream(
                     code: Some(error.code.to_string()),
                     error: Some(error.message),
                 },
-            );
+            ) {
+                log::error!("[search-process] kind=content stage=done_event error={emit_error}");
+            }
             return Ok(IpcResult::success(()));
         }
     };
@@ -4199,7 +4198,7 @@ pub async fn search_file_names_stream(
     let filter = match SearchFilter::new(&trimmed_query, &validated_root, &request.options) {
         Ok(filter) => filter,
         Err(error) => {
-            let _ = app_handle.emit(
+            if let Err(emit_error) = app_handle.emit(
                 "search-file-names-done",
                 SearchFileNamesDoneEvent {
                     search_id,
@@ -4208,7 +4207,9 @@ pub async fn search_file_names_stream(
                     code: Some(error.code.to_string()),
                     error: Some(error.message),
                 },
-            );
+            ) {
+                log::error!("[search-process] kind=file_name stage=done_event error={emit_error}");
+            }
             return Ok(IpcResult::success(()));
         }
     };
@@ -5382,14 +5383,14 @@ pub async fn remote_server_start(
         history_store.inner().conversation.clone(),
         memory_index.inner().0.clone(),
     ) {
-            Ok(host) => host,
-            Err(error) => {
-                return Ok(IpcResult::error(
-                    error,
-                    crate::core::SHARED_LIVE_UNAVAILABLE,
-                ))
-            }
-        };
+        Ok(host) => host,
+        Err(error) => {
+            return Ok(IpcResult::error(
+                error,
+                crate::core::SHARED_LIVE_UNAVAILABLE,
+            ))
+        }
+    };
     let terminal = pty_manager.inner().clone();
     let pty_manager = local_pty.inner().clone();
     let conversation = conversation.inner().0.clone();
@@ -7944,7 +7945,11 @@ pub async fn git_get_diff(
 
 #[tauri::command]
 pub async fn git_blame(cwd: String, path: String) -> Result<Vec<GitBlameLine>, String> {
-    crate::trackers::git_tracker::git_blame(&cwd, &path)
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::trackers::git_tracker::git_blame(&cwd, &path)
+    })
+    .await
+    .map_err(|error| format!("git blame task failed: {error}"))?
 }
 
 /// Stage a single file (`git add`).

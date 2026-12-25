@@ -379,10 +379,16 @@ fn project_search_root(
 /// `POST /search/replace-preview` — what a project-wide replace would change.
 pub async fn replace_preview(
     State(state): State<AppState>,
-    Json(req): Json<ReplaceRequest>,
+    Json(mut req): Json<ReplaceRequest>,
 ) -> impl IntoResponse {
     let root = project_search_root(&state, &req.scope_root, &req.root_path);
-    replace_response("preview", root, move || search_replace::preview(&req)).await
+    replace_response("preview", root, move |root| {
+        // The checked directory, not the text that led to it.
+        req.scope_root.clone_from(&root);
+        req.root_path = root;
+        search_replace::preview(&req)
+    })
+    .await
 }
 
 /// `POST /search/replace-apply` — writes the chosen files. Local operator only,
@@ -390,23 +396,28 @@ pub async fn replace_preview(
 pub async fn replace_apply(
     State(state): State<AppState>,
     axum::Extension(provenance): axum::Extension<IngressProvenance>,
-    Json(req): Json<ReplaceApplyRequest>,
+    Json(mut req): Json<ReplaceApplyRequest>,
 ) -> impl IntoResponse {
     if let Some(forbidden) = check_local_only::<ReplaceResult>(provenance) {
         log::warn!(target: "se_manager::web::search_api", "operation=replace_apply stable_code=FORBIDDEN");
         return (StatusCode::OK, Json(forbidden));
     }
     let root = project_search_root(&state, &req.replace.scope_root, &req.replace.root_path);
-    replace_response("apply", root, move || search_replace::apply(&req)).await
+    replace_response("apply", root, move |root| {
+        req.replace.scope_root.clone_from(&root);
+        req.replace.root_path = root;
+        search_replace::apply(&req)
+    })
+    .await
 }
 
 async fn replace_response<T: Send + 'static>(
     stage: &str,
     root: Result<String, (String, String)>,
-    work: impl FnOnce() -> Result<T, SearchError> + Send + 'static,
+    work: impl FnOnce(String) -> Result<T, SearchError> + Send + 'static,
 ) -> (StatusCode, Json<IpcBody<T>>) {
     let result = match root {
-        Ok(_) => search_replace::run(work)
+        Ok(root) => search_replace::run(move || work(root))
             .await
             .map_err(|error| (error.message, error.code.to_string())),
         Err(error) => Err(error),

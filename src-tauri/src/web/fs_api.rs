@@ -273,6 +273,14 @@ pub(super) fn check_project_boundary<T>(
     )
 }
 
+/// Refuses a resolved path that leads elsewhere since its project was checked.
+fn still_there(path: &Path) -> Result<(), (&'static str, &'static str)> {
+    match path.canonicalize() {
+        Ok(now) if now != path => Err(("PATH_CHANGED", "The path leads to another file now")),
+        _ => Ok(()),
+    }
+}
+
 /// Return the file extension (including the leading dot) or `None` for files
 /// without one. Matches `getExtension` in `tauri-filesystem-api.ts` exactly:
 /// for a leading-dot file like `.gitignore` the dot is at index 0, and the
@@ -806,6 +814,8 @@ pub async fn data(
         return (StatusCode::OK, Json(forbidden));
     }
     let result = tokio::task::spawn_blocking(move || {
+        still_there(&path)
+            .map_err(|(code, error)| super::db_browser::DataBrowseError::new(code, error))?;
         super::db_browser::load_data_page(&path, format, &request)
     })
     .await;
@@ -853,8 +863,13 @@ pub async fn pdf(
         )
             .into_response();
     }
-    let result =
-        tokio::task::spawn_blocking(move || super::document_preview::load_pdf_preview(&path)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        still_there(&path).map_err(|(code, error)| {
+            super::document_preview::DocumentPreviewError::new(code, error)
+        })?;
+        super::document_preview::load_pdf_preview(&path)
+    })
+    .await;
     match result {
         Ok(Ok(bytes)) => (
             StatusCode::OK,
@@ -918,7 +933,8 @@ pub async fn archive_entries(
     {
         return (StatusCode::OK, Json(forbidden));
     }
-    let requested_format = match super::document_preview::detect_archive_format(Path::new(&q.path)) {
+    let requested_format = match super::document_preview::detect_archive_format(Path::new(&q.path))
+    {
         Ok(fmt) => fmt,
         Err(err) => {
             return (
@@ -930,6 +946,9 @@ pub async fn archive_entries(
         }
     };
     let result = tokio::task::spawn_blocking(move || {
+        still_there(&path).map_err(|(code, error)| {
+            super::document_preview::DocumentPreviewError::new(code, error)
+        })?;
         let target_format = super::document_preview::detect_archive_format(&path)?;
         if target_format != requested_format {
             return Err(super::document_preview::DocumentPreviewError::new(
@@ -969,9 +988,7 @@ pub async fn archive_entry(
         Err((msg, code)) => {
             return (
                 StatusCode::OK,
-                Json(IpcBody::<super::document_preview::ArchiveEntryPreview>::err(
-                    msg, code,
-                )),
+                Json(IpcBody::<super::document_preview::ArchiveEntryPreview>::err(msg, code)),
             );
         }
     };
@@ -980,19 +997,25 @@ pub async fn archive_entry(
     ) {
         return (StatusCode::OK, Json(forbidden));
     }
-    let requested_format = match super::document_preview::detect_archive_format(Path::new(&q.path)) {
+    let requested_format = match super::document_preview::detect_archive_format(Path::new(&q.path))
+    {
         Ok(fmt) => fmt,
         Err(err) => {
             return (
                 StatusCode::OK,
-                Json(IpcBody::<super::document_preview::ArchiveEntryPreview>::err(
-                    err.error, err.code,
-                )),
+                Json(
+                    IpcBody::<super::document_preview::ArchiveEntryPreview>::err(
+                        err.error, err.code,
+                    ),
+                ),
             );
         }
     };
     let entry_name = q.entry;
     let result = tokio::task::spawn_blocking(move || {
+        still_there(&path).map_err(|(code, error)| {
+            super::document_preview::DocumentPreviewError::new(code, error)
+        })?;
         let target_format = super::document_preview::detect_archive_format(&path)?;
         if target_format != requested_format {
             return Err(super::document_preview::DocumentPreviewError::new(
@@ -3907,19 +3930,30 @@ mod tests {
         let response = get_request(test_state_with_root(root.path()), &uri).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            response.headers().get(axum::http::header::CONTENT_TYPE).unwrap(),
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .unwrap(),
             "application/pdf"
         );
-        let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
         assert!(bytes.starts_with(b"%PDF-1.7"));
 
-        let bad_uri = format!("/fs/pdf?path={}", urlencoding(&corrupt_pdf.to_string_lossy()));
+        let bad_uri = format!(
+            "/fs/pdf?path={}",
+            urlencoding(&corrupt_pdf.to_string_lossy())
+        );
         let bad_resp = get_request(test_state_with_root(root.path()), &bad_uri).await;
         assert_eq!(bad_resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
         let bad_body: IpcBody<()> = body_as_json(bad_resp.into_body()).await;
         assert_eq!(bad_body.code.as_deref(), Some("INVALID_PDF"));
 
-        let outside_uri = format!("/fs/pdf?path={}", urlencoding(&outside_pdf.to_string_lossy()));
+        let outside_uri = format!(
+            "/fs/pdf?path={}",
+            urlencoding(&outside_pdf.to_string_lossy())
+        );
         let outside_resp = get_request_from(
             test_state_with_root(root.path()),
             &outside_uri,
