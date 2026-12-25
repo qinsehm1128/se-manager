@@ -36,7 +36,8 @@ impl SearchOptions {
             regex::escape(query)
         };
         if self.whole_word {
-            pattern = format!(r"\b(?:{pattern})\b");
+            // The boundaries of `rg -w`, which also let "-x" match as a word.
+            pattern = format!(r"\b{{start-half}}(?:{pattern})\b{{end-half}}");
         }
         RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
@@ -260,5 +261,19 @@ mod tests {
         ] } });
         assert_eq!(match_ranges(&message, line), [[3, 6], [8, 11]]);
         assert!(match_ranges(&serde_json::json!({}), line).is_empty());
+    }
+
+    #[test]
+    fn whole_words_follow_ripgrep_even_next_to_punctuation() {
+        let words = SearchOptions {
+            whole_word: true,
+            ..Default::default()
+        };
+        let flag = words.matcher("-x").unwrap();
+        assert!(flag.is_match("run -x now"));
+        assert!(!flag.is_match("run -xy now"));
+        let word = words.matcher("tab").unwrap();
+        assert!(word.is_match("a tab."));
+        assert!(!word.is_match("table"));
     }
 }
