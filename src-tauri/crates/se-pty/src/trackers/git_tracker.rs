@@ -907,12 +907,10 @@ pub fn git_blame(cwd: &str, path: &str) -> Result<Vec<GitBlameLine>, String> {
             }
             continue;
         }
-        if raw.len() >= 40 && raw.as_bytes()[0].is_ascii_hexdigit() {
-            commit = raw
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string();
+        // Headers such as a long `author-mail` also start with a hex digit.
+        let first = raw.split_whitespace().next().unwrap_or_default();
+        if first.len() >= 40 && first.bytes().all(|b| b.is_ascii_hexdigit()) {
+            commit = first.to_string();
             line = raw
                 .split_whitespace()
                 .nth(2)
@@ -2180,9 +2178,24 @@ mod tests {
     }
 
     #[test]
-    fn test_git_blame_rejects_option_injection_paths() {
-        let error = git_blame("/tmp", "--help").unwrap_err();
-        assert!(error.contains("repository-relative"));
+    fn test_git_blame_stays_in_the_repository_and_takes_option_like_names_as_paths() {
+        if git_missing() {
+            return;
+        }
+        let repo = init_repo("blame-paths");
+        let cwd = repo.to_str().unwrap();
+        for path in ["../outside", "/etc/hosts"] {
+            let error = git_blame(cwd, path).unwrap_err();
+            assert!(error.contains("repository-relative"), "{path}: {error}");
+        }
+
+        std::fs::write(repo.join("--help"), "one\ntwo\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        let email = "user.email=132518746+a-rather-long-account-name@users.noreply.github.com";
+        git(&repo, &["-c", email, "commit", "-qm", "first"]);
+        let lines = git_blame(cwd, "--help").unwrap();
+        assert_eq!(lines.iter().map(|l| l.line).collect::<Vec<_>>(), [1, 2]);
+        assert!(lines.iter().all(|l| l.commit.len() >= 40 && !l.author.is_empty()));
     }
 
     // ========== parse_git_log unit tests ==========
