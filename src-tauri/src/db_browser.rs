@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use parking_lot::Mutex;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{params_from_iter, Connection, ErrorCode, OpenFlags};
-use serde::de::{MapAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
@@ -23,7 +23,9 @@ const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
 const DEFAULT_ROWS: u32 = 200;
 const MAX_ROWS: u32 = 500;
 const MAX_COLUMNS: usize = 500;
-const MAX_TOTAL_CELLS: usize = 500_000;
+/// Every row is as wide as the widest one, so short rows can add up to far more
+/// than the file has.
+const MAX_CELLS: usize = if cfg!(test) { 100_000 } else { 20_000_000 };
 const MAX_CELL_CHARS: usize = 4096;
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FILTER_CHARS: usize = 1000;
@@ -716,21 +718,10 @@ fn load_csv(
     let mut record = csv::StringRecord::new();
     let mut first = None;
     let mut width = 0;
-    let mut total_cells: usize = 0;
-    let mut partial = false;
     // Per column below the first record: whether every value is a number.
     let mut numbers: Vec<Option<bool>> = Vec::new();
     let mut reader = csv_reader(text, delimiter);
     while reader.read_record(&mut record)? {
-        if record.len() > MAX_COLUMNS {
-            partial = true;
-            continue;
-        }
-        total_cells = total_cells.saturating_add(record.len());
-        if total_cells > MAX_TOTAL_CELLS {
-            partial = true;
-            break;
-        }
         width = width.max(record.len());
         if first.is_none() {
             first = Some(record.clone());
@@ -743,6 +734,7 @@ fn load_csv(
             }
         }
     }
+    let mut partial = width > MAX_COLUMNS;
     let width = width.min(MAX_COLUMNS);
     let Some(first) = first.filter(|_| width > 0) else {
         return Ok(LoadedTable {
@@ -773,13 +765,16 @@ fn load_csv(
         let mut statement = transaction.prepare(&insert)?;
         let mut reader = csv_reader(text, delimiter);
         let mut skip = header;
+        let mut rows_left = MAX_CELLS / width;
         while reader.read_record(&mut record)? {
             if std::mem::take(&mut skip) {
                 continue;
             }
-            if record.len() > MAX_COLUMNS {
-                continue;
+            if rows_left == 0 {
+                partial = true;
+                break;
             }
+            rows_left -= 1;
             statement.execute(params_from_iter((0..width).map(|index| record.get(index))))?;
         }
     }
@@ -792,7 +787,11 @@ fn load_csv(
 }
 
 /// A JSON object's fields in the order the file has them.
-struct Fields(Vec<(String, Value)>);
+struct Fields {
+    list: Vec<(String, Value)>,
+    /// It has more than [`MAX_COLUMNS`].
+    cut: bool,
+}
 
 impl<'de> Deserialize<'de> for Fields {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -803,11 +802,18 @@ impl<'de> Deserialize<'de> for Fields {
                 formatter.write_str("a JSON object")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
-                let mut fields = Vec::new();
-                while let Some(field) = map.next_entry()? {
-                    fields.push(field);
+                let mut list = Vec::new();
+                while list.len() < MAX_COLUMNS {
+                    match map.next_entry()? {
+                        Some(field) => list.push(field),
+                        None => return Ok(Fields { list, cut: false }),
+                    }
                 }
-                Ok(Fields(fields))
+                let mut cut = false;
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+                    cut = true;
+                }
+                Ok(Fields { list, cut })
             }
         }
         deserializer.deserialize_map(FieldsVisitor)
@@ -815,16 +821,15 @@ impl<'de> Deserialize<'de> for Fields {
 }
 
 /// None for a line that is not JSON. A line that is not an object is one value.
-fn parse_line(line: &str) -> Option<Vec<(String, Value)>> {
+fn parse_line(line: &str) -> Option<Fields> {
     if line.trim_start().starts_with('{') {
-        serde_json::from_str::<Fields>(line)
-            .ok()
-            .map(|fields| fields.0.into_iter().take(MAX_COLUMNS).collect())
-    } else {
-        serde_json::from_str::<Value>(line)
-            .ok()
-            .map(|value| vec![("value".to_owned(), value)])
+        return serde_json::from_str(line).ok();
     }
+    let value = serde_json::from_str(line).ok()?;
+    Some(Fields {
+        list: vec![("value".to_owned(), value)],
+        cut: false,
+    })
 }
 
 fn sql_value(value: Value) -> SqlValue {
@@ -846,22 +851,13 @@ fn load_jsonl(connection: &mut Connection, text: &str) -> Result<LoadedTable, Da
     let mut places: HashMap<String, usize> = HashMap::new();
     let mut partial = false;
     let mut skipped_lines = 0;
-    let mut total_cells: usize = 0;
     for line in lines() {
         let Some(fields) = parse_line(line) else {
             skipped_lines += 1;
             continue;
         };
-        if fields.len() > MAX_COLUMNS {
-            partial = true;
-            continue;
-        }
-        total_cells = total_cells.saturating_add(fields.len());
-        if total_cells > MAX_TOTAL_CELLS {
-            partial = true;
-            break;
-        }
-        for (name, _) in fields {
+        partial |= fields.cut;
+        for (name, _) in fields.list {
             if places.contains_key(&name) {
                 continue;
             }
@@ -879,14 +875,15 @@ fn load_jsonl(connection: &mut Connection, text: &str) -> Result<LoadedTable, Da
         let transaction = connection.transaction()?;
         {
             let mut statement = transaction.prepare(&insert)?;
-            let mut cells: usize = 0;
+            let mut rows_left = MAX_CELLS / width;
             for fields in lines().filter_map(parse_line) {
-                cells = cells.saturating_add(fields.len());
-                if cells > MAX_TOTAL_CELLS {
+                if rows_left == 0 {
+                    partial = true;
                     break;
                 }
+                rows_left -= 1;
                 let mut row = vec![SqlValue::Null; width];
-                for (name, value) in fields {
+                for (name, value) in fields.list {
                     if let Some(index) = places.get(&name) {
                         row[*index] = sql_value(value);
                     }
@@ -1253,6 +1250,37 @@ mod tests {
                 [Value::Null, Value::Null, Value::Null, json!(7)]
             ]
         );
+    }
+
+    #[test]
+    fn wide_files_keep_their_first_columns_and_say_so() {
+        let fixture = Fixture::new();
+        let cells = |count: usize| vec!["1"; count].join(",");
+        let csv = all(&fixture.file("wide.csv", format!("{0}\n{0}\n", cells(600))));
+        assert_eq!((csv.columns.len(), csv.rows.len()), (MAX_COLUMNS, 2));
+        assert!(csv.partial);
+        let object: Vec<_> = (0..600).map(|index| format!("\"k{index}\":1")).collect();
+        let jsonl = all(&fixture.file("wide.jsonl", format!("{{{}}}\n", object.join(","))));
+        assert_eq!((jsonl.columns.len(), jsonl.rows.len()), (MAX_COLUMNS, 1));
+        assert!(jsonl.partial);
+    }
+
+    #[test]
+    fn short_rows_below_a_wide_one_cannot_fill_the_memory() {
+        let fixture = Fixture::new();
+        let rows = MAX_CELLS / MAX_COLUMNS;
+        let short = "1\n".repeat(rows * 2);
+        let wide = vec!["1"; MAX_COLUMNS].join(",");
+        let csv = all(&fixture.file("tail.csv", format!("{wide}\n{short}")));
+        assert_eq!((csv.total, csv.partial), (Some(rows as u64), true));
+        let keys: Vec<_> = (0..MAX_COLUMNS).map(|i| format!("\"k{i}\":1")).collect();
+        let text = format!(
+            "{{{}}}\n{}",
+            keys.join(","),
+            "{\"k0\":1}\n".repeat(rows * 2)
+        );
+        let jsonl = all(&fixture.file("tail.jsonl", text));
+        assert_eq!((jsonl.total, jsonl.partial), (Some(rows as u64), true));
     }
 
     #[test]

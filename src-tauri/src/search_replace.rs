@@ -21,8 +21,8 @@ const MAX_LINES_PER_FILE: usize = 50;
 const MAX_LINES: usize = 2000;
 const MAX_SHOWN_CHARS: usize = 300;
 const CHARS_BEFORE_MATCH: usize = 60;
+/// A short pattern can expand a small file without bound.
 const MAX_REWRITE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_REPLACEMENTS: usize = 100_000;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,7 +152,11 @@ pub fn preview(request: &ReplaceRequest) -> Result<ReplacePreview, SearchError> 
             found.skipped += 1;
             continue;
         };
-        let edited = rewrite(text, &matcher, request, lines_left.min(MAX_LINES_PER_FILE))?;
+        let show = lines_left.min(MAX_LINES_PER_FILE);
+        let Some(edited) = rewrite(text, &matcher, request, show) else {
+            found.skipped += 1;
+            continue;
+        };
         if edited.count == 0 {
             continue;
         }
@@ -244,13 +248,9 @@ struct Edit {
     replacement: String,
 }
 
-/// Matches line by line, as ripgrep does, and keeps every line ending.
-fn rewrite(
-    text: &str,
-    matcher: &Regex,
-    request: &ReplaceRequest,
-    show: usize,
-) -> Result<Rewrite, SearchError> {
+/// Matches line by line, as ripgrep does, and keeps every line ending. None when
+/// the result would exceed [`MAX_REWRITE_BYTES`].
+fn rewrite(text: &str, matcher: &Regex, request: &ReplaceRequest, show: usize) -> Option<Rewrite> {
     let mut out = Rewrite {
         text: String::with_capacity(text.len()),
         count: 0,
@@ -260,7 +260,12 @@ fn rewrite(
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     out.text.push_str(&text[..text.len() - body.len()]);
 
-    let mut output_len = text.len();
+    let mut size = text.len();
+    let groups = if request.options.regex {
+        request.replacement.matches('$').count()
+    } else {
+        0
+    };
     for (index, line) in body.split_inclusive('\n').enumerate() {
         let content = line.trim_end_matches(['\r', '\n']);
         let mut edits = Vec::new();
@@ -268,32 +273,20 @@ fn rewrite(
             let Some(found) = captures.get(0).filter(|found| !found.is_empty()) else {
                 continue;
             };
-            if out.count >= MAX_REPLACEMENTS {
-                return Err(failure(
-                    "REPLACEMENT_LIMIT_EXCEEDED",
-                    format!("More than {MAX_REPLACEMENTS} replacements"),
-                ));
+            // No group is longer than the whole match.
+            let longest = request.replacement.len() + groups * found.len();
+            if longest > MAX_REWRITE_BYTES {
+                return None;
             }
-            let replacement_len = if request.options.regex {
-                expanded_len(&captures, &request.replacement)
-            } else {
-                request.replacement.len()
-            };
-            output_len = output_len
-                .checked_add(replacement_len)
-                .and_then(|length| length.checked_sub(found.len()))
-                .ok_or_else(|| failure("REPLACEMENT_LIMIT_EXCEEDED", "Replacement is too large"))?;
-            if output_len > MAX_REWRITE_BYTES {
-                return Err(failure(
-                    "REPLACEMENT_LIMIT_EXCEEDED",
-                    format!("Expanded file exceeds {MAX_REWRITE_BYTES} bytes"),
-                ));
-            }
-            let mut replacement = String::with_capacity(replacement_len);
+            let mut replacement = String::new();
             if request.options.regex {
                 captures.expand(&request.replacement, &mut replacement);
             } else {
                 replacement.push_str(&request.replacement);
+            }
+            size = size + replacement.len() - found.len();
+            if size > MAX_REWRITE_BYTES {
+                return None;
             }
             if replacement != found.as_str() {
                 edits.push(Edit {
@@ -325,55 +318,7 @@ fn rewrite(
             out.hidden_lines += 1;
         }
     }
-    Ok(out)
-}
-
-fn expanded_len(captures: &regex::Captures<'_>, template: &str) -> usize {
-    let bytes = template.as_bytes();
-    let mut total = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] != b'$' {
-            total += 1;
-            at += 1;
-            continue;
-        }
-        at += 1;
-        if at < bytes.len() && bytes[at] == b'{' {
-            at += 1;
-            let name_start = at;
-            while at < bytes.len() && bytes[at] != b'}' {
-                at += 1;
-            }
-            if at < bytes.len() {
-                if let Ok(name) = std::str::from_utf8(&bytes[name_start..at]) {
-                    total += captures.name(name).map_or(0, |value| value.as_str().len());
-                }
-                at += 1;
-                continue;
-            }
-        } else {
-            let name_start = at;
-            while at < bytes.len()
-                && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_')
-            {
-                at += 1;
-            }
-            if at > name_start {
-                if let Ok(name) = std::str::from_utf8(&bytes[name_start..at]) {
-                    total += name
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| captures.get(index))
-                        .or_else(|| captures.name(name))
-                        .map_or(0, |value| value.as_str().len());
-                }
-                continue;
-            }
-        }
-        total += 1;
-    }
-    total
+    Some(out)
 }
 
 /// The part of a line around its first change, so minified files stay small.
@@ -458,7 +403,8 @@ fn replace_in_file(
     }
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| failure("READ_ERROR", "The file is not UTF-8 text"))?;
-    let edited = rewrite(text, matcher, request, 0)?;
+    let edited = rewrite(text, matcher, request, 0)
+        .ok_or_else(|| failure("TOO_LARGE", "The file would become too large"))?;
     if edited.count == 0 {
         return Ok(0);
     }
@@ -475,16 +421,18 @@ fn replace_in_file(
 }
 
 /// The new content next to its target, removed unless it takes its place.
-struct Temporary(Option<PathBuf>);
+pub(crate) struct Temporary(Option<PathBuf>);
 
 impl Temporary {
-    fn write(target: &Path, bytes: &[u8], permissions: fs::Permissions) -> io::Result<Self> {
+    pub(crate) fn write(
+        target: &Path,
+        bytes: &[u8],
+        permissions: fs::Permissions,
+    ) -> io::Result<Self> {
         let path = target.with_file_name(format!(".se-replace-{}.tmp", uuid::Uuid::new_v4()));
         let mut options = OpenOptions::new();
-        options
-            .write(true)
-            .create_new(true)
-            ;
+        options.write(true).create_new(true);
+        // The target may be private; its own mode follows once the content is in.
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&path)?;
@@ -495,7 +443,12 @@ impl Temporary {
         Ok(temporary)
     }
 
-    fn replace(mut self, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        fs::metadata(self.0.as_deref().unwrap_or(Path::new("")))
+    }
+
+    pub(crate) fn replace(mut self, target: &Path) -> io::Result<()> {
         if let Some(path) = &self.0 {
             fs::rename(path, target)?;
         }
@@ -508,7 +461,7 @@ impl Drop for Temporary {
     fn drop(&mut self) {
         if let Some(path) = &self.0 {
             if let Err(error) = fs::remove_file(path) {
-                log::warn!("[Replace] operation=apply stage=remove_temporary error={error}");
+                log::warn!("[write] operation=remove_temporary error={error}");
             }
         }
     }
@@ -711,6 +664,34 @@ mod tests {
         assert_eq!(parts[1].text, "old");
         let shown: usize = parts.iter().map(|part| part.text.chars().count()).sum();
         assert_eq!(shown, MAX_SHOWN_CHARS);
+    }
+
+    #[test]
+    fn replace_skips_a_file_that_would_grow_without_bound() {
+        let long = "a".repeat(100_000);
+        let dir = project(&[("big.txt", &long), ("small.txt", "aa")]);
+        let replace = request(dir.path(), "a+", &"$0".repeat(100), true);
+        let found = preview(&replace).unwrap();
+        assert_eq!((found.files.len(), found.skipped), (1, 1));
+        assert_eq!(found.files[0].path, "small.txt");
+        let files = vec![ReplaceTarget {
+            path: "big.txt".to_string(),
+            digest: digest(long.as_bytes()),
+        }];
+        let result = apply(&ReplaceApplyRequest { replace, files }).unwrap();
+        assert_eq!(result.failed[0].code, "TOO_LARGE");
+        assert_eq!(read(dir.path(), "big.txt"), long);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_finds_a_file_whose_name_has_a_line_break() {
+        let dir = project(&[("two\nlines.txt", "old")]);
+        let replace = request(dir.path(), "old", "new", false);
+        let found = preview(&replace).unwrap();
+        assert_eq!(found.files[0].path, "two\nlines.txt");
+        assert!(apply_all(replace, &found).failed.is_empty());
+        assert_eq!(read(dir.path(), "two\nlines.txt"), "new");
     }
 
     #[test]

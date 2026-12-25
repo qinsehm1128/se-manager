@@ -1055,6 +1055,18 @@ fn reject_unsafe_path_syntax(raw: &str) -> Result<PathBuf, GatewayError> {
     Ok(path.to_path_buf())
 }
 
+/// The directory to search with its links resolved, so that the one that was
+/// checked is the one that is read.
+fn authorized_search_root(
+    scope_root: &str,
+    root_path: &str,
+    authorized_roots: &[PathBuf],
+) -> Result<String, GatewayError> {
+    let scope = resolve_authorized_path(scope_root, authorized_roots, true)?;
+    crate::commands::validated_search_root(&scope.to_string_lossy(), root_path)
+        .map_err(GatewayError::invalid_params)
+}
+
 fn resolve_authorized_path(
     raw_path: &str,
     authorized_roots: &[PathBuf],
@@ -2303,35 +2315,35 @@ async fn dispatch_app_capability(
             unwrap_ipc(res)
         }
         "se.search.content" => {
-            let req: crate::commands::SearchContentRequest = serde_json::from_value(params)
+            let mut req: crate::commands::SearchContentRequest = serde_json::from_value(params)
                 .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
-            let authorized = resolve_authorized_path(&req.scope_root, authorized_roots, true)?;
-            let authorized = authorized.to_string_lossy().into_owned();
-            let mut req = req;
-            req.scope_root.clone_from(&authorized);
-            req.root_path = authorized;
+            req.root_path =
+                authorized_search_root(&req.scope_root, &req.root_path, authorized_roots)?;
+            req.scope_root.clone_from(&req.root_path);
             let res = crate::commands::search_content(req)
                 .await
                 .map_err(GatewayError::execution_failed)?;
             unwrap_ipc(res)
         }
         "se.search.replacePreview" => {
-            let req: crate::search_replace::ReplaceRequest = serde_json::from_value(params)
+            let mut req: crate::search_replace::ReplaceRequest = serde_json::from_value(params)
                 .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
-            let _ = resolve_authorized_path(&req.scope_root, authorized_roots, true)?;
+            req.root_path =
+                authorized_search_root(&req.scope_root, &req.root_path, authorized_roots)?;
+            req.scope_root.clone_from(&req.root_path);
             let res = crate::commands::search_replace_preview(req)
                 .await
                 .map_err(GatewayError::execution_failed)?;
             unwrap_ipc(res)
         }
         "se.search.replaceApply" => {
-            let req: crate::search_replace::ReplaceApplyRequest = serde_json::from_value(params)
-                .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
-            let authorized = resolve_authorized_path(&req.replace.scope_root, authorized_roots, true)?;
-            let authorized = authorized.to_string_lossy().into_owned();
-            let mut req = req;
-            req.replace.scope_root.clone_from(&authorized);
-            req.replace.root_path = authorized;
+            let mut req: crate::search_replace::ReplaceApplyRequest =
+                serde_json::from_value(params)
+                    .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
+            let replace = &mut req.replace;
+            replace.root_path =
+                authorized_search_root(&replace.scope_root, &replace.root_path, authorized_roots)?;
+            replace.scope_root.clone_from(&replace.root_path);
             let res = crate::commands::search_replace_apply(req)
                 .await
                 .map_err(GatewayError::execution_failed)?;
@@ -2672,6 +2684,24 @@ fn _assert_map_type(_: &Map<String, Value>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn searches_stay_in_the_requested_folder_and_out_of_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        for folder in ["app/src", "other"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(base.join("other"), base.join("app/link")).unwrap();
+        let app = base.join("app").to_string_lossy().into_owned();
+        let roots = [base.join("app")];
+        let root = |path: &str| authorized_search_root(&app, path, &roots);
+        assert_eq!(root("src").unwrap(), format!("{app}/src"));
+        assert!(root("link").is_err());
+        let other = base.join("other").to_string_lossy().into_owned();
+        assert!(authorized_search_root(&other, &other, &roots).is_err());
+    }
     use crate::plugin_capability_registry::secret_excluded_capabilities;
 
     const SENTINEL: &str = "SENTINEL-SECRET-999";

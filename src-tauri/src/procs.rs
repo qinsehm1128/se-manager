@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use axum::routing::{get, post};
@@ -13,8 +14,8 @@ use axum::{Json, Router};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sysinfo::{
-    Pid, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, Signal, System, UpdateKind,
-    MINIMUM_CPU_UPDATE_INTERVAL,
+    Pid, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, Signal, System, Uid,
+    UpdateKind, MINIMUM_CPU_UPDATE_INTERVAL,
 };
 
 use super::fs_api::IpcBody;
@@ -166,7 +167,7 @@ fn describe(system: &System) -> ProcessSnapshot {
                 cpu: process.cpu_usage(),
                 memory: process.memory(),
                 from_app: descends_from(pid, &roots, &parents),
-            can_end: refusal(pid, process).is_none(),
+                can_end: refusal(pid, process).is_none(),
             }
         })
         .collect();
@@ -202,50 +203,41 @@ fn descends_from(pid: u32, roots: &HashSet<u32>, parents: &HashMap<u32, u32>) ->
     false
 }
 
+/// None when the system does not say who runs this app.
+fn own_user() -> Option<&'static Uid> {
+    static USER: OnceLock<Option<Uid>> = OnceLock::new();
+    USER.get_or_init(|| {
+        let pid = Pid::from_u32(std::process::id());
+        let mut system = System::new();
+        read_one(&mut system, pid);
+        system.process(pid)?.user_id().cloned()
+    })
+    .as_ref()
+}
+
 fn refusal(pid: u32, process: &Process) -> Option<ProcessError> {
-    if pid <= 1 || is_own(pid, process.cmd()) || same_executable_as_host(process) {
+    if pid <= 1 || is_own(pid, process.cmd()) {
         return Some(ProcessError::new(
             "PROCESS_PROTECTED",
             "This process keeps the app or the system running",
         ));
     }
-    #[cfg(unix)]
-    {
-        // SAFETY: `geteuid` has no preconditions and always succeeds.
-        let me = unsafe { libc::geteuid() };
-        if process.user_id().map(|user| **user) != Some(me) {
-            return Some(ProcessError::new(
-                "NOT_PERMITTED",
-                "This process belongs to another user",
-            ));
-        }
+    // An app that runs as root could end anything; its users still may not.
+    let me = own_user();
+    if me.is_none() || process.user_id() != me {
+        return Some(ProcessError::new(
+            "NOT_PERMITTED",
+            "This process belongs to another user",
+        ));
     }
-    #[cfg(windows)]
-    {
-        let current = System::new_with_specifics(
-            sysinfo::RefreshKind::nothing().with_processes(details()),
-        )
-        .process(Pid::from_u32(std::process::id()))
-        .and_then(|process| process.user_id());
-        if current.is_none() || process.user_id() != current {
-            return Some(ProcessError::new(
-                "NOT_PERMITTED",
-                "This process belongs to another user or its owner is unknown",
-            ));
-        }
+    // It could be one of the app's core processes.
+    if process.cmd().is_empty() {
+        return Some(ProcessError::new(
+            "NOT_PERMITTED",
+            "The system does not tell what this process is",
+        ));
     }
     None
-}
-
-fn same_executable_as_host(process: &Process) -> bool {
-    let Some(executable) = process.exe() else {
-        return false;
-    };
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| path.canonicalize().ok())
-        .and_then(|path| executable.canonicalize().ok().map(|other| path == other))
-        .unwrap_or(false)
 }
 
 fn is_secret_flag(arg: &str) -> bool {
@@ -479,6 +471,22 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error.code, "PROCESS_PROTECTED");
+    }
+
+    #[test]
+    fn only_processes_of_the_same_user_can_be_ended() {
+        let me = own_user().expect("own user is known");
+        let mut system = System::new();
+        refresh(&mut system);
+        let mut mine = 0;
+        for (pid, process) in system.processes() {
+            if process.user_id() == Some(me) {
+                mine += 1;
+            } else {
+                assert!(refusal(pid.as_u32(), process).is_some());
+            }
+        }
+        assert!(mine > 0);
     }
 
     #[cfg(unix)]

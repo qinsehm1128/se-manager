@@ -1,3 +1,6 @@
+//! One writer at a time: "is it unchanged" and "replace it" have to be one step
+//! for the editor and for project-wide replace alike.
+
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
