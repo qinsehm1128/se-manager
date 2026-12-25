@@ -382,7 +382,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
       }, 1500)
 
-      return clean
+      // Typing during an auto save is not a failure: its own timer saves the rest.
+      return clean || auto
     } catch {
       void logFrontendError({ source: 'editor.save', message: 'Editor save failed' })
       if (!currentRequest()) return false

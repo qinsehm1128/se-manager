@@ -1,8 +1,10 @@
 use crate::commands::IpcResult;
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, Write};
+use std::fs::{OpenOptions, TryLockError};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use tauri_plugin_fs::FsExt;
+
+const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Never create or open with truncation. A lock serializes cooperating editors;
 /// a concurrent rename by another tool cannot redirect the write to its new file.
@@ -11,30 +13,43 @@ pub(crate) fn checked_write(
     expected: &str,
     content: &str,
 ) -> Result<(), &'static str> {
-    if !path.is_absolute() || crate::preview_protocol::is_denied_sensitive_path(path) {
+    if !path.is_absolute() {
         return Err("FORBIDDEN");
     }
     if !path.is_file() {
-        return Err("READ_ERROR");
+        return Err(if path.exists() {
+            "READ_ERROR"
+        } else {
+            "FILE_MISSING"
+        });
     }
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)
         .map_err(|_| "WRITE_ERROR")?;
-    file.try_lock().map_err(|_| "WRITE_ERROR")?;
+    // Some network volumes have no locks; only a lock someone holds blocks the save.
+    if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
+        return Err("WRITE_ERROR");
+    }
     let mut bytes = Vec::new();
     (&mut file)
-        .take(expected.len() as u64 + 1)
+        .take((expected.len() + BOM.len() + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "READ_ERROR")?;
-    if bytes != expected.as_bytes() {
+    // The desktop decoder drops a byte order mark: compare without it, and keep it.
+    let start = if bytes.starts_with(BOM) && !expected.starts_with('\u{feff}') {
+        BOM.len()
+    } else {
+        0
+    };
+    if &bytes[start..] != expected.as_bytes() {
         return Err("FILE_CHANGED");
     }
     if content != expected {
-        file.rewind()
-            .and_then(|()| file.write_all(content.as_bytes()))
-            .and_then(|()| file.set_len(content.len() as u64))
+        file.seek(SeekFrom::Start(start as u64))
+            .and_then(|_| file.write_all(content.as_bytes()))
+            .and_then(|()| file.set_len((start + content.len()) as u64))
             .map_err(|_| "WRITE_ERROR")?;
     }
     Ok(())
@@ -62,7 +77,12 @@ fn allowed(webview: &tauri::Webview, path: &Path) -> bool {
     webview.fs_scope().is_allowed(path)
         || tauri::scope::fs::Scope::new(
             webview,
-            &tauri::utils::config::FsScope::AllowedPaths(paths),
+            // Same as plugins.fs in tauri.conf.json, or dotfiles could be opened but not saved.
+            &tauri::utils::config::FsScope::Scope {
+                allow: paths,
+                deny: Vec::new(),
+                require_literal_leading_dot: Some(false),
+            },
         )
         .is_ok_and(|scope| scope.is_allowed(path))
 }
@@ -76,7 +96,12 @@ pub async fn fs_write_checked(
 ) -> IpcResult<()> {
     log::debug!("[editor] checked write requested");
     let result = tokio::task::spawn_blocking(move || {
-        let canonical = Path::new(&path).canonicalize().map_err(|_| "READ_ERROR")?;
+        let canonical = Path::new(&path)
+            .canonicalize()
+            .map_err(|error| match error.kind() {
+                ErrorKind::NotFound => "FILE_MISSING",
+                _ => "READ_ERROR",
+            })?;
         if !Path::new(&path).is_absolute() || !allowed(&webview, &canonical) {
             return Err("FORBIDDEN");
         }
@@ -106,8 +131,22 @@ mod tests {
         assert_eq!(checked_write(&path, "base\r\n", "x"), Ok(()));
         assert_eq!(std::fs::read_to_string(&path)?, "x");
         std::fs::remove_file(&path)?;
-        assert_eq!(checked_write(&path, "x", "mine"), Err("READ_ERROR"));
+        assert_eq!(checked_write(&path, "x", "mine"), Err("FILE_MISSING"));
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn checked_write_keeps_a_byte_order_mark() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(".npmrc");
+        std::fs::write(&path, "\u{feff}base")?;
+        assert_eq!(checked_write(&path, "other", "x"), Err("FILE_CHANGED"));
+        assert_eq!(checked_write(&path, "base", "x"), Ok(()));
+        assert_eq!(std::fs::read_to_string(&path)?, "\u{feff}x");
+        // The browser keeps the mark in its text.
+        assert_eq!(checked_write(&path, "\u{feff}x", "\u{feff}yz"), Ok(()));
+        assert_eq!(std::fs::read_to_string(&path)?, "\u{feff}yz");
         Ok(())
     }
 }

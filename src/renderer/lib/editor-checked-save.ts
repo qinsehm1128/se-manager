@@ -21,7 +21,13 @@ export async function checkedEditorSave(
     level: 'warn',
     message: first.code === 'FILE_CHANGED' ? 'Disk version changed' : 'Checked write failed'
   })
-  if (first.code !== 'FILE_CHANGED') return { saved: false, pause: first.code === 'READ_ERROR' }
+  if (first.code === 'FILE_MISSING' && !auto) {
+    // Nothing on disk to overwrite: an explicit save puts the file back.
+    const restored = await filesystemApi.writeFile(path, mine)
+    return restored.success ? { saved: true, content: mine } : { saved: false, pause: true }
+  }
+  if (first.code !== 'FILE_CHANGED')
+    return { saved: false, pause: first.code === 'READ_ERROR' || first.code === 'FILE_MISSING' }
   const read = await filesystemApi.readFile(path)
   if (!read.success || !current()) return { saved: false, pause: true }
   const disk = read.data.content

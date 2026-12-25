@@ -78,6 +78,26 @@ describe('checked editor save', () => {
     expect(write).toHaveBeenCalledOnce()
     expect(file()).toMatchObject({ isDirty: true, content: 'mine\r\nb\r\n' })
   })
+  it('puts a deleted file back on an explicit save, never on an auto save', async () => {
+    const missing = { success: false, error: 'missing', code: 'FILE_MISSING' } as const
+    write.mockReset().mockResolvedValueOnce(missing)
+    expect(await state().saveFile(path, true)).toBe(false)
+    expect(write).toHaveBeenCalledOnce()
+    expect(file()).toMatchObject({ isDirty: true, autoSavePaused: true })
+
+    write.mockResolvedValueOnce(missing).mockResolvedValue({ success: true, data: undefined })
+    expect(await state().saveFile(path)).toBe(true)
+    expect(write).toHaveBeenLastCalledWith(path, 'mine\r\nb\r\n')
+    expect(file()).toMatchObject({ isDirty: false, autoSavePaused: false })
+  })
+  it('does not report an auto save as failed when typing continued', async () => {
+    write.mockReset().mockImplementationOnce(async () => {
+      state().updateContent(path, 'more\nb\n')
+      return { success: true, data: undefined }
+    })
+    expect(await state().saveFile(path, true)).toBe(true)
+    expect(file()).toMatchObject({ isDirty: true, content: 'more\r\nb\r\n' })
+  })
   it('preserves typing during a merge and refuses save-and-close', async () => {
     read.mockResolvedValueOnce(data('a\r\nnew\r\n'))
     write.mockImplementationOnce(async () => {
