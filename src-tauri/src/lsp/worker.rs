@@ -14,6 +14,19 @@ struct Document {
 }
 
 impl Document {
+    fn publish(&mut self, items: &[Value]) {
+        self.diagnostics = Value::Array(
+            items
+                .iter()
+                .take(200)
+                .map(
+                    |d| json!({"range":d["range"],"severity":d["severity"],"message":d["message"]}),
+                )
+                .collect(),
+        );
+        (self.notify)(json!({"editor":self.editor,"version":self.version}));
+    }
+
     async fn open(&self, peer: &mut Peer, uri: &str, language: &str) -> Result<()> {
         let language = match language {
             "typescript" if uri.ends_with(".tsx") => "typescriptreact",
@@ -39,7 +52,10 @@ struct Pending {
 struct Session {
     docs: HashMap<String, Document>,
     pending: HashMap<u64, Pending>,
+    /// Outstanding diagnostic pulls: request id to document and its serial.
+    pulls: HashMap<u64, (String, u64)>,
     serial: u64,
+    ready: bool,
 }
 
 pub(super) fn start(launch: Launch) -> Worker {
@@ -56,22 +72,27 @@ pub(super) fn start(launch: Launch) -> Worker {
 
 async fn supervise(launch: Launch, rx: &mut mpsc::Receiver<Job>) {
     let mut session = Session::default();
-    for attempt in 0..=2 {
-        if attempt > 0 {
-            sleep(Duration::from_millis(300 * attempt * attempt)).await;
+    let mut programs = launch.programs.iter().peekable();
+    let mut attempt = 0;
+    while let Some(program) = programs.peek() {
+        log::debug!("[lsp] starting {} attempt={attempt}", program.binary);
+        let Err(code) = session.run(&launch, program, rx).await else {
+            return;
+        };
+        let server = program.binary;
+        log::warn!("[lsp] disconnected server={server} code={code}");
+        tracing::warn!(server, code, "lsp disconnected");
+        session.pending.clear();
+        session.pulls.clear();
+        if !session.ready && programs.len() > 1 {
+            programs.next();
+            continue;
         }
-        log::debug!("[lsp] starting {} attempt={attempt}", launch.language);
-        match session.run(&launch, rx).await {
-            Ok(()) => return,
-            Err(code) => {
-                log::warn!(
-                    "[lsp] disconnected language={} code={code}",
-                    launch.language
-                );
-                tracing::warn!(language = launch.language, code, "lsp disconnected");
-                session.pending.clear();
-            }
+        attempt += 1;
+        if attempt > 2 {
+            break;
         }
+        sleep(Duration::from_millis(300 * attempt * attempt)).await;
     }
     // Keep a closed slot for a cooldown; edits cannot create a crash loop.
     rx.close();
@@ -94,14 +115,22 @@ fn end(text: &str) -> Value {
 }
 
 impl Session {
-    async fn run(&mut self, launch: &Launch, rx: &mut mpsc::Receiver<Job>) -> Result<()> {
-        let mut peer = Peer::spawn(launch)?;
+    async fn run(
+        &mut self,
+        launch: &Launch,
+        program: &Installed,
+        rx: &mut mpsc::Receiver<Job>,
+    ) -> Result<()> {
+        self.ready = false;
+        let mut peer = Peer::spawn(launch, program)?;
         timeout(Duration::from_secs(10), peer.initialize(&launch.root))
             .await
             .map_err(|_| "LSP_INIT_TIMEOUT")??;
         for (uri, doc) in &self.docs {
             doc.open(&mut peer, uri, launch.language).await?;
         }
+        self.ready = true;
+        self.pull(&mut peer).await?;
         let mut idle = Instant::now() + IDLE;
         loop {
             let next = self
@@ -124,6 +153,20 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// An edit can change what every open file reports, so ask for all of them.
+    async fn pull(&mut self, peer: &mut Peer) -> Result<()> {
+        if !peer.pull {
+            return Ok(());
+        }
+        self.pulls.clear();
+        for (uri, doc) in &self.docs {
+            self.serial += 1;
+            self.pulls.insert(self.serial, (uri.clone(), doc.serial));
+            peer.send(json!({"id":self.serial,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":uri}}})).await?;
+        }
+        Ok(())
     }
 
     async fn cancel(
@@ -225,7 +268,7 @@ impl Session {
             Action::Definition => "textDocument/definition",
             _ => {
                 finish(job, Ok(json!(true)));
-                return Ok(());
+                return self.pull(peer).await;
             }
         };
         let Some(pos) = req.position else {
@@ -263,12 +306,19 @@ impl Session {
                     return Ok(());
                 }
                 if let Some(items) = params["diagnostics"].as_array() {
-                    doc.diagnostics = Value::Array(items.iter().take(200).map(|d|json!({"range":d["range"],"severity":d["severity"],"message":d["message"]})).collect());
-                    (doc.notify)(json!({"editor":doc.editor,"version":doc.version}));
+                    doc.publish(items);
                 }
             }
         } else if msg.get("method").is_some() {
             peer.answer(&msg).await?;
+        } else if let Some((uri, serial)) = msg["id"].as_u64().and_then(|id| self.pulls.remove(&id))
+        {
+            let doc = self.docs.get_mut(&uri).filter(|d| d.serial == serial);
+            if let (Some(doc), Some(items)) = (doc, msg["result"]["items"].as_array()) {
+                doc.publish(items);
+            } else if msg.get("error").is_some() {
+                log::debug!("[lsp] diagnostic pull failed");
+            }
         } else if let Some(p) = msg["id"].as_u64().and_then(|id| self.pending.remove(&id)) {
             let result = msg["result"].take();
             let value = if self

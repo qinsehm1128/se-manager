@@ -32,30 +32,99 @@ type Notify = Arc<dyn Fn(Value) + Send + Sync>;
 const OUTSIDE: &str = "OUTSIDE_PROJECT_ROOT";
 const MAX_TEXT: usize = 512 * 1024;
 
-struct Server {
-    language: &'static str,
+struct Program {
     binary: &'static str,
     args: &'static [&'static str],
+    /// The server only reports diagnostics when asked for them.
+    pull: bool,
 }
 
-const fn server(language: &'static str, binary: &'static str, stdio: bool) -> Server {
-    Server {
-        language,
+const fn program(binary: &'static str, args: &'static [&'static str]) -> Program {
+    Program {
         binary,
-        args: if stdio { &["--stdio"] } else { &[] },
+        args,
+        pull: false,
     }
 }
 
-const SERVERS: &[Server] = &[
-    server("typescript", "typescript-language-server", true),
-    server("javascript", "typescript-language-server", true),
-    server("rust", "rust-analyzer", false),
-    server("python", "pyright-langserver", true),
-    server("go", "gopls", false),
-    server("json", "vscode-json-language-server", true),
-    server("css", "vscode-css-language-server", true),
-    server("html", "vscode-html-language-server", true),
+struct Server {
+    language: &'static str,
+    /// In order of preference; a later one runs when an earlier one cannot start.
+    programs: &'static [Program],
+}
+
+const STDIO: &[&str] = &["--stdio"];
+// typescript-language-server drives the `tsserver.js` that TypeScript 7 dropped
+// in favour of a language server built into `tsc`.
+const TYPESCRIPT: &[Program] = &[
+    program("typescript-language-server", STDIO),
+    Program {
+        binary: "tsc",
+        args: &["--lsp", "--stdio"],
+        pull: true,
+    },
 ];
+const RUST: &[Program] = &[program("rust-analyzer", &[])];
+const PYTHON: &[Program] = &[program("pyright-langserver", STDIO)];
+const GO: &[Program] = &[program("gopls", &[])];
+const JSON: &[Program] = &[program("vscode-json-language-server", STDIO)];
+const CSS: &[Program] = &[program("vscode-css-language-server", STDIO)];
+const HTML: &[Program] = &[program("vscode-html-language-server", STDIO)];
+
+const fn server(language: &'static str, programs: &'static [Program]) -> Server {
+    Server { language, programs }
+}
+
+const SERVERS: &[Server] = &[
+    server("typescript", TYPESCRIPT),
+    server("javascript", TYPESCRIPT),
+    server("rust", RUST),
+    server("python", PYTHON),
+    server("go", GO),
+    server("json", JSON),
+    server("css", CSS),
+    server("html", HTML),
+];
+
+/// Only TypeScript 7 and later answer `tsc --lsp`.
+fn tsc_serves_lsp(tsc: &Path) -> bool {
+    let Ok(real) = tsc.canonicalize() else {
+        return false;
+    };
+    real.ancestors()
+        .skip(1)
+        .take(3)
+        .map(|dir| dir.join("package.json"))
+        // npm installs a wrapper script instead of a symlink on Windows.
+        .chain(
+            tsc.parent()
+                .map(|dir| dir.join("node_modules/typescript/package.json")),
+        )
+        .filter_map(|path| std::fs::read(path).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .find(|package| package["name"] == "typescript")
+        .and_then(|package| {
+            let major = package["version"].as_str()?.split('.').next()?;
+            major.parse::<u32>().ok()
+        })
+        .is_some_and(|major| major >= 7)
+}
+
+fn installed(search: &OsStr, server: &Server) -> Vec<Installed> {
+    server
+        .programs
+        .iter()
+        .filter_map(|program| {
+            let executable = resolve(search, program.binary)?;
+            (program.binary != "tsc" || tsc_serves_lsp(&executable)).then_some(Installed {
+                binary: program.binary,
+                executable,
+                args: program.args,
+                pull: program.pull,
+            })
+        })
+        .collect()
+}
 
 fn resolve(search: &OsStr, name: &str) -> Option<PathBuf> {
     let suffixes = if cfg!(windows) {
@@ -119,11 +188,17 @@ pub struct Request {
     text: Option<String>,
 }
 
+struct Installed {
+    binary: &'static str,
+    executable: PathBuf,
+    args: &'static [&'static str],
+    pull: bool,
+}
+
 struct Launch {
     root: PathBuf,
     language: &'static str,
-    executable: PathBuf,
-    args: &'static [&'static str],
+    programs: Vec<Installed>,
     search: OsString,
 }
 
@@ -150,7 +225,10 @@ fn validate(
         .filter(|p| !p.is_archived)
         .filter_map(|p| p.path.map(PathBuf::from))
         .chain(default.map(Path::to_owned))
-        .any(|p| p.is_absolute() && p.canonicalize().is_ok_and(|p| p == root));
+        .filter(|p| p.is_absolute())
+        .filter_map(|p| p.canonicalize().ok())
+        // A worktree inside the project is its own checkout with its own server.
+        .any(|p| p == root || (root.starts_with(&p) && root.join(".git").exists()));
     if !known || !root.is_dir() {
         return Err(OUTSIDE);
     }
@@ -209,28 +287,33 @@ async fn dispatch(
     let (sender, job) = tokio::task::spawn_blocking(move || {
         let (root, uri) = validate(&req, &registry, default.as_deref())?;
         let key = (root.clone(), server.language);
-        let search = crate::pty::env_refresh::path_for_resolution();
-        let executable = resolve(&search, server.binary);
+        let running = WORKERS
+            .lock()
+            .get(&key)
+            .is_some_and(|w| !w.task.is_finished());
+        let launch = (!running).then(|| {
+            let search = crate::pty::env_refresh::path_for_resolution();
+            Launch {
+                root,
+                language: server.language,
+                programs: installed(&search, server),
+                search,
+            }
+        });
         let mut workers = WORKERS.lock();
         workers.retain(|_, w| !w.task.is_finished());
         if !workers.contains_key(&key) {
+            let launch = launch.ok_or("LSP_BUSY")?;
             if !matches!(
                 req.action,
                 Action::Sync | Action::Completion | Action::Hover | Action::Definition
-            ) || executable.is_none()
+            ) || launch.programs.is_empty()
             {
                 return Ok((None, None));
             }
             if workers.len() >= 24 {
                 return Err("LSP_BUSY");
             }
-            let launch = Launch {
-                root,
-                language: server.language,
-                executable: executable.ok_or("LSP_MISSING")?,
-                args: server.args,
-                search,
-            };
             workers.insert(key.clone(), worker::start(launch));
         }
         Ok((
@@ -258,8 +341,22 @@ async fn dispatch(
 async fn status() -> Result<Value> {
     tokio::task::spawn_blocking(|| {
         let search = crate::pty::env_refresh::path_for_resolution();
-        Value::Array(SERVERS.iter().map(|s| json!({"language":s.language, "server":s.binary,"installed":resolve(&search,s.binary).is_some()})).collect())
-    }).await.map_err(|_| "LSP_PROBE_FAILED")
+        Value::Array(
+            SERVERS
+                .iter()
+                .map(|server| {
+                    let found = installed(&search, server);
+                    json!({
+                        "language": server.language,
+                        "server": found.first().map_or(server.programs[0].binary, |p| p.binary),
+                        "installed": !found.is_empty(),
+                    })
+                })
+                .collect(),
+        )
+    })
+    .await
+    .map_err(|_| "LSP_PROBE_FAILED")
 }
 
 #[tauri::command]

@@ -43,6 +43,7 @@ pub(super) struct Peer {
     output: mpsc::Receiver<Value>,
     reader: tokio::task::JoinHandle<()>,
     pub incremental: bool,
+    pub pull: bool,
 }
 
 impl Drop for Peer {
@@ -61,9 +62,9 @@ impl Drop for Peer {
 }
 
 impl Peer {
-    pub fn spawn(launch: &Launch) -> Result<Self> {
-        let mut cmd = Command::new(&launch.executable);
-        cmd.args(launch.args)
+    pub fn spawn(launch: &Launch, program: &Installed) -> Result<Self> {
+        let mut cmd = Command::new(&program.executable);
+        cmd.args(program.args)
             .current_dir(&launch.root)
             .env("PATH", &launch.search)
             .env("RUSTUP_AUTO_INSTALL", "0")
@@ -93,6 +94,7 @@ impl Peer {
             output,
             reader,
             incremental: false,
+            pull: program.pull,
         })
     }
 

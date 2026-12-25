@@ -4,7 +4,8 @@ import { useProjectStore } from '@/stores/project-store'
 import { handleHostGatewayRequest } from './host-capability-router'
 
 const { query, read } = vi.hoisted(() => ({ query: vi.fn(), read: vi.fn() }))
-vi.mock('@/hooks/use-editor-lsp', () => ({
+vi.mock('@/hooks/use-editor-lsp', async (load) => ({
+  ...(await load<typeof import('@/hooks/use-editor-lsp')>()),
   boundEditors: new Map([
     ['/root/file.rs', { root: '/root', language: 'rust', binding: { query, read } }]
   ])

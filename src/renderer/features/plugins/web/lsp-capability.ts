@@ -30,7 +30,7 @@ export async function executeLsp(
     )
   )
     return invalid
-  const { boundEditors } = await import('@/hooks/use-editor-lsp')
+  const { boundEditors, checkoutRoot } = await import('@/hooks/use-editor-lsp')
   const editor = boundEditors.get(path)
   const state = useProjectStore.getState()
   const project = state.projects.find((p) => p.id === projectId)
@@ -40,7 +40,7 @@ export async function executeLsp(
     !project ||
     project.id !== state.activeProjectId ||
     project.isArchived ||
-    project.path !== editor.root ||
+    checkoutRoot(project, path) !== editor.root ||
     !useAppSettingsStore.getState().settings.languageServers
   ) {
     return { success: false, code: 'CAPABILITY_FORBIDDEN', error: 'Not an active project editor' }

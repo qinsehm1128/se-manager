@@ -26,7 +26,7 @@ fn locked_commands_and_permissions() {
 fn missing_servers_are_silent_and_relative_path_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
     for server in SERVERS {
-        assert!(resolve(dir.path().as_os_str(), server.binary).is_none());
+        assert!(installed(dir.path().as_os_str(), server).is_empty());
     }
     assert!(resolve(OsStr::new("."), "Cargo.toml").is_none());
 }
@@ -103,6 +103,9 @@ while True:
     p=msg['params']
     if method=='initialize':
         assert p['capabilities']['general']['positionEncodings']==['utf-16']
+        if 'refuse' in sys.argv:
+            send(id=0,error=dict(code=-32603,message='no tsserver'))
+            continue
         send(id=0,result={'capabilities':{'textDocumentSync':2}})
     elif method=='initialized': ready=True
     elif method in ('textDocument/didOpen','textDocument/didChange'):
@@ -113,7 +116,7 @@ while True:
             assert change['range']['end']==dict(line=0,character=3)
             text=change['text']
         else: text=d['text']
-        send(method='textDocument/publishDiagnostics',params=dict(uri=d['uri'],version=d['version'],diagnostics=[dict(message=text)]*210))
+        if 'pull' not in sys.argv: send(method='textDocument/publishDiagnostics',params=dict(uri=d['uri'],version=d['version'],diagnostics=[dict(message=text)]*210))
     elif method=='textDocument/completion':
         assert p['position']['character']==3
         send(id=msg['id'],result=[dict(label=text)])
@@ -124,6 +127,8 @@ while True:
         if text!='hang': send(id=msg['id'],result=dict(contents=text))
     elif method=='textDocument/definition':
         send(id=msg['id'],result=[dict(uri=d['uri'],range=dict(start=p['position']))])
+    elif method=='textDocument/diagnostic':
+        send(id=msg['id'],result=dict(kind='full',items=[dict(message=text)]))
     elif method=='$/cancelRequest': Path('cancelled').touch()
 "#;
 
@@ -135,6 +140,9 @@ struct Fake {
 }
 impl Fake {
     async fn start() -> Self {
+        Self::with(&[&["-I", "fake.py"]]).await
+    }
+    async fn with(programs: &[&'static [&'static str]]) -> Self {
         let temp = tempfile::tempdir().unwrap();
         tokio::fs::write(temp.path().join("fake.py"), FAKE)
             .await
@@ -146,8 +154,15 @@ impl Fake {
         let worker = worker::start(Launch {
             root: tokio::fs::canonicalize(temp.path()).await.unwrap(),
             language: "rust",
-            executable: "python3".into(),
-            args: &["-I", "fake.py"],
+            programs: programs
+                .iter()
+                .map(|&args| Installed {
+                    binary: "python3",
+                    executable: "python3".into(),
+                    args,
+                    pull: args.contains(&"pull"),
+                })
+                .collect(),
             search: std::env::var_os("PATH").unwrap(),
         });
         Self {
@@ -250,4 +265,47 @@ async fn timeout_and_explicit_cancellation() {
         .await
         .unwrap());
     fake.stop().await;
+}
+
+#[tokio::test]
+async fn falls_back_when_a_server_cannot_start_and_pulls_diagnostics() {
+    let mut fake = Fake::with(&[&["-I", "fake.py", "refuse"], &["-I", "fake.py", "pull"]]).await;
+    fake.query(Action::Sync, "one", 1).await.unwrap();
+    assert_eq!(fake.notice().await["version"], 1);
+    fake.query(Action::Sync, "two", 2).await.unwrap();
+    assert_eq!(fake.notice().await["version"], 2);
+    let items = fake.query(Action::Diagnostics, "", 2).await.unwrap();
+    assert_eq!(items[0]["message"], "two");
+    fake.stop().await;
+}
+
+#[test]
+fn only_typescript_seven_serves_through_tsc() {
+    let temp = tempfile::tempdir().unwrap();
+    let package = temp.path().join("typescript");
+    std::fs::create_dir_all(package.join("bin")).unwrap();
+    let tsc = package.join("bin/tsc");
+    std::fs::write(&tsc, "").unwrap();
+    assert!(!tsc_serves_lsp(&tsc));
+    for (version, expected) in [("5.9.3", false), ("7.0.2", true), ("10.1.0", true)] {
+        let manifest = json!({"name":"typescript","version":version}).to_string();
+        std::fs::write(package.join("package.json"), manifest).unwrap();
+        assert_eq!(tsc_serves_lsp(&tsc), expected, "{version}");
+    }
+}
+
+#[test]
+fn accepts_a_worktree_inside_a_project_as_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let tree = temp.path().join(".se/worktrees/feat");
+    std::fs::create_dir_all(&tree).unwrap();
+    let req = request(&tree, Action::Sync);
+    std::fs::write(&req.path, "").unwrap();
+    let reg = ProjectRegistry::new();
+    assert_eq!(
+        validate(&req, &reg, Some(temp.path())).unwrap_err(),
+        OUTSIDE
+    );
+    std::fs::write(tree.join(".git"), "gitdir: elsewhere").unwrap();
+    assert!(validate(&req, &reg, Some(temp.path())).is_ok());
 }

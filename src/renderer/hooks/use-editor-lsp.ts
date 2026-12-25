@@ -11,6 +11,7 @@ import { lspApi } from '@/lib/lsp-api'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { useActiveProject } from '@/stores/project-store'
+import type { Project } from '@/types/project'
 import { bindServer, type Definition, serverLanguage } from './codemirror-lsp'
 
 async function reveal({ path, line, character }: Definition) {
@@ -28,11 +29,25 @@ async function reveal({ path, line, character }: Definition) {
   }
 }
 
+/** The checkout holding `path`: the project itself or its innermost worktree. */
+export function checkoutRoot(
+  project: Pick<Project, 'path' | 'worktrees'> | undefined,
+  path: string
+): string | undefined {
+  const file = path.replace(/\\/g, '/')
+  return [project?.path, ...(project?.worktrees ?? []).map((worktree) => worktree.path)]
+    .filter((root): root is string => {
+      const prefix = root?.replace(/\\/g, '/').replace(/\/+$/, '')
+      return Boolean(prefix) && file.startsWith(`${prefix}/`)
+    })
+    .sort((a, b) => b.length - a.length)[0]
+}
+
 type Binding = ReturnType<typeof bindServer>
 export const boundEditors = new Map<string, { binding: Binding; root: string; language: string }>()
 
 export function useEditorLsp(view: EditorView | null, path: string, readOnly: boolean) {
-  const root = useActiveProject()?.path
+  const root = checkoutRoot(useActiveProject(), path)
   const enabled = useAppSettingsStore((state) => state.settings.languageServers)
   const [binding, setBinding] = useState<Binding>()
   useEffect(() => {
