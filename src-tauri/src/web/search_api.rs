@@ -21,8 +21,6 @@
 //! per `terminal_ws.rs`).
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
-use std::process::Stdio;
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 
@@ -32,8 +30,10 @@ use crate::commands::{
     FileSearchResult, RgInfoResponse, SearchContentCancelRequest, SearchContentRequest,
     MAX_SEARCH_QUERY_LEN,
 };
-use crate::search_filter::{match_ranges, SearchFilter};
-use crate::web::fs_api::IpcBody;
+use crate::search_filter::{list_paths, match_ranges, SearchError, SearchFilter};
+use crate::search_replace::{self, ReplaceApplyRequest, ReplaceRequest, ReplaceResult};
+use crate::web::auth::IngressProvenance;
+use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
 
 /// `GET /search/rg-info` — return the resolved ripgrep binary info. Reuses
@@ -329,96 +329,96 @@ async fn file_name_search(
             format!("Search query too long (max {MAX_SEARCH_QUERY_LEN} characters)"),
         ));
     }
-    let root = validated_search_root(&req.scope_root, &req.root_path).map_err(|error| {
-        fail(
-            "PATH_VALIDATION_FAILED",
-            format!("Invalid search path: {error}"),
-        )
-    })?;
-    let canonical = std::path::Path::new(&root)
-        .canonicalize()
-        .map_err(|error| {
-            fail(
-                "PATH_VALIDATION_FAILED",
-                format!("Invalid search root: {error}"),
-            )
-        })?;
-    let outside = {
-        let project_root = state.project_root.read();
-        crate::web::git_api::ensure_within_project_boundary::<()>(
-            &canonical,
-            &project_root,
-            &state.registry,
-        )
-    };
-    if outside.is_some() {
-        return Err(fail(
-            "OUTSIDE_PROJECT_ROOT",
-            "Search root is outside the project".to_string(),
-        ));
-    }
+    let root = project_search_root(state, &req.scope_root, &req.root_path)?;
     let filter = SearchFilter::new(&query, &root, &req.options)
         .map_err(|error| fail(error.code, error.message))?;
     let args = file_name_search_args(&query, &root, false, &req.options);
-    tokio::task::spawn_blocking(move || list_file_names(args, &filter))
-        .await
-        .unwrap_or_else(|error| Err(format!("search task failed: {error}")))
-        .map_err(|message| fail("SEARCH_ERROR", message))
+    tokio::task::spawn_blocking(move || {
+        list_paths(args, MAX_FILE_NAMES, |path| filter.accepts_name(path))
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("search task failed: {error}")))
+    .map(|(paths, truncated)| FileNameSearchResponse {
+        files: paths.iter().map(|path| path.replace('\\', "/")).collect(),
+        truncated,
+    })
+    .map_err(|message| fail("SEARCH_ERROR", message))
 }
 
-/// Reads ripgrep line by line, so a huge tree stops at the cap.
-fn list_file_names(
-    args: Vec<String>,
-    filter: &SearchFilter,
-) -> Result<FileNameSearchResponse, String> {
-    let mut command = std::process::Command::new(detect_rg_path());
-    command
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    configure_background_command(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("rg spawn failed: {error}"))?;
-    let mut files = Vec::new();
-    let mut truncated = false;
-    let mut failure = None;
-    match child.stdout.take() {
-        Some(stdout) => {
-            for line in BufReader::new(stdout).lines() {
-                match line {
-                    Ok(path) if !filter.accepts_name(&path) => {}
-                    Ok(_) if files.len() >= MAX_FILE_NAMES => {
-                        truncated = true;
-                        break;
-                    }
-                    Ok(path) => files.push(path.replace('\\', "/")),
-                    Err(error) => {
-                        failure = Some(format!("stdout read error: {error}"));
-                        break;
-                    }
-                }
-            }
+/// The search root, if it lies inside its scope and a project of this host.
+fn project_search_root(
+    state: &AppState,
+    scope_root: &str,
+    root_path: &str,
+) -> Result<String, (String, String)> {
+    let invalid = |error: String| {
+        (
+            format!("Invalid search path: {error}"),
+            "PATH_VALIDATION_FAILED".to_string(),
+        )
+    };
+    let root = validated_search_root(scope_root, root_path).map_err(invalid)?;
+    let canonical = std::path::Path::new(&root)
+        .canonicalize()
+        .map_err(|error| invalid(error.to_string()))?;
+    let project_root = state.project_root.read();
+    let outside = crate::web::git_api::ensure_within_project_boundary::<()>(
+        &canonical,
+        &project_root,
+        &state.registry,
+    );
+    if outside.is_some() {
+        return Err((
+            "Search root is outside the project".to_string(),
+            "OUTSIDE_PROJECT_ROOT".to_string(),
+        ));
+    }
+    Ok(root)
+}
+
+/// `POST /search/replace-preview` — what a project-wide replace would change.
+pub async fn replace_preview(
+    State(state): State<AppState>,
+    Json(req): Json<ReplaceRequest>,
+) -> impl IntoResponse {
+    let root = project_search_root(&state, &req.scope_root, &req.root_path);
+    replace_response("preview", root, move || search_replace::preview(&req)).await
+}
+
+/// `POST /search/replace-apply` — writes the chosen files. Local operator only,
+/// like every other file write.
+pub async fn replace_apply(
+    State(state): State<AppState>,
+    axum::Extension(provenance): axum::Extension<IngressProvenance>,
+    Json(req): Json<ReplaceApplyRequest>,
+) -> impl IntoResponse {
+    if let Some(forbidden) = check_local_only::<ReplaceResult>(provenance) {
+        log::warn!(target: "se_manager::web::search_api", "operation=replace_apply stable_code=FORBIDDEN");
+        return (StatusCode::OK, Json(forbidden));
+    }
+    let root = project_search_root(&state, &req.replace.scope_root, &req.replace.root_path);
+    replace_response("apply", root, move || search_replace::apply(&req)).await
+}
+
+async fn replace_response<T: Send + 'static>(
+    stage: &str,
+    root: Result<String, (String, String)>,
+    work: impl FnOnce() -> Result<T, SearchError> + Send + 'static,
+) -> (StatusCode, Json<IpcBody<T>>) {
+    let result = match root {
+        Ok(_) => search_replace::run(work)
+            .await
+            .map_err(|error| (error.message, error.code.to_string())),
+        Err(error) => Err(error),
+    };
+    let body = match result {
+        Ok(data) => IpcBody::ok(data),
+        Err((message, code)) => {
+            log::warn!(target: "se_manager::web::search_api", "operation=replace stage={stage} stable_code={code}");
+            IpcBody::err(message, code)
         }
-        None => failure = Some("failed to capture rg stdout".to_string()),
-    }
-    // Stopped early: nobody drains the pipe any more, so rg would never exit.
-    if truncated || failure.is_some() {
-        if let Err(error) = child.kill() {
-            log::warn!(target: "se_manager::web::search_api", "operation=search_file_names stage=kill error={error}");
-        }
-    }
-    let status = child
-        .wait()
-        .map_err(|error| format!("rg wait failed: {error}"))?;
-    if let Some(failure) = failure {
-        return Err(failure);
-    }
-    // 1 means "no matches".
-    if !truncated && !matches!(status.code(), Some(0 | 1)) {
-        return Err(format!("rg failed ({status})"));
-    }
-    Ok(FileNameSearchResponse { files, truncated })
+    };
+    (StatusCode::OK, Json(body))
 }
 
 /// `POST /search/cancel` — cancel a running streaming search. Reuses
@@ -514,6 +514,8 @@ mod tests {
             .route("/search/rg-info", get(rg_info))
             .route("/search/content", post(content))
             .route("/search/file-names", post(file_names))
+            .route("/search/replace-preview", post(replace_preview))
+            .route("/search/replace-apply", post(replace_apply))
             .route("/search/cancel", post(cancel))
             .with_state(state)
     }
@@ -737,6 +739,66 @@ mod tests {
             let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
             let body: IpcBody<serde_json::Value> =
                 search(route, outside, "x", serde_json::json!({})).await;
+            assert_eq!(
+                body.code.as_deref(),
+                Some("OUTSIDE_PROJECT_ROOT"),
+                "{route}"
+            );
+        }
+    }
+
+    async fn replace(
+        provenance: IngressProvenance,
+        route: &str,
+        body: serde_json::Value,
+    ) -> IpcBody<serde_json::Value> {
+        let response = test_router(test_state())
+            .layer(axum::Extension(provenance))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(route)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        body_as_json(response.into_body()).await
+    }
+
+    #[tokio::test]
+    async fn replace_routes_preview_for_all_but_write_for_the_local_operator() {
+        let dir = project(&[("a.txt", "old text")]);
+        let mut request = serde_json::json!({
+            "scopeRoot": dir.path(), "rootPath": dir.path(),
+            "query": "old", "replacement": "new"
+        });
+        let remote = IngressProvenance::PublicTunnel;
+        let found = replace(remote, "/search/replace-preview", request.clone()).await;
+        let file = &found.data.expect("preview")["files"][0];
+        assert_eq!(file["path"], "a.txt");
+        request["files"] = serde_json::json!([{ "path": "a.txt", "digest": file["digest"] }]);
+
+        let refused = replace(remote, "/search/replace-apply", request.clone()).await;
+        assert_eq!(refused.code.as_deref(), Some("FORBIDDEN"));
+        let path = dir.path().join("a.txt");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old text");
+
+        let local = IngressProvenance::LocalOperator;
+        let done = replace(local, "/search/replace-apply", request).await;
+        assert_eq!(done.data.expect("result")["replaced"][0]["count"], 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new text");
+    }
+
+    #[tokio::test]
+    async fn replace_routes_stay_inside_the_project() {
+        let request = serde_json::json!({
+            "scopeRoot": "/usr", "rootPath": "/usr", "query": "old", "replacement": "new",
+            "files": []
+        });
+        for route in ["/search/replace-preview", "/search/replace-apply"] {
+            let body = replace(IngressProvenance::LocalOperator, route, request.clone()).await;
             assert_eq!(
                 body.code.as_deref(),
                 Some("OUTSIDE_PROJECT_ROOT"),

@@ -975,6 +975,12 @@ export interface FilesystemApi {
     query: string,
     options?: import('./filesystem.types').FileSearchOptions
   ) => Promise<IpcResult<FileSearchResponse>>
+  replacePreview: (
+    request: import('./filesystem.types').FileReplaceRequest
+  ) => Promise<IpcResult<import('./filesystem.types').FileReplacePreview>>
+  replaceApply: (
+    request: import('./filesystem.types').FileReplaceApplyRequest
+  ) => Promise<IpcResult<import('./filesystem.types').FileReplaceResult>>
   searchContentStreamStart: (
     searchId: string,
     scopeRoot: string,

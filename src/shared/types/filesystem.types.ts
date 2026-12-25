@@ -68,6 +68,47 @@ export interface FileSearchOptions {
   exclude?: string[]
 }
 
+export interface FileReplaceRequest {
+  scopeRoot: string
+  rootPath: string
+  query: string
+  /** With `options.regex`, `$1` and `${name}` insert what a group matched. */
+  replacement: string
+  options?: FileSearchOptions
+}
+
+export interface FileReplacePart {
+  text: string
+  /** What `text` becomes; absent where the line stays as it is. */
+  replacement?: string
+}
+
+export interface FileReplacePreviewFile {
+  /** Relative to the search root, with forward slashes. */
+  path: string
+  /** Identifies the previewed content; the file is only written while it still has it. */
+  digest: string
+  count: number
+  lines: Array<{ lineNumber: number; parts: FileReplacePart[] }>
+  hiddenLines: number
+}
+
+export interface FileReplacePreview {
+  root: string
+  files: FileReplacePreviewFile[]
+  truncated: boolean
+  skipped: number
+}
+
+export interface FileReplaceApplyRequest extends FileReplaceRequest {
+  files: Array<{ path: string; digest: string }>
+}
+
+export interface FileReplaceResult {
+  replaced: Array<{ path: string; count: number }>
+  failed: Array<{ path: string; code: string; message: string }>
+}
+
 export interface ResolveFilePathsRequest {
   candidates: string[]
   roots: string[]

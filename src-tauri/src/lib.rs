@@ -90,6 +90,7 @@ use se_pty::trackers;
 mod updater_api;
 pub mod usage;
 pub mod search_filter;
+pub mod search_replace;
 pub mod web;
 pub use web::file_preview;
 /// Local memory timeline for the GUI and the WebKit helpers it owns. macOS
@@ -4642,6 +4643,8 @@ pub fn run() {
             // Filesystem/search commands
             commands::search_get_rg_info,
             commands::search_content,
+            commands::search_replace_preview,
+            commands::search_replace_apply,
             commands::search_content_stream,
             commands::search_content_cancel,
             commands::search_file_names_stream,

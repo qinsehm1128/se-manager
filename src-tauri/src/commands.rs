@@ -1,5 +1,8 @@
 use crate::browser_tab_manager::{BrowserBounds, BrowserTabInfo, BrowserTabManager};
 use crate::search_filter::{match_ranges, SearchFilter, SearchOptions};
+use crate::search_replace::{
+    self, ReplaceApplyRequest, ReplacePreview, ReplaceRequest, ReplaceResult,
+};
 use crate::conversation::TerminalSpawnIntentV1;
 use crate::core::TerminalServiceHandle;
 use crate::migrations::{
@@ -3529,12 +3532,34 @@ pub(crate) fn build_search_args(
     let mut args = vec![
         "--json".to_string(),
         "-n".to_string(),
-        "--max-filesize".to_string(),
-        "1M".to_string(),
         "--max-count".to_string(),
         max_matches_per_file.to_string(),
     ];
+    push_match_args(&mut args, query, root_path, options);
+    args
+}
 
+/// Lists the files in which [`build_search_args`] finds something.
+pub(crate) fn matching_files_args(
+    query: &str,
+    root_path: &str,
+    options: &SearchOptions,
+) -> Vec<String> {
+    let mut args = ["--files-with-matches", "--sort", "path"]
+        .map(str::to_string)
+        .to_vec();
+    push_match_args(&mut args, query, root_path, options);
+    args
+}
+
+fn push_match_args(
+    args: &mut Vec<String>,
+    query: &str,
+    root_path: &str,
+    options: &SearchOptions,
+) {
+    args.push("--max-filesize".to_string());
+    args.push("1M".to_string());
     if !options.regex {
         args.push("-F".to_string());
     }
@@ -3569,7 +3594,6 @@ pub(crate) fn build_search_args(
     args.push("--".to_string());
     args.push(query.to_string());
     args.push(root_path.to_string());
-    args
 }
 
 /// Directory basenames that are commonly git-ignored. Entries under these are
@@ -4460,6 +4484,32 @@ pub async fn search_file_names_cancel(
         }
     }
     Ok(IpcResult::success(()))
+}
+
+/// What a project-wide replace would change; writes nothing.
+#[tauri::command]
+pub async fn search_replace_preview(
+    request: ReplaceRequest,
+) -> Result<IpcResult<ReplacePreview>, String> {
+    Ok(
+        match search_replace::run(move || search_replace::preview(&request)).await {
+            Ok(found) => IpcResult::success(found),
+            Err(error) => IpcResult::error(error.message, error.code),
+        },
+    )
+}
+
+/// Writes the chosen files that still match their preview.
+#[tauri::command]
+pub async fn search_replace_apply(
+    request: ReplaceApplyRequest,
+) -> Result<IpcResult<ReplaceResult>, String> {
+    Ok(
+        match search_replace::run(move || search_replace::apply(&request)).await {
+            Ok(result) => IpcResult::success(result),
+            Err(error) => IpcResult::error(error.message, error.code),
+        },
+    )
 }
 
 #[tauri::command]

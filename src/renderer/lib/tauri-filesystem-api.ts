@@ -1,4 +1,8 @@
 import type {
+  FileReplaceApplyRequest,
+  FileReplacePreview,
+  FileReplaceRequest,
+  FileReplaceResult,
   FileSearchOptions,
   ResolveFilePathsRequest,
   ResolveFilePathsResponse
@@ -667,6 +671,24 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
         return { success: true, data: response }
       } catch (err) {
         return { success: false, error: String(err), code: 'RESOLVE_ERROR' }
+      }
+    },
+
+    async replacePreview(request: FileReplaceRequest): Promise<IpcResult<FileReplacePreview>> {
+      if (!isTauriContext()) return webServerFilesystem.replacePreview(request)
+      try {
+        return await invoke<IpcResult<FileReplacePreview>>('search_replace_preview', { request })
+      } catch (err) {
+        return { success: false, error: String(err), code: 'REPLACE_ERROR' }
+      }
+    },
+
+    async replaceApply(request: FileReplaceApplyRequest): Promise<IpcResult<FileReplaceResult>> {
+      if (!isTauriContext()) return webServerFilesystem.replaceApply(request)
+      try {
+        return await invoke<IpcResult<FileReplaceResult>>('search_replace_apply', { request })
+      } catch (err) {
+        return { success: false, error: String(err), code: 'REPLACE_ERROR' }
       }
     },
 

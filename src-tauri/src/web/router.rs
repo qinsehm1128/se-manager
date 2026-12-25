@@ -220,6 +220,8 @@ fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
             .route("/search/rg-info", get(search_api::rg_info))
             .route("/search/content", post(search_api::content))
             .route("/search/file-names", post(search_api::file_names))
+            .route("/search/replace-preview", post(search_api::replace_preview))
+            .route("/search/replace-apply", post(search_api::replace_apply))
             .route("/search/cancel", post(search_api::cancel)),
         RemoteRouteClass::Search,
     ))

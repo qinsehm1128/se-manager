@@ -2193,6 +2193,24 @@ async fn dispatch_app_capability(
                 .map_err(GatewayError::execution_failed)?;
             unwrap_ipc(res)
         }
+        "se.search.replacePreview" => {
+            let req: crate::search_replace::ReplaceRequest = serde_json::from_value(params)
+                .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
+            let _ = resolve_authorized_path(&req.scope_root, authorized_roots, true)?;
+            let res = crate::commands::search_replace_preview(req)
+                .await
+                .map_err(GatewayError::execution_failed)?;
+            unwrap_ipc(res)
+        }
+        "se.search.replaceApply" => {
+            let req: crate::search_replace::ReplaceApplyRequest = serde_json::from_value(params)
+                .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
+            let _ = resolve_authorized_path(&req.replace.scope_root, authorized_roots, true)?;
+            let res = crate::commands::search_replace_apply(req)
+                .await
+                .map_err(GatewayError::execution_failed)?;
+            unwrap_ipc(res)
+        }
 
         // --------------------------------------------------------------------
         // Group B: Terminal / Quick Terminal

@@ -42,6 +42,10 @@ import {
 } from '@shared/types/cli-session.types'
 import type { EditorWorkspaceList } from '@shared/types/editor-workspace.types'
 import type {
+  FileReplaceApplyRequest,
+  FileReplacePreview,
+  FileReplaceRequest,
+  FileReplaceResult,
   FileSearchOptions,
   FileSearchResponse,
   ResolveFilePathsRequest,
@@ -286,6 +290,14 @@ export const webServerFilesystem = {
       },
       signal
     )
+  },
+
+  async replacePreview(request: FileReplaceRequest): Promise<IpcResult<FileReplacePreview>> {
+    return postJson<FileReplacePreview>('/search/replace-preview', request)
+  },
+
+  async replaceApply(request: FileReplaceApplyRequest): Promise<IpcResult<FileReplaceResult>> {
+    return postJson<FileReplaceResult>('/search/replace-apply', request)
   },
 
   async searchFileNames(

@@ -4,9 +4,14 @@
 //! there overrides ignore files and the built-in exclusions, and in `--files`
 //! mode it widens the file name match instead of narrowing it.
 
+use std::io::{BufRead, BufReader};
+use std::process::Stdio;
+
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
+
+use crate::commands::{configure_background_command, detect_rg_path};
 
 const MAX_PATTERNS: usize = 64;
 const MAX_RANGES: usize = 100;
@@ -29,7 +34,7 @@ impl SearchOptions {
     }
 
     /// The query as ripgrep reads it with the same options.
-    pub fn matcher(&self, query: &str) -> Result<Regex, SearchOptionError> {
+    pub fn matcher(&self, query: &str) -> Result<Regex, SearchError> {
         let mut pattern = if self.regex {
             query.to_string()
         } else {
@@ -42,7 +47,7 @@ impl SearchOptions {
         RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
             .build()
-            .map_err(|error| SearchOptionError {
+            .map_err(|error| SearchError {
                 code: "INVALID_REGEX",
                 message: format!("Invalid regular expression: {error}"),
             })
@@ -50,7 +55,7 @@ impl SearchOptions {
 }
 
 #[derive(Debug)]
-pub struct SearchOptionError {
+pub struct SearchError {
     pub code: &'static str,
     pub message: String,
 }
@@ -64,11 +69,7 @@ pub struct SearchFilter {
 }
 
 impl SearchFilter {
-    pub fn new(
-        query: &str,
-        root: &str,
-        options: &SearchOptions,
-    ) -> Result<Self, SearchOptionError> {
+    pub fn new(query: &str, root: &str, options: &SearchOptions) -> Result<Self, SearchError> {
         let matcher = options.matcher(query)?;
         Ok(Self {
             root: plain(root).trim_end_matches('/').to_string(),
@@ -133,14 +134,79 @@ pub fn match_ranges(message: &serde_json::Value, line: &str) -> Vec<[usize; 2]> 
     ranges
 }
 
+/// The accepted paths ripgrep prints, and whether there were more than `limit`.
+/// Reads them one by one, so a huge tree stops at the limit.
+pub fn list_paths(
+    args: Vec<String>,
+    limit: usize,
+    accepts: impl Fn(&str) -> bool,
+) -> Result<(Vec<String>, bool), String> {
+    let mut command = std::process::Command::new(detect_rg_path());
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_background_command(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("rg spawn failed: {error}"))?;
+    let mut paths = Vec::new();
+    let mut truncated = false;
+    let mut failure = None;
+    match child.stdout.take() {
+        Some(stdout) => {
+            for line in BufReader::new(stdout).split(b'\n') {
+                // A name that is not UTF-8 cannot be passed on as text.
+                let path = match line.map(String::from_utf8) {
+                    Ok(Ok(path)) => path,
+                    Ok(Err(_)) => continue,
+                    Err(error) => {
+                        failure = Some(format!("stdout read error: {error}"));
+                        break;
+                    }
+                };
+                if !accepts(&path) {
+                    continue;
+                }
+                if paths.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+                paths.push(path);
+            }
+        }
+        None => failure = Some("failed to capture rg stdout".to_string()),
+    }
+    // Stopped early: nobody drains the pipe any more, so rg would never exit.
+    if truncated || failure.is_some() {
+        if let Err(error) = child.kill() {
+            log::warn!("[Search] operation=list_paths stage=kill error={error}");
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("rg wait failed: {error}"))?;
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    // 1 means "no matches"; 2 also covers a single unreadable folder.
+    if !truncated && !matches!(status.code(), Some(0 | 1)) {
+        if paths.is_empty() {
+            return Err(format!("rg failed ({status})"));
+        }
+        log::warn!("[Search] operation=list_paths stable_code=PARTIAL status={status}");
+    }
+    Ok((paths, truncated))
+}
+
 /// Forward slashes, without the prefix Windows puts on canonical paths.
 fn plain(path: &str) -> String {
     let path = path.replace('\\', "/");
     path.strip_prefix("//?/").unwrap_or(&path).to_string()
 }
 
-fn globs(patterns: &[String]) -> Result<Option<GlobSet>, SearchOptionError> {
-    let invalid = |message: String| SearchOptionError {
+fn globs(patterns: &[String]) -> Result<Option<GlobSet>, SearchError> {
+    let invalid = |message: String| SearchError {
         code: "INVALID_GLOB",
         message,
     };

@@ -49,6 +49,7 @@ import { useProjectStore } from '@/stores/project-store'
 
 import { editorTabId, useWorkspaceStore } from '@/stores/workspace-store'
 import { FileTreeContextMenuContent } from './FileTreeContextMenu'
+import { ReplaceDialog } from './ReplaceDialog'
 import { SearchOptionsBar } from './SearchOptionsBar'
 import { useRevealActiveFile } from './use-reveal-active-file'
 
@@ -140,6 +141,7 @@ export function FileExplorer({
     searchOptions: rawSearchOptions
   } = useFileExplorer()
   const searchOptions = rawSearchOptions ?? DEFAULT_SEARCH_OPTIONS
+  const [replaceOpen, setReplaceOpen] = useState(false)
   const roots = rawRoots ?? []
   const rootLoadErrors = rawRootLoadErrors ?? new Map()
   const {
@@ -1632,8 +1634,26 @@ export function FileExplorer({
         {(hasSearchInput ||
           Object.values(searchOptions).some((value) =>
             Array.isArray(value) ? value.length > 0 : value
-          )) && <SearchOptionsBar options={searchOptions} onChange={setSearchOptions} />}
+          )) && (
+          <SearchOptionsBar
+            options={searchOptions}
+            onChange={setSearchOptions}
+            onReplace={
+              rootPath && safeSearchResults.length > 0 ? () => setReplaceOpen(true) : undefined
+            }
+          />
+        )}
       </div>
+      {replaceOpen && rootPath && (
+        <ReplaceDialog
+          roots={roots.length > 0 ? roots : [{ name: '', path: rootPath }]}
+          query={trimmedSearchQuery}
+          options={searchOptions}
+          // A new options object searches again from scratch.
+          onReplaced={() => setSearchOptions({ ...searchOptions })}
+          onClose={() => setReplaceOpen(false)}
+        />
+      )}
 
       {/* A visible root destination remains reachable even when the tree fills
           the scrolling area. It names the displayed checkout/worktree, not a

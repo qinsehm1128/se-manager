@@ -1,5 +1,5 @@
 import type { FileSearchOptions } from '@shared/types/filesystem.types'
-import { CaseSensitive, ListFilter, Regex, WholeWord } from 'lucide-react'
+import { CaseSensitive, ListFilter, Regex, Replace, WholeWord } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
@@ -21,9 +21,15 @@ export function parsePathPatterns(text: string): string[] {
 interface SearchOptionsBarProps {
   options: FileSearchOptions
   onChange: (options: FileSearchOptions) => void
+  /** Absent while there is nothing to replace. */
+  onReplace?: () => void
 }
 
-export function SearchOptionsBar({ options, onChange }: SearchOptionsBarProps): React.JSX.Element {
+export function SearchOptionsBar({
+  options,
+  onChange,
+  onReplace
+}: SearchOptionsBarProps): React.JSX.Element {
   const { t } = useTranslation('workspace')
   // The typed text is kept as is: rebuilding it from the patterns would eat a comma just typed.
   const [text, setText] = useState({
@@ -56,11 +62,24 @@ export function SearchOptionsBar({ options, onChange }: SearchOptionsBarProps): 
         ))}
         <button
           type="button"
+          aria-label={t('fileExplorer.replace')}
+          title={t('fileExplorer.replace')}
+          disabled={!onReplace}
+          onClick={onReplace}
+          className={cn(
+            buttonClass(false),
+            'ml-auto disabled:pointer-events-none disabled:opacity-40'
+          )}
+        >
+          <Replace size={14} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
           aria-expanded={showPaths}
           aria-label={t('fileExplorer.filterPaths')}
           title={t('fileExplorer.filterPaths')}
           onClick={() => setShowPaths((shown) => !shown)}
-          className={cn(buttonClass(filtered), 'ml-auto')}
+          className={buttonClass(filtered)}
         >
           <ListFilter size={14} aria-hidden="true" />
         </button>
