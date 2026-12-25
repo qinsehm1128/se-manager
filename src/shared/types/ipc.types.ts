@@ -436,12 +436,26 @@ export interface GitStatus {
   hasChanges: boolean
 }
 
-export type GitFileStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'staged'
+export type GitFileStatus =
+  | 'added'
+  | 'modified'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflict'
+  | 'staged'
 
 export interface GitStatusDetail {
   path: string
   status: GitFileStatus
   staged: boolean
+}
+
+export interface GitBlameLine {
+  line: number
+  commit: string
+  author: string
+  date: string
 }
 
 // A single commit row for the history/graph view.
@@ -483,6 +497,7 @@ export interface GitStashInfo {
 export interface GitApi {
   getStatus: (cwd: string) => Promise<GitStatusDetail[]>
   getDiff: (cwd: string, path: string, staged?: boolean) => Promise<string>
+  getBlame: (cwd: string, path: string) => Promise<GitBlameLine[]>
   stage: (cwd: string, path: string) => Promise<void>
   unstage: (cwd: string, path: string) => Promise<void>
   discard: (cwd: string, path: string) => Promise<void>
@@ -1038,7 +1053,11 @@ export interface FilesystemApi {
       error?: string
     }) => void
   ) => () => void
-  writeFile: (filePath: string, content: string) => Promise<IpcResult<void>>
+  writeFile: (
+    filePath: string,
+    content: string,
+    expectedContent?: string
+  ) => Promise<IpcResult<void>>
   createFile: (filePath: string, content?: string) => Promise<IpcResult<void>>
   createDirectory: (dirPath: string) => Promise<IpcResult<void>>
   deletePath: (path: string, options?: { recursive?: boolean }) => Promise<IpcResult<void>>

@@ -1,6 +1,6 @@
 import { MessageSquarePlus, Pencil, Plus, Trash2 } from 'lucide-react'
 import type React from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { buildHunkPatches, type HunkPatch } from '@/lib/build-hunk-patch'
@@ -18,6 +18,7 @@ import {
 } from '@/lib/parse-unified-diff'
 import { cn } from '@/lib/utils'
 import { computeWordDiff, getChangedRanges } from '@/lib/word-diff'
+import { DiffSelectionDraft } from './DiffSelectionDraft'
 import {
   type DiffReviewNote,
   type DiffReviewNoteLineKind,
@@ -529,7 +530,7 @@ function InlineDiff({
           <div key={i} className="w-full">
             <div
               className="group/diffline flex w-full items-stretch"
-              onMouseEnter={() => {
+              onPointerEnter={() => {
                 if (target) review.onHoverLine(target)
               }}
             >
@@ -567,6 +568,9 @@ function InlineDiff({
 
               {/* Code content */}
               <div
+                data-code-line={line.newLineNumber ?? line.oldLineNumber}
+                data-side={line.kind === 'deletion' ? 'old' : 'new'}
+                data-blank={line.text ? undefined : 'true'}
                 className={cn(
                   'min-w-0 flex-1 whitespace-pre-wrap break-words',
                   lineClass(line.kind),
@@ -647,7 +651,7 @@ function SplitCell({
   return (
     <div
       className="group/splitcell flex"
-      onMouseEnter={() => {
+      onPointerEnter={() => {
         if (target) review.onHoverLine(target)
       }}
     >
@@ -672,6 +676,10 @@ function SplitCell({
         </div>
       )}
       <div
+        data-code-line={lineNumber}
+        data-column={side}
+        data-side={noteSide}
+        data-blank={cell?.text ? undefined : 'true'}
         className={cn(
           'flex-1 px-2 py-0.5 min-h-[1.25rem] whitespace-pre-wrap break-words',
           cell ? lineClass(cell.kind) : 'bg-muted/5',
@@ -833,6 +841,7 @@ export function GitDiffView({
   onStageHunk,
   onUnstageHunk
 }: GitDiffViewProps): React.JSX.Element {
+  const diffRoot = useRef<HTMLElement>(null)
   const language = useMemo(() => (filePath ? getLanguageForFile(filePath) : ''), [filePath])
   const canComment = (enableReviewNotes ?? Boolean(cwd && filePath)) && Boolean(cwd && filePath)
 
@@ -969,11 +978,21 @@ export function GitDiffView({
   )
 
   return (
-    <div
+    <section
+      ref={diffRoot}
+      aria-label={filePath}
       tabIndex={canComment ? 0 : undefined}
       onKeyDown={handleKeyDown}
       className="outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/40"
     >
+      {cwd && filePath && (
+        <DiffSelectionDraft
+          key={`${cwd}:${filePath}:${mode}`}
+          root={diffRoot}
+          cwd={cwd}
+          filePath={filePath}
+        />
+      )}
       {mode === 'split' ? (
         <SplitDiff
           diff={diff}
@@ -993,6 +1012,6 @@ export function GitDiffView({
           review={reviewCallbacks}
         />
       )}
-    </div>
+    </section>
   )
 }

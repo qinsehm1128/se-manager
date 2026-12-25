@@ -114,7 +114,7 @@ describe('save → file watcher integration (GH-539)', () => {
 
     const saved = await useEditorStore.getState().saveFile(path)
     expect(saved).toBe(true)
-    expect(mocks.writeFile).toHaveBeenCalledWith(path, 'edited content')
+    expect(mocks.writeFile).toHaveBeenCalledWith(path, 'edited content', 'original content')
 
     // The OS watcher reports our own write as a change event (typed dispatch
     // routes modify → changed subscription). The tab must survive it.

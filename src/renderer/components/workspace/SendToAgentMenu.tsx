@@ -27,6 +27,7 @@ import {
   useAcpStore
 } from '@/features/agent-session/stores/acp-store'
 import { i18n } from '@/i18n'
+import { logFrontendError } from '@/lib/log-api'
 import { persistenceApi } from '@/lib/persistence-api'
 import { terminalApi } from '@/lib/terminal-api'
 import { cn } from '@/lib/utils'
@@ -34,6 +35,7 @@ import { type AgentHookRuntimeState, useAgentHookStateStore } from '@/stores/age
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { getActiveWorktree, type Project, type Terminal } from '@/types/project'
+import { getTerminalModes } from '@/utils/terminal-registry'
 
 export type AgentTargetStatus = 'working' | 'waiting' | 'idle' | 'error'
 export type AgentDeliveryMode = 'send' | 'draft'
@@ -64,6 +66,9 @@ export interface SendToAgentScopeOption {
 }
 
 export interface SendToAgentMenuProps {
+  /** Code excerpts are always drafts and never offered to an untracked shell. */
+  selectionDraft?: boolean
+  onOpenChange?: (open: boolean) => void
   /** Number of items to deliver (drives default label and disabled state when `payload` is omitted). */
   itemCount?: number
   /** Custom trigger label; defaults to `Send N notes` / `Send 1 note`. */
@@ -303,7 +308,8 @@ export function collectAgentTargets({
 export async function deliverToAgentTarget(
   target: AgentDeliveryTarget,
   text: string,
-  mode: AgentDeliveryMode
+  mode: AgentDeliveryMode,
+  selectionDraft = false
 ): Promise<void> {
   const payload = text.trim()
   if (!payload) {
@@ -314,7 +320,7 @@ export async function deliverToAgentTarget(
     if (!target.sessionId) {
       throw new Error(i18n.t('sendToAgent.errors.missingSessionId', { ns: 'workspace' }))
     }
-    if (mode === 'send') {
+    if (mode === 'send' && !selectionDraft) {
       const sendPrompt = useAcpStore.getState().sendPrompt
       if (typeof sendPrompt !== 'function') {
         throw new Error(i18n.t('sendToAgent.errors.sendUnavailable', { ns: 'workspace' }))
@@ -330,11 +336,13 @@ export async function deliverToAgentTarget(
     let existing = ''
     try {
       const res = await persistenceApi.read<string>(draftKey)
+      if (selectionDraft && !res.success) throw new Error('Draft unavailable')
       if (res.success && typeof res.data === 'string') {
         existing = res.data
       }
     } catch {
-      // Ignore read errors and write fresh draft.
+      if (selectionDraft)
+        throw new Error(i18n.t('sendToAgent.errors.saveDraftFailed', { ns: 'workspace' }))
     }
     const nextDraft = existing.trim().length > 0 ? `${existing.trimEnd()}\n\n${payload}` : payload
     const writeRes = await persistenceApi.write(draftKey, nextDraft)
@@ -364,7 +372,18 @@ export async function deliverToAgentTarget(
   }
 
   // `send` submits with carriage return; `draft` inserts into the prompt without submitting.
-  const data = mode === 'send' ? `${payload}\r` : payload
+  let data = mode === 'send' ? `${payload}\r` : payload
+  if (selectionDraft) {
+    if (!target.hookTracked || !getTerminalModes(ptyId)?.bracketedPaste) {
+      throw new Error(i18n.t('sendToAgent.noDraftTarget', { ns: 'workspace' }))
+    }
+    // Raw newlines can execute a command even without an appended CR. Keep
+    // the whole snippet in one paste and disallow embedded control sequences.
+    const safe = payload
+      .replace(/\r\n?/g, '\n')
+      .replace(/\p{Cc}/gu, (c) => (c === '\n' || c === '\t' ? c : '\ufffd'))
+    data = `\x1b[200~${safe}\x1b[201~`
+  }
   const result = await terminalApi.write(ptyId, data)
   if (!result.success) {
     throw new Error(
@@ -400,6 +419,8 @@ export function AgentStatusDot({
  * only after delivery succeeds.
  */
 export function SendToAgentMenu({
+  selectionDraft = false,
+  onOpenChange,
   itemCount,
   label,
   payload,
@@ -427,7 +448,8 @@ export function SendToAgentMenu({
   const projects = useProjectStore((s) => s.projects ?? EMPTY_PROJECTS)
   const activeProjectId = useProjectStore((s) => s.activeProjectId ?? '')
 
-  const [mode, setMode] = useState<AgentDeliveryMode>(defaultMode)
+  const [preferredMode, setMode] = useState<AgentDeliveryMode>(defaultMode)
+  const mode = selectionDraft ? 'draft' : preferredMode
   const [isSending, setIsSending] = useState(false)
   const inFlightRef = useRef(false)
 
@@ -446,7 +468,7 @@ export function SendToAgentMenu({
     }
   }, [projectId, cwd, projects, activeProjectId])
 
-  const { chats, terminals: terminalTargets } = useMemo(
+  const targets = useMemo(
     () =>
       collectAgentTargets({
         sessions,
@@ -468,6 +490,20 @@ export function SendToAgentMenu({
     ]
   )
 
+  const inProject = (target: AgentDeliveryTarget) =>
+    Boolean(
+      activeProjectId && target.projectId === activeProjectId && projectId === activeProjectId
+    )
+  const chats = selectionDraft ? targets.chats.filter(inProject) : targets.chats
+  const terminalTargets = selectionDraft
+    ? targets.terminals.filter(
+        (target) =>
+          inProject(target) &&
+          target.hookTracked &&
+          target.ptyId &&
+          getTerminalModes(target.ptyId)?.bracketedPaste
+      )
+    : targets.terminals
   const totalTargets = chats.length + terminalTargets.length
   const effectiveCount = itemCount ?? (payload && payload.trim().length > 0 ? 1 : 0)
   const triggerDisabled = disabled || isSending || (itemCount !== undefined && itemCount <= 0)
@@ -490,7 +526,9 @@ export function SendToAgentMenu({
           toast.error(t('sendToAgent.nothingToSend'))
           return
         }
-        await deliverToAgentTarget(target, text, deliveryMode)
+        if (selectionDraft && target.projectId !== useProjectStore.getState().activeProjectId)
+          throw new Error(t('sendToAgent.noDraftTarget'))
+        await deliverToAgentTarget(target, text, deliveryMode, selectionDraft)
         await onDelivered?.({ target, mode: deliveryMode, payload: text })
         toast.success(
           deliveryMode === 'send'
@@ -498,17 +536,32 @@ export function SendToAgentMenu({
             : t('sendToAgent.draftAddedToast', { target: target.label })
         )
       } catch (error) {
+        if (selectionDraft)
+          void logFrontendError({
+            source: 'editor.selection',
+            message: 'Agent draft insertion failed'
+          })
         toast.error(error instanceof Error ? error.message : t('sendToAgent.deliverFailed'))
       } finally {
         inFlightRef.current = false
         setIsSending(false)
       }
     },
-    [buildPayload, payload, onDelivered, t]
+    [buildPayload, payload, onDelivered, t, selectionDraft]
   )
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open && selectionDraft && !totalTargets)
+          void logFrontendError({
+            level: 'warn',
+            source: 'editor.selection',
+            message: 'No available draft targets'
+          })
+        onOpenChange?.(open)
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -531,10 +584,14 @@ export function SendToAgentMenu({
 
       <DropdownMenuContent align={align} className="w-72 p-1.5">
         {/* Delivery mode toggle: Send now vs Add to draft */}
-        <div
-          role="group"
+        <fieldset
+          hidden={selectionDraft}
           aria-label={t('sendToAgent.deliveryMode')}
-          className="mb-1.5 grid grid-cols-2 gap-1 rounded-md bg-secondary/50 p-0.5"
+          className={
+            selectionDraft
+              ? 'hidden'
+              : 'mb-1.5 grid grid-cols-2 gap-1 rounded-md bg-secondary/50 p-0.5'
+          }
         >
           <button
             type="button"
@@ -572,12 +629,11 @@ export function SendToAgentMenu({
             <FileEdit size={11} />
             {t('sendToAgent.addToDraft')}
           </button>
-        </div>
+        </fieldset>
 
         {/* Optional scope selector (e.g. This file / All unsent notes) */}
         {scopes && scopes.length > 0 && onScopeChange && (
-          <div
-            role="group"
+          <fieldset
             aria-label={t('sendToAgent.noteScope')}
             className="mb-1.5 flex items-center gap-1 rounded-md border border-border/60 bg-background/60 p-0.5"
           >
@@ -605,15 +661,15 @@ export function SendToAgentMenu({
                 </button>
               )
             })}
-          </div>
+          </fieldset>
         )}
 
-        <DropdownMenuSeparator />
+        {!selectionDraft && <DropdownMenuSeparator />}
 
         {totalTargets === 0 ? (
           <div className="px-2 py-4 text-center text-xs text-muted-foreground">
             <Bot size={16} className="mx-auto mb-1.5 opacity-60" />
-            <p>{t('sendToAgent.empty')}</p>
+            <p>{t(selectionDraft ? 'sendToAgent.noDraftTarget' : 'sendToAgent.empty')}</p>
           </div>
         ) : (
           <>

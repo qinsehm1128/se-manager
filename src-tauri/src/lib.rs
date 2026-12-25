@@ -34,6 +34,7 @@ mod editor_workspaces;
 /// launcher arguments before Tauri starts.
 pub mod external_open;
 mod file_pasteboard;
+mod fs_checked_write;
 mod fs_copy;
 /// Batch resolution of reported file paths (diff headers, stack traces,
 /// terminal links) into existing absolute paths.
@@ -499,7 +500,7 @@ pub fn terminal_program() -> pty::TerminalProgram {
     }
 }
 pub use scheduled_tasks::ScheduledTaskStore;
-pub use trackers::{CwdTracker, ExitCodeTracker, GitTracker, TerminalEventHub};
+pub use trackers::{CwdTracker, ExitCodeTracker, GitBlameLine, GitTracker, TerminalEventHub};
 // Desktop ACP event sink: wraps the Tauri `AppHandle` so the dispatcher's
 // `Vec<Arc<dyn EventSink>>` fan-out reaches the renderer as `acp:*` events
 // (byte-for-byte unchanged from before Story 1.1). The headless `se-server`
@@ -4676,6 +4677,7 @@ pub fn run() {
             // Git commands
             commands::git_get_status,
             commands::git_get_diff,
+            commands::git_blame,
             commands::git_stage,
             commands::git_unstage,
             commands::git_stage_hunk,
@@ -4857,6 +4859,7 @@ pub fn run() {
             // OS "open with" hand-off + precise path resolution
             commands::take_pending_external_files,
             commands::fs_resolve_existing_paths,
+            fs_checked_write::fs_write_checked,
             fs_copy::fs_copy_entries,
             file_pasteboard::pasteboard_write_file_paths,
             file_pasteboard::pasteboard_read_file_paths,

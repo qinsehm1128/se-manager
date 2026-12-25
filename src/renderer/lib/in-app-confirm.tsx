@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { EditorConflictDialog } from '@/components/editor/EditorConflictDialog'
 
 /**
  * Promise-based in-app confirmation.
@@ -40,7 +41,16 @@ export interface InAppPromptOptions {
   cancelLabel?: string
 }
 
+type ConflictChoice = 'mine' | 'disk' | null
 type PendingRequest =
+  | {
+      kind: 'conflict'
+      id: number
+      path: string
+      mine: string
+      disk: string
+      resolve: (choice: ConflictChoice) => void
+    }
   | ({ kind: 'confirm'; id: number; resolve: (confirmed: boolean) => void } & InAppConfirmOptions)
   | ({ kind: 'prompt'; id: number; resolve: (value: string | null) => void } & InAppPromptOptions)
 
@@ -78,6 +88,17 @@ function settlePrompt(id: number, value: string | null): void {
 export function requestConfirm(options: InAppConfirmOptions): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     queue = [...queue, { kind: 'confirm', ...options, id: nextId++, resolve }]
+    if (!active) showNext()
+  })
+}
+
+export function requestEditorConflict(
+  path: string,
+  mine: string,
+  disk: string
+): Promise<ConflictChoice> {
+  return new Promise((resolve) => {
+    queue = [...queue, { kind: 'conflict', path, mine, disk, id: nextId++, resolve }]
     if (!active) showNext()
   })
 }
@@ -135,6 +156,22 @@ export function InAppConfirmHost(): React.JSX.Element {
     }
     return undefined
   }, [pending])
+
+  if (pending?.kind === 'conflict') {
+    return (
+      <EditorConflictDialog
+        key={pending.id}
+        path={pending.path}
+        mine={pending.mine}
+        disk={pending.disk}
+        onChoice={(choice) => {
+          if (active !== pending) return
+          pending.resolve(choice)
+          showNext()
+        }}
+      />
+    )
+  }
 
   const handleConfirm = (): void => {
     if (!pending) return

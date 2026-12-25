@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SelectionDraftMenu } from '@/components/editor/SelectionDraftMenu'
+
+vi.mock('@/utils/terminal-registry', () => ({ getTerminalModes: () => ({ bracketedPaste: true }) }))
 
 const {
   mockSendPrompt,
@@ -375,6 +378,42 @@ describe('SendToAgentMenu', () => {
       expect(mockToastError).toHaveBeenCalledWith('network error')
     })
     expect(onDelivered).not.toHaveBeenCalled()
+  })
+
+  it('limits excerpts to project agents, appends drafts and uses a single protected paste', async () => {
+    mockPersistRead.mockResolvedValue({ success: true, data: 'notes' })
+    render(
+      <SelectionDraftMenu
+        filePath="/repo/src/a.ts"
+        excerpts={[{ start: 1, end: 2, text: 'a\n\x1b[201~b' }]}
+      />
+    )
+    expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /Other Repo Chat/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /^zsh/ })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: /Codex Review/ }))
+    await waitFor(() =>
+      expect(mockPersistWrite).toHaveBeenCalledWith(
+        'chat-draft/proj-1/sess-waiting',
+        'notes\n\nsrc/a.ts:1-2\n```\na\n\x1b[201~b\n```'
+      )
+    )
+    expect(mockSendPrompt).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('menuitem', { name: /claude-cli/ }))
+    await waitFor(() =>
+      expect(mockTerminalWrite).toHaveBeenCalledWith(
+        'pty-hook',
+        '\x1b[200~src/a.ts:1-2\n```\na\n\ufffd[201~b\n```\x1b[201~'
+      )
+    )
+  })
+
+  it('reports no draft targets for an unrelated path', () => {
+    render(
+      <SelectionDraftMenu filePath="/other/file.ts" excerpts={[{ start: 1, end: 1, text: 'x' }]} />
+    )
+    expect(screen.getByText(/No agent chat or paste-ready/)).toBeInTheDocument()
+    expect(screen.queryAllByRole('menuitem')).toHaveLength(0)
   })
 
   it('renders optional scope switch and forwards scope changes', () => {

@@ -3,7 +3,9 @@ import { useEffect } from 'react'
 import { toast } from 'sonner'
 import { runtimeT } from '@/i18n/runtime'
 import { filesystemApi } from '@/lib/api'
+import { flushEditorContent, hasEditorContentFlusher } from '@/lib/editor-content-flush'
 import { consumeEditorSelfSave } from '@/lib/editor-self-save'
+import { logFrontendError } from '@/lib/log-api'
 import { scheduleGitStatusRefreshForPath } from '@/lib/schedule-git-status-refresh'
 import { fileTabIds } from '@/lib/workspace-file-tabs'
 import { useEditorStore } from '@/stores/editor-store'
@@ -42,7 +44,7 @@ export function useFileWatcher(): void {
       }, 300)
     }
 
-    const handleFileChanged = (event: FileChangeEvent): void => {
+    const handleFileChanged = async (event: FileChangeEvent): Promise<void> => {
       const { path } = event
 
       scheduleGitStatusRefreshForPath(path)
@@ -52,9 +54,17 @@ export function useFileWatcher(): void {
       scheduleRefresh(parentDir)
 
       // Handle open editor files (immediate — not debounced)
+      if (hasEditorContentFlusher(path)) {
+        try {
+          await flushEditorContent(path)
+        } catch {
+          void logFrontendError({ source: 'editor.watch', message: 'Cannot flush pending changes' })
+          return
+        }
+      }
       const editorState = useEditorStore.getState()
       const fileState = editorState.openFiles.get(path)
-      if (fileState) {
+      if (fileState && fileState.operationStatus !== 'saving' && !fileState.autoSavePaused) {
         if (consumeEditorSelfSave(path)) {
           return
         }
@@ -70,9 +80,9 @@ export function useFileWatcher(): void {
           toast(runtimeT('terminal', 'fileWatcher.changedExternally', 'File changed externally'), {
             description: path.split(/[\\/]/).pop() || path,
             action: {
-              label: runtimeT('terminal', 'fileWatcher.reload', 'Reload'),
+              label: runtimeT('workspace', 'tabs.save', 'Save'),
               onClick: () => {
-                void useEditorStore.getState().reloadFile(path)
+                void useEditorStore.getState().saveFile(path)
               }
             }
           })
@@ -86,7 +96,7 @@ export function useFileWatcher(): void {
       scheduleRefresh(parentDir)
     }
 
-    const handleFileDeleted = (event: FileChangeEvent): void => {
+    const handleFileDeleted = async (event: FileChangeEvent): Promise<void> => {
       scheduleGitStatusRefreshForPath(event.path)
       const parentDir = getDirname(event.path)
       scheduleRefresh(parentDir)
@@ -97,8 +107,23 @@ export function useFileWatcher(): void {
       // saving→saved transition and drop the user back to the terminal.
       if (event.type !== 'unlink') return
 
-      // Close editor tab immediately if the deleted file is open
+      // Never discard a draft on unlink (including an editor's debounced changes).
+      if (hasEditorContentFlusher(event.path)) {
+        try {
+          await flushEditorContent(event.path)
+        } catch {
+          void logFrontendError({ source: 'editor.watch', message: 'Cannot flush before unlink' })
+          return
+        }
+      }
       const editorState = useEditorStore.getState()
+      if (editorState.openFiles.get(event.path)?.isDirty) {
+        toast(
+          runtimeT('workspace', 'tabs.diskMissing', 'File unavailable. Your edits are still open.'),
+          { id: `unlink:${event.path}` }
+        )
+        return
+      }
       if (editorState.openFiles.has(event.path)) {
         const didClose = editorState.closeFileIfIdle(event.path)
         if (didClose) {

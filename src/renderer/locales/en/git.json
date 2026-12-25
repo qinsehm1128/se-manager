@@ -35,6 +35,7 @@
     "deleted": "Deleted",
     "renamed": "Renamed",
     "untracked": "Untracked",
+    "conflict": "Conflict",
     "staged": "Staged"
   },
   "diff": {

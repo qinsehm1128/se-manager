@@ -1,6 +1,6 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { bracketMatching, foldGutter, indentOnInput } from '@codemirror/language'
-import { highlightSelectionMatches } from '@codemirror/search'
+import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import type { Extension } from '@codemirror/state'
 import { Compartment, EditorState, Prec } from '@codemirror/state'
 import {
@@ -10,10 +10,13 @@ import {
   keymap,
   lineNumbers
 } from '@codemirror/view'
+import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { createSeTheme } from '@/components/editor/codemirror-theme'
 import { requestSaveEditorFile } from '@/lib/editor-save'
 import { registerEditorSelectionAdapter } from '@/lib/editor-selection-bridge'
+import { buildGitChangeMarkers, gitChangeMarkers, setGitChanges } from '@/lib/git-change-markers'
 import {
   COLOR_THEME_CHANGED_EVENT,
   type ColorThemeChangedDetail,
@@ -21,9 +24,15 @@ import {
   getLastAppliedColorThemeId,
   resolveSyntaxColors
 } from '@/lib/themes'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 
 // Cache loaded language extensions
 const languageCache = new Map<string, Extension>()
+const vimSaveHandlers = new WeakMap<object, () => void>()
+
+Vim.defineEx('write', 'w', (cm) => {
+  vimSaveHandlers.get(cm as object)?.()
+})
 
 async function loadLanguage(lang: string): Promise<Extension | null> {
   if (languageCache.has(lang)) {
@@ -126,6 +135,8 @@ interface UseCodeMirrorOptions {
   onCursorChange: (line: number, col: number) => void
   onScrollChange: (scrollTop: number) => void
   onVisibleRangeChange?: (range: VisibleLineRange) => void
+  onSelectionChange?: (state: EditorState) => void
+  gitDiff?: string
 }
 
 interface UseCodeMirrorResult {
@@ -186,22 +197,32 @@ export function useCodeMirror(
   options: UseCodeMirrorOptions
 ): UseCodeMirrorResult {
   const viewRef = useRef<EditorView | null>(null)
+  const vimMode = useAppSettingsStore((state) => state.settings.vimMode)
+  const { t, i18n } = useTranslation('settings')
+  const language = i18n.language
   const [viewReady, setViewReady] = useState(false)
   const onChangeRef = useRef(options.onChange)
   const onCursorChangeRef = useRef(options.onCursorChange)
   const onScrollChangeRef = useRef(options.onScrollChange)
   const onVisibleRangeChangeRef = useRef(options.onVisibleRangeChange)
+  const selectionRef = useRef(options.onSelectionChange)
   const contentRef = useRef(options.content)
   const isExternalUpdate = useRef(false)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const visibleRangeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const themeCompartment = useRef(new Compartment())
+  const vimCompartment = useRef(new Compartment())
+  const phrasesCompartment = useRef(new Compartment())
   const syntaxColorsRef = useRef<ColorThemeChangedDetail['syntax'] | null>(
     resolveSyntaxColors(getColorThemeDefinition(getLastAppliedColorThemeId()))
   )
   const pendingRestoreTokenRef = useRef<symbol | null>(null)
   const filePathRef = useRef(options.filePath)
+  const gitDiff = options.gitDiff ?? ''
+  const gitDiffRef = useRef(gitDiff)
+  const vimModeRef = useRef(vimMode)
+  const phrasesRef = useRef<Record<string, string>>({})
 
   // Keep refs up to date
   filePathRef.current = options.filePath
@@ -209,7 +230,29 @@ export function useCodeMirror(
   onCursorChangeRef.current = options.onCursorChange
   onScrollChangeRef.current = options.onScrollChange
   onVisibleRangeChangeRef.current = options.onVisibleRangeChange
+  selectionRef.current = options.onSelectionChange
   contentRef.current = options.content
+  gitDiffRef.current = gitDiff
+  vimModeRef.current = vimMode
+  phrasesRef.current = {
+    Find: t('editor.find'),
+    Replace: t('editor.replace'),
+    next: t('editor.next'),
+    previous: t('editor.previous'),
+    all: t('editor.selectAllMatches'),
+    'match case': t('editor.matchCase'),
+    regexp: t('editor.regexp'),
+    'by word': t('editor.byWord'),
+    replace: t('editor.replace'),
+    'replace all': t('editor.replaceAll'),
+    close: t('editor.close'),
+    'Go to line': t('editor.goToLine'),
+    go: t('editor.go'),
+    'current match': t('editor.currentMatch'),
+    'on line': t('editor.onLine'),
+    'replaced match on line $': t('editor.replacedMatchOnLine'),
+    'replaced $ matches': t('editor.replacedMatches')
+  }
 
   // Create editor
   useEffect(() => {
@@ -229,6 +272,7 @@ export function useCodeMirror(
         }, 300)
       }
 
+      if (update.selectionSet || update.docChanged) selectionRef.current?.(update.state)
       if (update.selectionSet) {
         const pos = update.state.selection.main.head
         const line = update.state.doc.lineAt(pos)
@@ -257,13 +301,17 @@ export function useCodeMirror(
 
     const extensions: Extension[] = [
       lineNumbers(),
+      gitChangeMarkers(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
       bracketMatching(),
       foldGutter(),
       indentOnInput(),
       history(),
+      search({ top: true }),
       highlightSelectionMatches(),
+      vimCompartment.current.of(vimModeRef.current ? vim() : []),
+      phrasesCompartment.current.of(EditorState.phrases.of(phrasesRef.current)),
       Prec.highest(
         keymap.of([
           {
@@ -276,7 +324,7 @@ export function useCodeMirror(
           }
         ])
       ),
-      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      keymap.of([...searchKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
       themeCompartment.current.of(createSeTheme(isDark, syntaxColorsRef.current)),
       updateListener,
       scrollListener,
@@ -319,6 +367,13 @@ export function useCodeMirror(
       }
 
       viewRef.current = view
+      if (vimModeRef.current) {
+        const cm = getCM(view)
+        if (cm)
+          vimSaveHandlers.set(cm as object, () => {
+            void requestSaveEditorFile(filePathRef.current)
+          })
+      }
       onVisibleRangeChangeRef.current?.(getVisibleLineRangeForView(view))
       setViewReady(true)
     }
@@ -343,12 +398,47 @@ export function useCodeMirror(
       }
       pendingRestoreTokenRef.current = null
       if (viewRef.current) {
+        const cm = getCM(viewRef.current)
+        if (cm) vimSaveHandlers.delete(cm as object)
         viewRef.current.destroy()
         viewRef.current = null
       }
       setViewReady(false)
     }
   }, [containerRef, options.language, options.readOnly])
+
+  // The translation object is kept in a ref so changing language only
+  // reconfigures the panel, without recreating the editor view.
+  useEffect(() => {
+    void gitDiff
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({ effects: setGitChanges.of(buildGitChangeMarkers(gitDiffRef.current)) })
+  }, [gitDiff])
+
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    const cm = getCM(view)
+    if (vimMode) {
+      if (cm)
+        vimSaveHandlers.set(cm as object, () => {
+          void requestSaveEditorFile(filePathRef.current)
+        })
+    } else if (cm) {
+      vimSaveHandlers.delete(cm as object)
+    }
+    view.dispatch({ effects: vimCompartment.current.reconfigure(vimMode ? vim() : []) })
+  }, [vimMode])
+
+  useEffect(() => {
+    void language
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: phrasesCompartment.current.reconfigure(EditorState.phrases.of(phrasesRef.current))
+    })
+  }, [language])
 
   // Watch for dark/light class changes and color theme updates
   useEffect(() => {
@@ -406,7 +496,7 @@ export function useCodeMirror(
     if (!view) return
 
     const currentContent = view.state.doc.toString()
-    if (currentContent === content) return
+    if (currentContent === content.replace(/\r\n/g, '\n')) return
 
     isExternalUpdate.current = true
     view.dispatch({

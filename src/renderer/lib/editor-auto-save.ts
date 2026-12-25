@@ -52,7 +52,7 @@ export function scheduleAutoSave(filePath: string): void {
       if (!useAppSettingsStore.getState().settings.editorAutoSave) return
 
       const file = useEditorStore.getState().openFiles.get(filePath)
-      if (!file || !file.isDirty) return
+      if (!file?.isDirty || file.autoSavePaused) return
 
       // A save/reload in flight will finish on its own; wait another window
       // instead of writing concurrently or dropping the pending save.
@@ -63,14 +63,15 @@ export function scheduleAutoSave(filePath: string): void {
 
       void useEditorStore
         .getState()
-        .saveFile(filePath)
+        .saveFile(filePath, true)
         .then((saved) => {
           const stillDirty = Boolean(useEditorStore.getState().openFiles.get(filePath)?.isDirty)
           if (saved) {
             failedAutoSavePaths.delete(filePath)
             return
           }
-          if (!stillDirty) return
+          if (!stillDirty || useEditorStore.getState().openFiles.get(filePath)?.autoSavePaused)
+            return
           // Toast once per failure episode; the retry keeps trying quietly.
           if (!failedAutoSavePaths.has(filePath)) {
             failedAutoSavePaths.add(filePath)

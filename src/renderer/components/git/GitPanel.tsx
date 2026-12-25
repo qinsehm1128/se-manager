@@ -13,6 +13,7 @@ import {
   FileCode,
   FileQuestion,
   FileText,
+  FileWarning,
   FolderOpen,
   GitBranch,
   GitCommit,
@@ -2409,6 +2410,7 @@ const GIT_STATUS_LABEL_KEYS = {
   deleted: 'status.deleted',
   renamed: 'status.renamed',
   untracked: 'status.untracked',
+  conflict: 'status.conflict',
   staged: 'status.staged'
 } as const satisfies Record<GitFileStatus, string>
 
@@ -2434,6 +2436,9 @@ function GitStatusBadge({ status }: { status: GitFileStatus }) {
       break
     case 'staged':
       icon = <Check className="text-primary" size={14} aria-hidden />
+      break
+    case 'conflict':
+      icon = <FileWarning className="text-destructive" size={14} aria-hidden />
       break
     default:
       icon = <FileCode size={14} aria-hidden />

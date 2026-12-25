@@ -95,6 +95,7 @@ export const useAcpTurnTimeout = () =>
 export const useEditorAutoSave = () => useAppSettingsStore((state) => state.settings.editorAutoSave)
 export const useEditorAutoSaveDelayMs = () =>
   useAppSettingsStore((state) => state.settings.editorAutoSaveDelayMs)
+export const useVimMode = () => useAppSettingsStore((state) => state.settings.vimMode)
 export const useAcpTurnIdleTimeout = () =>
   useAppSettingsStore((state) => state.settings.acpTurnIdleTimeoutSecs)
 export const useAcpSessionNewTimeout = () =>

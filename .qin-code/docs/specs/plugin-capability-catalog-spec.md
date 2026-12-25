@@ -480,6 +480,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 | se.git.unstageHunk | git_unstage_hunk — commands.rs:6806 | W | project | none | OPEN | `(cwd, path, hunkPatch)` → `()`. Reverse-applied. |
 | se.git.discard | git_discard — commands.rs:6813 | D | project | per-call | OPEN | `(cwd, path)` → `()`. Deletes untracked files / reverts tracked to HEAD — irreversible. |
 | se.git.log | git_get_log — commands.rs:6821 | R | project | none | OPEN | `(cwd, limit?≈200)` → `GitCommit[]`. |
+| se.git.blame | git_blame — commands.rs:7790 | R | project | none | OPEN | `(cwd, path)` → `GitBlameLine[]`; path is repository-relative and passed after `--`. |
 | se.git.commit | git_commit — commands.rs:6828 | W | project | grant | OPEN | `(cwd, summary, description?, amend?=false)` → `()`. Message via temp file; `amend:true` rewrites HEAD. |
 | se.git.push | git_push — commands.rs:6848 | W | project | per-call | OPEN | `(cwd)` → `()`. Network write to `origin`; irreversible on the remote. |
 | se.git.commitContext | git_get_commit_context — commands.rs:6861 | R | project | none | OPEN | `(cwd)` → `{branch, upstream, ahead, behind, stagedCount, lastCommit}`. |
@@ -535,6 +536,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 
 | op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
 |---|---|---|---|---|---|---|
+| se.fs.writeChecked | fs_write_checked — fs_checked_write.rs; HTTP `POST /fs/write` — web/fs_api.rs | D | global | per-call | OPEN | `(path, expectedContent, content)` → `()` or FILE_CHANGED. Main window FS scope or loopback-only HTTP (`{path,checked:{expectedContent,content}}`); no plugin project fence. Editor pauses auto-save on conflict until manual resolution. |
 | se.fs.copyEntries | fs_copy_entries — fs_copy.rs:117 | W | global | none | OPEN | `(sources[], targetDir)` → created paths. Never overwrites (adds " copy", " copy 2"). Arbitrary paths, blocking copy. |
 | se.fs.watch | fs_watcher_set_roots — fs_watcher.rs:617 | W | project | none | OPEN | `(roots[])` → `()`; restarts the watcher. Excludes node_modules/target/dist/__pycache__/`.git/{objects,refs,…}`. |
 | se.fs.watch (covered) | fs_watcher_subscribe — fs_watcher.rs:608 | W | project | none | INTERNAL | `Channel<Vec<FileChangeEvent>>` install — single process-wide sink (last subscriber wins). |
@@ -836,6 +838,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 
 | op id | source | class | scope | confirm | exposure | provider | notes |
 |---|---|---|---|---|---|---|---|
+| se.editor.quoteSelection | SelectionDraftMenu.tsx + DiffSelectionDraft.tsx + SendToAgentMenu.tsx | W | project | per-call | OPEN | renderer | Selected editor text or Git rows → relative path, line range and fenced code in an existing same-project chat draft or tracked agent terminal with bracketed paste. Reuses draft append/terminal write; no submit. |
 | editor.open_file | editor-store.ts:118 (sig :97, action :488) | R/W | one file in editor | none | OPEN | renderer | Reads via fs_* (A/B) and opens a tab; path checks belong to fs.read. |
 | workspace.open_processes | workspace-store.ts (`addProcessesTab`) | W | one tab per window | none | OPEN | renderer | Opens or focuses the task manager tab; persisted with the pane layout. |
 | editor.open_board | task-board.ts (`openBoardFile` / `openTaskBoard`), workspace-store.ts (`addBoardTab`) | R/W | one Markdown file in editor | none | OPEN | renderer | Shows a Markdown task file as a board tab over the same editor buffer; `openTaskBoard` creates `TODO.md` only when the folder listing proves it absent. Path checks belong to fs.read / fs.write. |

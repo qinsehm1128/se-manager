@@ -203,6 +203,15 @@ pub struct GitStatusDetail {
     pub staged: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBlameLine {
+    pub line: u32,
+    pub commit: String,
+    pub author: String,
+    pub date: String,
+}
+
 /// A single commit row for the history/graph view.
 ///
 /// `parents` holds full parent SHAs in order (first parent first); a merge has
@@ -784,7 +793,13 @@ fn git_get_status_detail_from_output(output: &str) -> Vec<GitStatusDetail> {
             raw_path.to_string()
         };
 
-        if index_status != ' ' && index_status != '?' {
+        if index_status == 'U' || work_tree_status == 'U' {
+            details.push(GitStatusDetail {
+                path: path.clone(),
+                status: "conflict".to_string(),
+                staged: false,
+            });
+        } else if index_status != ' ' && index_status != '?' {
             details.push(GitStatusDetail {
                 path: path.clone(),
                 status: match index_status {
@@ -799,7 +814,7 @@ fn git_get_status_detail_from_output(output: &str) -> Vec<GitStatusDetail> {
             });
         }
 
-        if work_tree_status != ' ' {
+        if work_tree_status != ' ' && work_tree_status != 'U' {
             details.push(GitStatusDetail {
                 path: path.clone(),
                 status: match work_tree_status {
@@ -864,6 +879,52 @@ pub fn git_get_diff(cwd: &str, path: &str, staged: bool) -> Result<String, Strin
     }
 
     Ok(stdout)
+}
+
+pub fn git_blame(cwd: &str, path: &str) -> Result<Vec<GitBlameLine>, String> {
+    if !is_safe_relative_path(path) {
+        return Err("Git blame path must be repository-relative".to_string());
+    }
+    let output = GitTracker::run_git_command(cwd, &["blame", "--line-porcelain", "--", path])
+        .ok_or_else(|| "Failed to run git blame".to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let mut lines = Vec::new();
+    let mut commit = String::new();
+    let mut author = String::new();
+    let mut date = String::new();
+    let mut line = 0;
+    for raw in String::from_utf8_lossy(&output.stdout).lines() {
+        if raw.starts_with('\t') {
+            if line > 0 {
+                lines.push(GitBlameLine {
+                    line,
+                    commit: commit.clone(),
+                    author: author.clone(),
+                    date: date.clone(),
+                });
+            }
+            continue;
+        }
+        if raw.len() >= 40 && raw.as_bytes()[0].is_ascii_hexdigit() {
+            commit = raw
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            line = raw
+                .split_whitespace()
+                .nth(2)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        } else if let Some(value) = raw.strip_prefix("author ") {
+            author = value.to_string();
+        } else if let Some(value) = raw.strip_prefix("author-time ") {
+            date = value.to_string();
+        }
+    }
+    Ok(lines)
 }
 
 /// What discarding a path should do, derived from its `git status --porcelain` line.
@@ -2107,6 +2168,21 @@ mod tests {
         assert_eq!(details[1].path, "new.txt");
         assert_eq!(details[1].status, "modified");
         assert!(!details[1].staged);
+    }
+
+    #[test]
+    fn test_git_get_status_detail_marks_conflicts() {
+        let details = git_get_status_detail_from_output("UU conflicted.txt\n");
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].path, "conflicted.txt");
+        assert_eq!(details[0].status, "conflict");
+        assert!(!details[0].staged);
+    }
+
+    #[test]
+    fn test_git_blame_rejects_option_injection_paths() {
+        let error = git_blame("/tmp", "--help").unwrap_err();
+        assert!(error.contains("repository-relative"));
     }
 
     // ========== parse_git_log unit tests ==========

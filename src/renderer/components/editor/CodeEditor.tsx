@@ -16,6 +16,7 @@ import {
 } from '@/lib/editor-events'
 import { useTocSettingsStore } from '@/stores/toc-settings-store'
 import { TOC_MAX_WIDTH, TOC_MIN_WIDTH } from '@/types/settings'
+import { type CodeExcerpt, SelectionDraftMenu, selectedCode } from './SelectionDraftMenu'
 import { TocPanel } from './TocPanel'
 
 interface CodeEditorProps {
@@ -29,6 +30,7 @@ interface CodeEditorProps {
   onChange: (content: string) => void
   onCursorChange: (line: number, col: number) => void
   onScrollChange: (scrollTop: number) => void
+  gitDiff?: string
 }
 
 function getTocPercentBounds(panelWidth: number): { minPercent: number; maxPercent: number } {
@@ -51,7 +53,8 @@ export function CodeEditor({
   initialScrollTop = 0,
   onChange,
   onCursorChange,
-  onScrollChange
+  onScrollChange,
+  gitDiff
 }: CodeEditorProps): React.JSX.Element {
   const { t } = useTranslation('settings')
   const containerRef = useRef<HTMLDivElement>(null)
@@ -65,6 +68,7 @@ export function CodeEditor({
   const isUserResizingTocRef = useRef(false)
   const [visibleRange, setVisibleRange] = useState<VisibleLineRange | undefined>()
   const [layoutWidth, setLayoutWidth] = useState(0)
+  const [selection, setSelection] = useState<CodeExcerpt[] | null>(null)
   const { isTocHydrated, isTocVisible, tocWidth, setTocWidth } = useTocSettingsStore(
     useShallow((state) => ({
       isTocHydrated: state.isLoaded || state.loadFailed,
@@ -83,7 +87,12 @@ export function CodeEditor({
       onChange,
       onCursorChange,
       onScrollChange,
-      onVisibleRangeChange: setVisibleRange
+      onVisibleRangeChange: setVisibleRange,
+      onSelectionChange: (state) => {
+        const excerpts = selectedCode(state)
+        setSelection(excerpts.length ? excerpts : null)
+      },
+      gitDiff
     })
 
   const getPanelWidth = useCallback((): number => {
@@ -288,6 +297,11 @@ export function CodeEditor({
           <ResizablePanel defaultSize={canRenderToc ? 100 - tocPanelDefaultSize : 100} minSize={60}>
             <div className="relative h-full w-full">
               <div ref={containerRef} className="w-full h-full overflow-hidden" />
+              {isVisible && selection && (
+                <div className="absolute bottom-3 right-4 z-10">
+                  <SelectionDraftMenu filePath={filePath} excerpts={selection} />
+                </div>
+              )}
               {!isReady && (
                 <div
                   role="status"

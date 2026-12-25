@@ -55,7 +55,7 @@ describe('editor-store saveFile', () => {
     const saved = await useEditorStore.getState().saveFile(path)
 
     expect(flushEditorContent).toHaveBeenCalledWith(path)
-    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'flushed-latest')
+    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'flushed-latest', 'original')
     expect(filesystemApi.writeFile).toHaveBeenCalledTimes(1)
     expect(vi.mocked(flushEditorContent).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(filesystemApi.writeFile).mock.invocationCallOrder[0]

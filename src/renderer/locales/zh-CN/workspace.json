@@ -206,6 +206,14 @@
     "saved": "{{name}} 已保存",
     "saveFailed": "保存 {{name}} 失败",
     "autoSaveFailed": "自动保存失败",
+    "merged": "已合并外部更改并保存",
+    "save": "保存",
+    "conflict": "文件更改有冲突",
+    "reviewChanges": "查看差异（− 我的，+ 磁盘）",
+    "takeDisk": "采用磁盘版本，放弃我的更改",
+    "keepMine": "保留我的版本，覆盖磁盘",
+    "savePaused": "自动保存已暂停，请手动保存以处理冲突。",
+    "diskMissing": "文件不可用，已保留编辑内容。",
     "tooManyTitle": "打开的标签页过多",
     "tooManyDescription": "请关闭标签页或保存更改后再打开更多文件。",
     "closeTab": "关闭标签页",
@@ -464,6 +472,8 @@
     }
   },
   "sendToAgent": {
+    "selectionDraft": "引用到 Agent",
+    "noDraftTarget": "当前项目没有可用的 Agent 聊天或支持粘贴的 Agent 终端。",
     "sendNotes_one": "发送 {{count}} 条批注",
     "sendNotes_other": "发送 {{count}} 条批注",
     "sendToAgent": "发送给 Agent",

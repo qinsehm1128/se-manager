@@ -38,7 +38,7 @@ describe('data files in the editor store', () => {
     await useEditorStore.getState().openFile('/p/a.csv')
     useEditorStore.getState().updateContent('/p/a.csv', 'a\n2\n')
     expect(await useEditorStore.getState().saveFile('/p/a.csv')).toBe(true)
-    expect(api.writeFile).toHaveBeenCalledWith('/p/a.csv', 'a\n2\n')
+    expect(api.writeFile).toHaveBeenCalledWith('/p/a.csv', 'a\n2\n', 'a\n1\n')
   })
 
   it('reports a file that is gone', async () => {
