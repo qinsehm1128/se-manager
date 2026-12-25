@@ -82,6 +82,7 @@ pub const WHITELISTED_EVENT_PREFIXES: &[&str] = &[
     "plugins.",
     "settings.",
     "shortcuts.",
+    "lsp.",
 ];
 
 // ============================================================================

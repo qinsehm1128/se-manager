@@ -354,7 +354,7 @@ Conventions: `confirm=none` (read or harmless), `grant` (install-time grant is e
 
 | event id | source emit (file:line) | payload summary | scope |
 |---|---|---|---|
-| se.events.lspDiagnostics | `acp:lsp_diagnostics` (`lsp.rs:281`, WS `lsp_diagnostics`) | `{editor,version}` only; re-read via scoped diagnostics request | project |
+| se.events.lspDiagnostics | `acp:lsp_diagnostics` (`lsp.rs:281`, WS `lsp_diagnostics`) | `{editor,version}` only; plugin topic `lsp.diagnostics` `{path,language}`, active project files only; re-read via scoped diagnostics request | project |
 | se.events.agentChatUpdated | `agent-chat-updated` (`agent_chat/mod.rs`, `lib.rs`, `web/router.rs`) | `{terminal_id,cursor}` only; view-authorized clients tail snapshots; never emits prompts/tools/secrets | terminal |
 | se.events.agentHookEvent | `agent-hooks-state` (`agent_hooks/mod.rs`, `lib.rs`, `web/router.rs`) | `AgentHookEvent`: sequence, terminal_id, project_id, agent, session_id, kind, at, transcript_path?, tool_name?, ok?; metadata only | project/terminal |
 | se.events.acpAgentSpawned | `acp/events.rs:337` | `{sessionId, agentId, runtime, cwd}` | session |
@@ -605,8 +605,8 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 | se.events.quickTerminalGlobalHotkey | desktop_capabilities/hotkey.rs (`quick-terminal:global-hotkey`) | main window only; desktop plugin topic `shortcuts.quickTerminal`, empty payload, no key data | once per press | global |
 | se.events.terminalOutput | Channel, not app-emit: commands.rs:444 (spawn), 973 (resume), 1114 (attach), 1247 (watch) | raw PTY bytes (`ArrayBuffer`), seq-ordered with ring replay | **very high** (unbounded bytes) — needs explicit subscribe + backpressure/throttle | terminal |
 | se.events.terminalExit | terminal_events.rs:195 (`"terminal-exit"`) | `{id, exitCode, signal}` | low (once per PTY) | terminal |
-| se.events.terminalLongCommandFinished | terminal_events.rs (`"terminal-long-command-finished"`, Web `long_command_finished`) | `{terminalId, exitCode, durationMs}`; live only, no command or output | low (>10s) | terminal |
-| se.events.terminalNotify | terminal_events.rs (`"terminal-notify"`, Web `notify`) | Live OSC 9/99/777 → attention. Plugin projection `{terminalId, source}` only; never forward untrusted title/body. | rate limited | terminal |
+| se.events.terminalLongCommandFinished | terminal_events.rs (`"terminal-long-command-finished"`, Web `long_command_finished`) | Plugin topic `terminal.longCommandFinished` `{terminalId, exitCode, durationMs}`; live only, no command or output | low (>10s) | terminal |
+| se.events.terminalNotify | terminal_events.rs (`"terminal-notify"`, Web `notify`) | Live OSC 9/99/777 → attention. Plugin topic `terminal.notify` `{terminalId}` only; never forward untrusted title/body. | rate limited | terminal |
 | se.events.terminalCwdChanged | terminal_events.rs:199 | `{terminalId, cwd}` | medium (per prompt/cd) | terminal |
 | se.events.terminalGitBranchChanged | terminal_events.rs:206 | `{terminalId, branch}` | low | terminal |
 | se.events.terminalGitStatusChanged | terminal_events.rs:213 | `{terminalId, status}` | medium-high (polled per terminal) | terminal |

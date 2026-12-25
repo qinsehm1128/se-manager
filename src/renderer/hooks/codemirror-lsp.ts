@@ -256,6 +256,7 @@ export function bindServer(
   })
   sync()
   return {
+    editor,
     goToDefinition,
     query,
     read: () => diagnostics,

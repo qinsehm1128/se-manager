@@ -1321,3 +1321,56 @@ async fn activity_host_delivery_panic_and_timeout_are_quarantined() {
         close(host).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn development_directory_reloads_after_every_rebuild() {
+    let _native_guard = NATIVE_TEST_LOCK.lock().await;
+    let artifacts = artifacts();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let profile = tempfile::tempdir().expect("isolated plugin profile");
+        let source = tempfile::tempdir().expect("development directory");
+        let built = source.path().join("plugin.seplugin");
+        fs::copy(&artifacts.normal, &built).expect("first build");
+        let host = PluginHost::open(profile.path().into(), HostOptions::default())
+            .await
+            .expect("open host");
+        host.install(InstallRequest {
+            path: path_string(source.path()),
+        })
+        .await
+        .expect("load development directory");
+        let mut generation = enable(&host, true).await.generation;
+
+        // The second rebuild fails if the first reload replaced the directory with a file.
+        for _ in 0..2 {
+            // Let the watcher record the current build before it changes.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fs::copy(&artifacts.upgrade, &built).expect("rebuild");
+            fs::File::options()
+                .write(true)
+                .open(&built)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+                .expect("new build time");
+            let reloaded = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let plugin = host.list().await.unwrap().plugins.remove(0);
+                    if plugin.state == PluginState::Active && plugin.generation != generation {
+                        break plugin;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("a rebuild must reload the plugin");
+            assert_eq!(reloaded.manifest.version, "0.1.1");
+            // One rebuild is one reload.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let settled = host.list().await.unwrap().plugins.remove(0);
+            assert_eq!(settled.generation, reloaded.generation);
+            generation = reloaded.generation;
+        }
+        close(host).await;
+    })
+    .await
+    .expect("hot reload scenario must finish");
+}

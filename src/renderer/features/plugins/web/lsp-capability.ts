@@ -1,6 +1,6 @@
 import type { IpcResult } from '@shared/types/ipc.types'
 import type { JsonValue } from '@shared/types/plugin-web.types'
-import { lspApi } from '@/lib/lsp-api'
+import { lspApi, type Revision } from '@/lib/lsp-api'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useProjectStore } from '@/stores/project-store'
 
@@ -55,4 +55,18 @@ export async function executeLsp(
   )
     return invalid
   return { success: true, data: await editor.binding.query<JsonValue>(action, { line, character }) }
+}
+
+/** Names the file behind a diagnostics notice, only if a plugin could query it. */
+export async function diagnosticsFile(
+  notice: Revision
+): Promise<{ path: string; language: string } | null> {
+  const { boundEditors, checkoutRoot } = await import('@/hooks/use-editor-lsp')
+  const { projects, activeProjectId } = useProjectStore.getState()
+  const project = projects.find((p) => p.id === activeProjectId && !p.isArchived)
+  for (const [path, { binding, language, root }] of boundEditors) {
+    if (binding.editor === notice.editor)
+      return project && checkoutRoot(project, path) === root ? { path, language } : null
+  }
+  return null
 }

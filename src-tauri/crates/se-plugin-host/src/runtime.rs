@@ -502,10 +502,8 @@ impl PluginHost {
         })
         .await
         .map_err(io)?;
+        // The install already has its answer; leftovers are removed at the next start.
         if let Err(cleanup_error) = git::cleanup_repository(&source).await {
-            if result.is_ok() {
-                return Err(cleanup_error);
-            }
             log::warn!(target: "se_manager::plugin", "operation=plugin_git_source_cleanup_failed error={cleanup_error}");
         } else {
             source_cleanup.disarm();
@@ -736,8 +734,9 @@ impl PluginHost {
             .archive
             .as_ref()
             .map(|archive| archive.metadata(&self.root));
-        candidate.source_path = if old.source_path.is_dir() && request.path.is_none() {
-            old.source_path.clone()
+        // A development directory stays the source, or the watcher would lose it.
+        candidate.source_path = if source.is_dir() {
+            source
         } else {
             artifact.source
         };

@@ -16,7 +16,7 @@
 
 | 文档版本 | 日期 | 对应宿主版本 | 变更摘要 |
 |---|---|---|---|
-| `v1.10.0` | 2026-12-26 | `v0.20.0` | 新增可调用能力：`se.git.blame`、`se.fs.writeChecked`（`per-call`，内容与 `expectedContent` 不符时返回 `FILE_CHANGED`）、`se.fs.readDataPage`、`se.fs.listArchiveEntries`、`se.fs.readArchiveEntry`、`se.process.list`、`se.process.end`（`per-call`）、`se.editor.quoteSelection`（`per-call`，只写入草稿）、`se.settings.terminalClipboard`、`se.settings.terminalBackground`（只返回是否已设置与不透明度）。文件类能力限已授权项目根目录。`se.fs.readPdfPreview` 已登记，但插件网关尚未接通，调用返回 `CAPABILITY_UNAVAILABLE`。`se.settings.set` 增加 `shellIntegration`、`tabBarPosition`、`vimMode`。同步能力计数（579 项注册 / 540 项可调用）。 |
+| `v1.10.0` | 2026-12-26 | `v0.20.0` | 新增可调用能力：`se.git.blame`、`se.fs.writeChecked`（`per-call`，内容与 `expectedContent` 不符时返回 `FILE_CHANGED`）、`se.fs.readDataPage`、`se.fs.listArchiveEntries`、`se.fs.readArchiveEntry`、`se.process.list`、`se.process.end`（`per-call`）、`se.editor.quoteSelection`（`per-call`，只写入草稿）、`se.settings.terminalClipboard`、`se.settings.terminalBackground`（只返回是否已设置与不透明度）。文件类能力限已授权项目根目录。`se.fs.readPdfPreview` 已登记，但插件网关尚未接通，调用返回 `CAPABILITY_UNAVAILABLE`。`se.settings.set` 增加 `shellIntegration`、`tabBarPosition`、`vimMode`。新增事件主题 `terminal.longCommandFinished`、`terminal.notify`、`lsp.diagnostics`，事件命名空间增加 `lsp.*`。同步能力计数（579 项注册 / 540 项可调用）。 |
 | `v1.9.0` | 2026-12-26 | `v0.20.0` | 仅桌面：`se.system.desktopCapabilitiesState` 查询支持性、断言和热键；`se.system.setAgentSleepPrevention({active})` 更改偏好，实际断言由主界面按工作状态管理；`se.system.setQuickTerminalGlobalHotkey({shortcut})` 切换本次运行热键，`null` 清除。按下推送 `shortcuts.quickTerminal`，不含键值。 |
 | `v1.8.0` | 2026-12-26 | `v0.20.0` | 桌面端 `se.system.installTermulCli` 须逐次确认；无需参数，固定安装随包 CLI，不覆盖已有文件，返回 `path`、`directory`、`onPath`。远程不可用。 |
 | `v1.7.0` | 2026-12-26 | `v0.20.0` | 新增插件管理器从 `https://` / `ssh://` Git 地址浅克隆安装（可选分支/标签、超时与体积限制、提交号记录，不执行仓库脚本），以及本地开发目录插件的去抖热重载与损坏清单回退行为。 |
@@ -961,9 +961,16 @@ const sub = await window.se.host.subscribe(
 await sub.unsubscribe()
 ```
 
-#### 白名单事件主题命名空间（13 项，`WHITELISTED_EVENT_PREFIXES`）
+#### 白名单事件主题命名空间（14 项，`WHITELISTED_EVENT_PREFIXES`）
 
-`terminal.*`、`git.*`、`agentHooks.*`、`acp.*`、`conversation.*`、`project.*`、`theme.*`、`layout.*`、`attention.*`、`ports.*`、`plugins.*`、`settings.*`、`shortcuts.*`。
+`terminal.*`、`git.*`、`agentHooks.*`、`acp.*`、`conversation.*`、`project.*`、`theme.*`、`layout.*`、`attention.*`、`ports.*`、`plugins.*`、`settings.*`、`shortcuts.*`、`lsp.*`。
+
+| 主题 | 负载 | 时机 |
+|---|---|---|
+| `terminal.longCommandFinished` | `{ terminalId, exitCode, durationMs }` | 长命令结束 |
+| `terminal.notify` | `{ terminalId }` | 终端程序发出通知；不含标题和正文 |
+| `lsp.diagnostics` | `{ path, language }` | 活动项目内已打开文件的诊断更新；用 `se.lsp.request` 读取内容 |
+| `shortcuts.quickTerminal` | `{}` | 按下快捷终端全局热键，仅桌面 |
 
 ### 6.2 三组划分与按域代表性 `op` 速查表
 

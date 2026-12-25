@@ -313,7 +313,8 @@ async fn clone_validated(
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ALLOW_PROTOCOL", allowed_protocols)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     log::info!(
         "operation=plugin_git_clone_start url={} ref={}",
         redact_source_url(&url),

@@ -19,10 +19,13 @@
 import type { IpcDataDecoder, IpcResult } from '@shared/types/ipc.types'
 import type { RailDividerId, RailItemId } from '@shared/types/navigation.types'
 import type { JsonValue } from '@shared/types/plugin-web.types'
+import { desktopCapabilitiesApi } from '@/lib/desktop-capabilities-api'
 import { requestConfirm } from '@/lib/in-app-confirm'
 import { invokeDecodedIpcResult } from '@/lib/invoke-decoded-ipc-result'
 import { logFrontendError } from '@/lib/log-api'
+import { lspApi } from '@/lib/lsp-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { terminalApi } from '@/lib/terminal-api'
 import {
   applyColorTheme,
   COLOR_THEME_LIST,
@@ -51,7 +54,7 @@ import {
   MIN_FRAME_HEIGHT,
   MIN_FRAME_WIDTH
 } from '@/types/terminal-canvas'
-import { executeLsp } from './lsp-capability'
+import { diagnosticsFile, executeLsp } from './lsp-capability'
 import {
   getSpatialCanvasAdapter,
   type SpatialCanvasEvent,
@@ -115,7 +118,8 @@ export const HOST_WHITELISTED_EVENT_PREFIXES = [
   'ports.',
   'plugins.',
   'settings.',
-  'shortcuts.'
+  'shortcuts.',
+  'lsp.'
 ] as const
 
 const SECRET_KEY_PATTERNS = [
@@ -2099,6 +2103,7 @@ export class HostEventSubscriptionManager {
   private ensureStoreListeners(): void {
     if (this.started) return
     this.started = true
+    this.listenToHost()
 
     this.unsubscribers.push(
       useProjectStore.subscribe((state, prev) => {
@@ -2219,6 +2224,45 @@ export class HostEventSubscriptionManager {
         }
       })
     )
+  }
+
+  /** Host events carry ids only: never notification text, output or key data. */
+  private listenToHost(): void {
+    const stops = [
+      terminalApi.onLongCommandFinished?.((terminalId, exitCode, durationMs) => {
+        this.publish('terminal.longCommandFinished', { terminalId, exitCode, durationMs })
+      }),
+      terminalApi.onTerminalNotify?.((terminalId) => {
+        this.publish('terminal.notify', { terminalId })
+      }),
+      lspApi.onDiagnostics((notice) => {
+        void diagnosticsFile(notice).then((file) => {
+          if (file) this.publish('lsp.diagnostics', file)
+        })
+      })
+    ]
+    for (const stop of stops) if (stop) this.unsubscribers.push(stop)
+    if (!isTauriContext()) return
+
+    let stopped = false
+    let unlisten: (() => void) | undefined
+    this.unsubscribers.push(() => {
+      stopped = true
+      unlisten?.()
+    })
+    desktopCapabilitiesApi
+      .onQuickTerminalHotkey(() => this.publish('shortcuts.quickTerminal', {}))
+      .then((stop) => {
+        if (stopped) stop()
+        else unlisten = stop
+      })
+      .catch(() => {
+        void logFrontendError({
+          level: 'warn',
+          source: 'plugin-capability',
+          message: 'operation=quick_terminal_hotkey_listen code=FAILED'
+        })
+      })
   }
 
   private teardownStoreListeners(): void {
