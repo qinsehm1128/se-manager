@@ -359,6 +359,30 @@ OUT_OF_SCOPE=(
   #      at `@semanager` before that handle is registered would publish a dead
   #      link, so it stays until the handle exists.
   'ios/landing/index.html:@termulmanager'
+
+  # ---- Class G: `termul` is the name of the shipped command. People type it and
+  #      put it in scripts, so renaming it is a breaking change of its own.
+  '.github/workflows/nightly.yml:termul(\.exe|\\\.exe| CLI|=|")|\$termul'
+  '.github/workflows/release.yml:termul(\.exe|\\\.exe| CLI|=|")|\$termul'
+  'docs/plugin-development-guide.md:installTermulCli'
+  'src-tauri/src/cli/desktop.rs:termul-cli\.host\.json'
+  'src-tauri/src/cli/install.rs:(termul-cli|install_termul_cli|"termul(\{\})?")'
+  'src-tauri/src/cli/mod.rs:(Usage: termul|TERMUL_API_ENDPOINT)'
+  'src-tauri/src/lib.rs:install_termul_cli'
+  'src-tauri/src/plugin_capability_gateway.rs:(installTermulCli|install_termul_cli)'
+  'src-tauri/src/plugin_capability_registry.rs:installTermulCli'
+  'src-tauri/tauri.conf.prod.json:termul-cli'
+  'src-tauri/tests/termul_cli.rs:(termul-cli|TERMUL_API_ENDPOINT|CARGO_BIN_EXE_termul)'
+  'src/renderer/components/settings/TermulCliInstall.tsx:([Tt]ermulCli|termul-cli)'
+  'src/renderer/components/settings/TermulCliInstall.test.tsx:([Tt]ermulCli|termul-cli|termul)'
+  'src/renderer/features/plugins/web/host-capability-router.test.ts:installTermulCli'
+  'src/renderer/hooks/use-cli-capture.ts:(termul-cli-api|TermulCapture)'
+  'src/renderer/hooks/use-cli-open-file.ts:termul open'
+  'src/renderer/layouts/WorkspaceLayout.tsx:termul open'
+  'src/renderer/lib/termul-cli-api.ts:(TermulCli|install_termul_cli)'
+  'src/renderer/locales/en/settings.json:(termulCli|termul CLI)'
+  'src/renderer/locales/zh-CN/settings.json:(termulCli|termul 命令行工具)'
+  'src/renderer/pages/AppPreferences.tsx:([Tt]ermulCli|'\''termul'\'', '\''cli'\'')'
 )
 
 # --------------------------------------------------------------------------
