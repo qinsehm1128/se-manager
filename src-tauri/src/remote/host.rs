@@ -793,6 +793,39 @@ pub struct RemoteServerState {
 }
 
 impl RemoteServerState {
+    /// Unlike `status`, this must not reclaim a stopped server, clear the tunnel
+    /// or refresh an origin. No raw credential leaves the owning service.
+    pub(crate) fn doctor_snapshot(&self) -> Option<crate::doctor::remote::Listener> {
+        let slot = self.inner.try_lock().ok()?;
+        let server = slot.as_ref().filter(|s| !s.task_finished())?;
+        let mut address = server.addr;
+        if address.ip().is_unspecified() {
+            address.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+        }
+        Some(crate::doctor::remote::Listener {
+            address,
+            mode: server.publish_mode,
+            origin: server.tunnel_url.clone().filter(|_| {
+                !server
+                    .tunnel_dead
+                    .as_ref()
+                    .is_some_and(|dead| dead.load(std::sync::atomic::Ordering::Acquire))
+            }),
+        })
+    }
+
+    pub(crate) fn doctor_login(&self) -> bool {
+        let Ok(slot) = self.inner.try_lock() else {
+            return false;
+        };
+        slot.as_ref().is_some_and(|server| {
+            server
+                .credential_lease
+                .as_ref()
+                .is_some_and(|lease| server.authority.verify_bearer(lease.bearer()).is_ok())
+        })
+    }
+
     pub fn with_desktop_authority(authority: Arc<RemoteAccessAuthority>) -> Self {
         Self {
             inner: std::sync::Mutex::new(None),

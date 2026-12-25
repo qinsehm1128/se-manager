@@ -62,7 +62,7 @@ async fn call(path: PathBuf, tool: &str, arguments: Value) -> Result<Value, CliE
     };
     let client = RemoteHostBackend::new(path).map_err(|_| offline())?;
     tokio::time::timeout(
-        Duration::from_secs(15),
+        Duration::from_secs(if tool == "doctor" { 30 } else { 15 }),
         client.call(WORKSPACE_PROVIDER, tool, args, CancellationToken::new()),
     )
     .await
@@ -200,6 +200,14 @@ impl DesktopWorkspaceActions {
     async fn execute_cli(&self, tool: &str, args: Args) -> Result<Value, Error> {
         let project = args.project_id.as_deref();
         let path = match tool {
+            "doctor" => {
+                let rows = tokio::task::spawn_blocking(|| {
+                    crate::doctor::remote::checks(std::path::Path::new(""), None)
+                })
+                .await
+                .map_err(|_| Error::unavailable())?;
+                return serde_json::to_value(rows).map_err(|_| invalid());
+            }
             "terminal_read" => return self.capture(args).await,
             "file_open" => args.file_path.ok_or_else(invalid)?,
             "terminal_open" => args.cwd.unwrap_or_default(),

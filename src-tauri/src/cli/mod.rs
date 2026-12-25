@@ -823,14 +823,16 @@ fn collect_agent_context_from_env(
     })
 }
 
-fn run_doctor(global: &GlobalOptions, verbose: bool) -> Value {
+fn run_doctor(global: &GlobalOptions, verbose: bool, backend: &dyn CliBackend) -> Value {
     let mut checks: BTreeMap<&str, Value> = BTreeMap::new();
     let has_terminal_env = std::env::var("SE_TERMINAL_ID").is_ok();
     let has_hook_env = std::env::var("SE_AGENT_HOOK_INSTANCE").is_ok();
-    let endpoint = global
-        .endpoint
-        .clone()
-        .or_else(|| std::env::var("TERMUL_API_ENDPOINT").ok());
+    let remote = backend
+        .call_workspace_tool(global, "doctor", json!({}))
+        .ok()
+        .and_then(|value| serde_json::from_value::<Vec<crate::doctor::DoctorCheck>>(value).ok());
+    let connected = remote.is_some();
+    let remote = remote.unwrap_or_else(crate::doctor::remote::offline);
     checks.insert(
         "terminalEnv",
         json!({ "ok": has_terminal_env, "detail": if has_terminal_env { "SE_TERMINAL_ID present" } else { "running outside managed PTY" } }),
@@ -839,12 +841,10 @@ fn run_doctor(global: &GlobalOptions, verbose: bool) -> Value {
         "agentHooksEnv",
         json!({ "ok": has_hook_env, "detail": if has_hook_env { "SE_AGENT_HOOK_INSTANCE present" } else { "hook instance env not set" } }),
     );
-    checks.insert(
-        "hostEndpoint",
-        json!({ "ok": endpoint.is_some(), "endpoint": endpoint }),
-    );
+    checks.insert("hostEndpoint", json!({ "ok": connected }));
     json!({
-        "healthy": has_terminal_env || endpoint.is_some(),
+        "healthy": crate::doctor::summarize_checks(&remote).healthy,
+        "remote": remote,
         "verbose": verbose,
         "checks": checks,
     })
@@ -897,7 +897,7 @@ pub fn dispatch(invocation: &CliInvocation, backend: &dyn CliBackend) -> CliOutp
                 "version": option_env!("CARGO_PKG_VERSION").unwrap_or("0.0.0"),
             }),
         ),
-        CliCommand::Doctor { verbose } => CliOutput::ok("doctor", run_doctor(g, *verbose)),
+        CliCommand::Doctor { verbose } => CliOutput::ok("doctor", run_doctor(g, *verbose, backend)),
         CliCommand::AgentContext { terminal_id } => CliOutput::ok(
             "agent-context",
             collect_agent_context_from_env(g, terminal_id.as_deref()),
@@ -1211,6 +1211,21 @@ mod tests {
         assert!(out.ok);
         assert_eq!(out.data.as_ref().unwrap()["terminalId"], "term-ctx");
         assert_eq!(out.data.as_ref().unwrap()["osc7501Supported"], true);
+    }
+
+    #[test]
+    fn doctor_never_echoes_endpoint_or_token() {
+        let inv = parse_args(&argv(&[
+            "--endpoint",
+            "https://user:sentinel@localhost",
+            "--token",
+            "sentinel",
+            "doctor",
+        ]))
+        .unwrap();
+        let out = dispatch(&inv, &LocalCliBackend);
+        assert!(!out.format(true).contains("sentinel"));
+        assert_eq!(out.data.unwrap()["remote"].as_array().unwrap().len(), 7);
     }
 
     #[test]

@@ -4311,7 +4311,6 @@ pub fn run() {
             // Create SSH Manager
             let ssh_manager = Arc::new(ssh::SSHManager::new(handle.clone()));
             app.manage(Arc::clone(&ssh_manager));
-            cli::desktop::start(handle.clone(), project_registry.clone());
             {
                 use crate::mcp_core::{host_adapters::{DesktopProfiles, HostCredentials}, host_bridge::{HostBridge, descriptor_path}, host_policy::HostPolicyStore, host_service::HostCapabilityService};
                 let profiles = Arc::new(DesktopProfiles(ssh_manager));
@@ -4392,6 +4391,8 @@ pub fn run() {
                 RemoteServerState::with_desktop_authority(remote_authority)
                     .with_pairing_store(Arc::clone(&tunnel_store)),
             );
+            doctor::remote::register(&remote_state, app_data_dir.clone());
+            cli::desktop::start(handle.clone(), project_registry.clone());
             app.manage(remote_state);
             app.manage(tunnel_store);
             app.manage(Arc::new(remote::RemoteAccessIntentStore::new(app_data_dir)));

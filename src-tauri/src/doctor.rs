@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod remote;
+
 /// 1 GiB threshold below which disk space check fails.
 pub const DISK_FAIL_THRESHOLD_BYTES: u64 = 1024 * 1024 * 1024;
 /// 5 GiB threshold below which disk space check warns.
@@ -94,6 +96,10 @@ pub struct InferredToolchain {
 /// `tokio::task::spawn_blocking` by async callers; every subprocess is bounded
 /// by [`COMMAND_TIMEOUT`]).
 pub fn run_doctor(options: &DoctorOptions) -> DoctorReport {
+    run_for_host(options, None)
+}
+
+pub(crate) fn run_for_host(options: &DoctorOptions, authenticated: Option<bool>) -> DoctorReport {
     let mut checks = Vec::new();
 
     // 1. Git check
@@ -130,7 +136,7 @@ pub fn run_doctor(options: &DoctorOptions) -> DoctorReport {
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(default_app_data_dir);
-    checks.push(check_remote_relay(&data_dir));
+    checks.extend(remote::checks(&data_dir, authenticated));
 
     let summary = summarize_checks(&checks);
     DoctorReport {
@@ -462,67 +468,6 @@ fn check_agent_hooks() -> Vec<DoctorCheck> {
             }
         })
         .collect()
-}
-
-fn check_remote_relay(data_dir: &Path) -> DoctorCheck {
-    let tunnel_cfg = data_dir.join("tunnel-config.json");
-    let intent_cfg = data_dir.join("remote-access-intent.json");
-    let has_config = tunnel_cfg.is_file() || intent_cfg.is_file();
-
-    let has_cloudflared =
-        run_bounded("cloudflared", &["--version"], COMMAND_TIMEOUT).is_ok_and(|(ok, _)| ok);
-    let has_tailscale =
-        run_bounded("tailscale", &["version"], COMMAND_TIMEOUT).is_ok_and(|(ok, _)| ok);
-
-    let mut providers = Vec::new();
-    if has_cloudflared {
-        providers.push("cloudflared");
-    }
-    if has_tailscale {
-        providers.push("tailscale");
-    }
-
-    if has_config {
-        DoctorCheck {
-            id: "remote.relay".to_string(),
-            category: "remote".to_string(),
-            label: "Remote / Relay Config".to_string(),
-            status: DoctorStatus::Pass,
-            detail: format!(
-                "Remote config present (available tunnel binaries: {})",
-                if providers.is_empty() {
-                    "none".to_string()
-                } else {
-                    providers.join(", ")
-                }
-            ),
-            remediation: None,
-        }
-    } else if !providers.is_empty() {
-        DoctorCheck {
-            id: "remote.relay".to_string(),
-            category: "remote".to_string(),
-            label: "Remote / Relay Config".to_string(),
-            status: DoctorStatus::Pass,
-            detail: format!(
-                "Ready ({} available; remote access not yet enabled)",
-                providers.join(", ")
-            ),
-            remediation: None,
-        }
-    } else {
-        DoctorCheck {
-            id: "remote.relay".to_string(),
-            category: "remote".to_string(),
-            label: "Remote / Relay Config".to_string(),
-            status: DoctorStatus::Skip,
-            detail: "Remote/relay not configured (LAN-only or desktop mode)".to_string(),
-            remediation: Some(
-                "Configure se-relay, cloudflared, or Tailscale in Remote Access settings if you need off-LAN access."
-                    .to_string(),
-            ),
-        }
-    }
 }
 
 // ============================================================================

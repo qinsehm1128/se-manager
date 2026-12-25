@@ -742,6 +742,41 @@
       "statusWarn": "警告",
       "statusFail": "失败",
       "statusSkip": "跳过",
+      "remote": {
+        "address": { "label": "地址解析", "fix": "检查远程访问中的公网主机名及 DNS 设置。" },
+        "service": { "label": "本机远程服务", "fix": "开启远程访问，检查本机端口是否被占用。" },
+        "tunnel": {
+          "label": "隧道程序",
+          "fix": "安装所选程序（cloudflared、frpc 或 OpenSSH）并检查 PATH。"
+        },
+        "relay": { "label": "中继可达性", "fix": "核对公网地址，放行中继端口的 TCP 入站流量。" },
+        "quic": { "label": "UDP / QUIC", "fix": "在防火墙与云安全组中放行中继端口的 UDP 流量。" },
+        "hostKey": {
+          "label": "主机密钥",
+          "fix": "向管理员核对指纹后，再更新受信任主机密钥或中继指纹。"
+        },
+        "login": { "label": "登录鉴权", "fix": "使用当前访问链接重新配对，或检查服务端令牌文件。" }
+      },
+      "details": {
+        "Verified": "已验证",
+        "Check failed": "检查失败",
+        "Check timed out": "检查超时",
+        "Cannot read remote settings": "无法读取远程设置",
+        "Remote Access is disabled": "未开启远程访问",
+        "Skipped after an earlier failure": "上游检查未通过",
+        "No public hostname required": "无需公网主机名",
+        "No public tunnel selected": "未选择公网隧道",
+        "No se-relay transport selected": "未选择 se-relay",
+        "No pinned host selected": "无需绑定主机指纹",
+        "No desktop tunnel on standalone server": "独立服务器不使用桌面隧道",
+        "Server accepted this request": "服务已响应本次请求",
+        "Host accepted the current credential": "主机已验证当前凭据",
+        "No valid login credential": "没有有效的登录凭据",
+        "Built-in se-relay connector": "内置 se-relay 连接器",
+        "A trusted host key is required for QUIC": "QUIC 需要受信任的主机密钥",
+        "Missing or invalid relay pin": "中继指纹缺失或格式无效",
+        "OpenSSH known_hosts lookup": "检查 OpenSSH 已知主机列表"
+      },
       "empty": "检查 Git、Shell、CLI 代理、Hooks 与本地端口工具状态。"
     },
     "cleanup": {

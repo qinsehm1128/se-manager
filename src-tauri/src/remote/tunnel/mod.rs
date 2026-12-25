@@ -13,6 +13,7 @@ pub mod frp;
 mod process;
 pub mod se_relay;
 mod sidecar;
+pub(crate) use sidecar::detect_frpc_path;
 pub mod ssh_reverse;
 
 use tokio::process::Child;

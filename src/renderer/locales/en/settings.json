@@ -742,6 +742,56 @@
       "statusWarn": "warn",
       "statusFail": "fail",
       "statusSkip": "skip",
+      "remote": {
+        "address": {
+          "label": "Address resolution",
+          "fix": "Check the publish hostname in Remote Access and resolve DNS errors."
+        },
+        "service": {
+          "label": "Local remote service",
+          "fix": "Enable Remote Access and check its local port."
+        },
+        "tunnel": {
+          "label": "Tunnel program",
+          "fix": "Install the selected provider (cloudflared, frpc or OpenSSH) and check PATH."
+        },
+        "relay": {
+          "label": "Relay reachability",
+          "fix": "Check the public address and allow TCP on the relay port."
+        },
+        "quic": {
+          "label": "UDP / QUIC",
+          "fix": "Allow UDP on the relay port in the firewall and cloud security group."
+        },
+        "hostKey": {
+          "label": "Host identity",
+          "fix": "Verify the fingerprint with the operator before updating the trusted key or relay pin."
+        },
+        "login": {
+          "label": "Login authentication",
+          "fix": "Pair again with the current access link or check the server token file."
+        }
+      },
+      "details": {
+        "Verified": "Verified",
+        "Check failed": "Check failed",
+        "Check timed out": "Check timed out",
+        "Cannot read remote settings": "Cannot read remote settings",
+        "Remote Access is disabled": "Remote Access is disabled",
+        "Skipped after an earlier failure": "Skipped after an earlier failure",
+        "No public hostname required": "No public hostname required",
+        "No public tunnel selected": "No public tunnel selected",
+        "No se-relay transport selected": "No se-relay transport selected",
+        "No pinned host selected": "No pinned host selected",
+        "No desktop tunnel on standalone server": "No desktop tunnel on standalone server",
+        "Server accepted this request": "Server accepted this request",
+        "Host accepted the current credential": "Host accepted the current credential",
+        "No valid login credential": "No valid login credential",
+        "Built-in se-relay connector": "Built-in se-relay connector",
+        "A trusted host key is required for QUIC": "A trusted host key is required for QUIC",
+        "Missing or invalid relay pin": "Missing or invalid relay pin",
+        "OpenSSH known_hosts lookup": "OpenSSH known_hosts lookup"
+      },
       "empty": "Run diagnostics for Git, shells, CLI agents, hooks, and local port tooling."
     },
     "cleanup": {
