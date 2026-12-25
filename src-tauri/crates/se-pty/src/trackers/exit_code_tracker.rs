@@ -1,6 +1,7 @@
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{osc_title_tracker::OscScanner, TerminalEvent, TerminalEventHub};
 
@@ -50,6 +51,7 @@ fn legacy_marker(data: &[u8]) -> Option<i32> {
 #[derive(Debug, Default)]
 struct ExitCodeState {
     scanner: OscScanner,
+    started: Option<Instant>,
     last_exit_code: Option<i32>,
 }
 
@@ -97,6 +99,22 @@ impl ExitCodeTracker {
             .scanner
             .observe(data, |body| marks.extend(boundary(body)));
         let mut previous = state.last_exit_code;
+        let mut long_command = None;
+        for mark in &marks {
+            match mark {
+                CommandBoundary::Prompt => state.started = None,
+                CommandBoundary::Input => {}
+                CommandBoundary::Output => state.started = Some(Instant::now()),
+                CommandBoundary::Finished(code) => {
+                    if let Some(start) = state.started.take() {
+                        let elapsed = start.elapsed().as_millis() as u64;
+                        if elapsed > 10_000 {
+                            long_command = Some((*code, elapsed));
+                        }
+                    }
+                }
+            }
+        }
         let mut codes: Vec<_> = marks
             .iter()
             .filter_map(|mark| match mark {
@@ -110,6 +128,14 @@ impl ExitCodeTracker {
         state.last_exit_code = codes.last().copied().or(previous);
         drop(state);
         drop(states);
+        if let Some((exit_code, duration_ms)) = long_command {
+            log::debug!("[pty] long command completed duration_ms={duration_ms}");
+            self.events.emit(TerminalEvent::LongCommandFinished {
+                terminal_id: terminal_id.to_owned(),
+                exit_code,
+                duration_ms,
+            });
+        }
         for code in codes {
             if previous != Some(code) {
                 self.emit_exit_code_changed(terminal_id, code);
@@ -172,6 +198,26 @@ impl Clone for ExitCodeTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_live_long_command_emits_once_even_when_exit_code_repeats() {
+        let events = TerminalEventHub::standalone();
+        let mut rx = events.subscribe();
+        let tracker = ExitCodeTracker::new(events);
+        tracker.initialize_terminal("t");
+        tracker.process_data("t", "\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;C\x07");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TerminalEvent::ExitCodeChanged { .. })
+        ));
+        tracker.terminal_states.read()["t"].lock().started =
+            Some(Instant::now() - std::time::Duration::from_secs(11));
+        tracker.process_data("t", "\x1b]133;D;0\x1b\\\x1b]133;D;0\x07");
+        assert!(
+            matches!(rx.try_recv(), Ok(TerminalEvent::LongCommandFinished { duration_ms, .. }) if duration_ms >= 11_000)
+        );
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn stream_handles_every_split_and_deduplicates_only_exit_events() {

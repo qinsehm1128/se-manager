@@ -594,6 +594,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 |---|---|---|---|---|
 | se.events.terminalOutput | Channel, not app-emit: commands.rs:444 (spawn), 973 (resume), 1114 (attach), 1247 (watch) | raw PTY bytes (`ArrayBuffer`), seq-ordered with ring replay | **very high** (unbounded bytes) — needs explicit subscribe + backpressure/throttle | terminal |
 | se.events.terminalExit | terminal_events.rs:195 (`"terminal-exit"`) | `{id, exitCode, signal}` | low (once per PTY) | terminal |
+| se.events.terminalLongCommandFinished | terminal_events.rs (`"terminal-long-command-finished"`, Web `long_command_finished`) | `{terminalId, exitCode, durationMs}`; live only, no command or output | low (>10s) | terminal |
 | se.events.terminalCwdChanged | terminal_events.rs:199 | `{terminalId, cwd}` | medium (per prompt/cd) | terminal |
 | se.events.terminalGitBranchChanged | terminal_events.rs:206 | `{terminalId, branch}` | low | terminal |
 | se.events.terminalGitStatusChanged | terminal_events.rs:213 | `{terminalId, status}` | medium-high (polled per terminal) | terminal |
@@ -835,6 +836,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | settings.shell_integration | types/settings.ts (`shellIntegration`) + lib/shell-integration-env.ts + terminal-api.ts spawn facade | R/W | settings/app doc | none | OPEN | renderer | `shellIntegration` (default `true`): when off, every spawn tells the shared PTY manager to skip injecting the zsh/bash/fish integration script — as `env.SE_SHELL_INTEGRATION=0` on desktop, or as the `shellIntegration:false` field of the host-authorized remote spawn intent on browser/standalone. Read at spawn time via `settings.get`. |
 | terminal.open/select | terminal-store.ts:169 (`addTerminal`) / :166 (`selectTerminal`) | W | terminal list | none | OPEN | renderer | Spawn itself is `terminal_spawn` (A/B). |
 | terminal.close/reopen | terminal-store.ts:191 / :192 / :193 | W | one terminal view | none | OPEN | renderer | View lifecycle, not process kill. |
+| terminal.commandBlocks | components/terminal/command-blocks.ts | R | one terminal view | none | INTERNAL | renderer | xterm markers over `se.terminal.attach`; transient navigation, elapsed time, exit and user-triggered copy. No text in events. |
 | terminal.quick.adopt | terminal-store.ts:183 (`adoptQuickTerminal`) / :190 (`forgetQuickTerminal`) | W | quick terminal UI | none | OPEN | renderer | UI-side identity for a quick terminal. |
 | explorer.roots | file-explorer-store.ts:109 (state), :72-77 Root | R | explorer state | none | OPEN | renderer | Per-project roots. |
 | explorer.expand/select | file-explorer-store.ts:118 / :126-127 | W | explorer state | none | OPEN | renderer | |

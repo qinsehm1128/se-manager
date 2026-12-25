@@ -1,5 +1,13 @@
 {
   "title": "终端",
+  "commands": {
+    "previous": "上一条提示符",
+    "next": "下一条提示符",
+    "copy": "复制命令输出",
+    "copyFailed": "无法复制命令输出",
+    "exit": "退出码 {{code}}",
+    "finished": "命令耗时 {{seconds}} 秒 · 退出码 {{code}}"
+  },
   "activity": "终端有活动",
   "agentState": {
     "working": "Agent 正在工作",

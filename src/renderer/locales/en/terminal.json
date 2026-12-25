@@ -1,5 +1,13 @@
 {
   "title": "Terminal",
+  "commands": {
+    "previous": "Previous prompt",
+    "next": "Next prompt",
+    "copy": "Copy command output",
+    "copyFailed": "Could not copy command output",
+    "exit": "Exit {{code}}",
+    "finished": "Command finished in {{seconds}}s · Exit {{code}}"
+  },
   "activity": "Terminal has activity",
   "agentState": {
     "working": "Agent is working",

@@ -1,6 +1,7 @@
 import type {
   GitStatus,
   IpcResult,
+  LongCommandCallback,
   PrimaryTerminalDataHandle,
   RotatedClaim,
   SpawnedTerminal,
@@ -125,6 +126,7 @@ export class WebTerminalClient {
   private readonly branchCallbacks = new Set<TerminalGitBranchChangedCallback>()
   private readonly statusCallbacks = new Set<TerminalGitStatusChangedCallback>()
   private readonly exitCodeCallbacks = new Set<TerminalExitCodeChangedCallback>()
+  private readonly longCommandCallbacks = new Set<LongCommandCallback>()
   private readonly oscTitleCallbacks = new Set<TerminalOscTitleChangedCallback>()
   private readonly spawnedCallbacks = new Set<(event: TerminalSpawnedEvent) => void>()
   private readonly displayModeCallbacks = new Set<
@@ -589,6 +591,10 @@ export class WebTerminalClient {
     this.statusCallbacks.add(callback)
     return () => this.statusCallbacks.delete(callback)
   }
+  onLongCommandFinished(callback: LongCommandCallback): () => void {
+    this.longCommandCallbacks.add(callback)
+    return () => this.longCommandCallbacks.delete(callback)
+  }
   onExitCode(callback: TerminalExitCodeChangedCallback): () => void {
     this.exitCodeCallbacks.add(callback)
     return () => this.exitCodeCallbacks.delete(callback)
@@ -605,6 +611,7 @@ export class WebTerminalClient {
     this.rejectPending()
     this.socket?.close()
     this.dataSidecars.clear()
+    this.longCommandCallbacks.clear()
     this.primaryDataHandlers.clear()
   }
 
@@ -742,6 +749,11 @@ export class WebTerminalClient {
         break
       case 'git_status_changed':
         for (const callback of this.statusCallbacks) callback(event.terminal_id, event.status)
+        break
+      case 'long_command_finished':
+        for (const callback of this.longCommandCallbacks) {
+          callback(event.terminal_id, event.exit_code, event.duration_ms)
+        }
         break
       case 'exit_code_changed':
         for (const callback of this.exitCodeCallbacks) callback(event.terminal_id, event.exit_code)
@@ -1079,6 +1091,7 @@ export function createWebTerminalApi(): TerminalApi {
     getGitStatus: (terminalId) =>
       client.request<GitStatus | null>('get_git_status', { terminalId }),
     onExitCodeChanged: (callback) => client.onExitCode(callback),
+    onLongCommandFinished: (callback) => client.onLongCommandFinished(callback),
     onOscTitleChanged: (callback) => client.onOscTitle(callback),
     getExitCode: (terminalId) => client.request('get_exit_code', { terminalId }),
     updateOrphanDetection: (enabled, timeout) =>

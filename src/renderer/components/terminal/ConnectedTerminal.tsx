@@ -140,6 +140,8 @@ import {
   restoreScrollPosition,
   unregisterTerminal
 } from '../../utils/terminal-registry'
+import { CommandBar } from './CommandBar'
+import { commandBlocks } from './command-blocks'
 import { dispatchTerminalAgentViewAction } from './TerminalAgentSurface'
 import { cacheTerminal, takeCachedTerminal } from './terminal-cache'
 import { readTerminalCellSize } from './terminal-cell-size'
@@ -1595,6 +1597,7 @@ function ConnectedTerminalComponent({
       terminal.loadAddon(searchAddon)
     }
     terminalRef.current = terminal
+    commandBlocks(terminal)
     setTerminalInstance(terminal)
     fitAddonRef.current = fitAddon
     searchAddonRef.current = searchAddon
@@ -1956,6 +1959,7 @@ function ConnectedTerminalComponent({
         }
         // preventDefault keeps a global shortcut on the same key from also firing.
         event.preventDefault()
+        commandBlocks(terminal)?.clear()
         terminal.clear()
         triggerShortcutCaptureToast(
           'clearTerminal',
@@ -3545,6 +3549,7 @@ function ConnectedTerminalComponent({
   }, [])
 
   const handleClearTerminal = useCallback((): void => {
+    commandBlocks(terminalRef.current)?.clear()
     terminalRef.current?.clear()
   }, [])
 
@@ -3739,9 +3744,18 @@ function ConnectedTerminalComponent({
                 }
               }}
             >
-              <div ref={containerRef} className="w-full h-full" />
+              <div
+                ref={containerRef}
+                className="w-full h-full"
+                data-visible-pty={
+                  isVisible && !parkedByPhone && !canvasPreview ? currentResolvedPtyId : undefined
+                }
+              />
             </div>
             <TerminalScreenObservationStatus terminalId={externalTerminalId ?? targetId} />
+            {isVisible && !parkedByPhone && !showProcessEnded && !cleanupRecovery && (
+              <CommandBar terminal={terminalInstance} />
+            )}
             {parkedByPhone && !isMobileWebShell ? (
               <div
                 className="pointer-events-none absolute inset-x-3 top-3 z-40 flex justify-center"

@@ -791,6 +791,33 @@ describe('WebTerminalClient frame handling & request lifecycle', () => {
       vi.useRealTimers()
     })
 
+    it('never emits a long-command event from replayed OSC output', async () => {
+      const { client, internals } = makeClient()
+      const callback = vi.fn()
+      const off = client.onLongCommandFinished(callback)
+      await client.request('spawn', { projectId: 'p1' })
+      const bytes = new TextEncoder().encode('\x1b]133;C\x07\x1b]133;D;3\x07')
+      internals.socket.emit({
+        type: 'replay',
+        terminalId: 't',
+        latestSeq: 1,
+        chunks: [{ seq: 1, data: [...bytes] }]
+      })
+      expect(callback).not.toHaveBeenCalled()
+      const payload = {
+        type: 'long_command_finished',
+        terminal_id: 't',
+        exit_code: 3,
+        duration_ms: 12000
+      }
+      internals.socket.emit({ type: 'event', payload })
+      expect(callback).toHaveBeenCalledWith('t', 3, 12000)
+      off()
+      internals.socket.emit({ type: 'event', payload })
+      expect(callback).toHaveBeenCalledOnce()
+      client.dispose()
+    })
+
     it('spawn reply carries the issued claim (round-trip shape)', async () => {
       vi.useFakeTimers()
       const { client } = makeClient()

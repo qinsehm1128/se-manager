@@ -140,6 +140,22 @@ describe('tauri-terminal-api', () => {
     expect(unlistenB).toHaveBeenCalledTimes(1)
   })
 
+  it('routes only the live long command event and removes its listener', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    const unlisten = vi.fn()
+    mockListen.mockResolvedValue(unlisten)
+    const { createTauriTerminalApi } = await import('../tauri-terminal-api')
+    const callback = vi.fn()
+    const off = createTauriTerminalApi().onLongCommandFinished?.(callback)
+    await Promise.resolve()
+    expect(mockListen.mock.calls[0][0]).toBe('terminal-long-command-finished')
+    mockListen.mock.calls[0][1]({ payload: { terminalId: 't', exitCode: 3, durationMs: 12000 } })
+    expect(callback).toHaveBeenCalledWith('t', 3, 12000)
+    off?.()
+    await Promise.resolve()
+    expect(unlisten).toHaveBeenCalledOnce()
+  })
+
   it('skips native listener registration outside Tauri context', async () => {
     const { createTauriTerminalApi } = await import('../tauri-terminal-api')
     const api = createTauriTerminalApi()

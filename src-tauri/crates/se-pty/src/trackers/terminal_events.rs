@@ -50,6 +50,12 @@ pub enum TerminalEvent {
         terminal_id: String,
         exit_code: i32,
     },
+    /// Live only: never reconstructed from the replay log or stored in a snapshot.
+    LongCommandFinished {
+        terminal_id: String,
+        exit_code: i32,
+        duration_ms: u64,
+    },
     /// The child set the window title via OSC 0/2. Distinct from the
     /// cwd-derived display title in the terminal catalog: this is what the
     /// program running in the terminal calls itself, which is how an agent
@@ -89,6 +95,7 @@ impl TerminalEvent {
             | Self::GitBranchChanged { terminal_id, .. }
             | Self::GitStatusChanged { terminal_id, .. }
             | Self::ExitCodeChanged { terminal_id, .. }
+            | Self::LongCommandFinished { terminal_id, .. }
             | Self::OscTitleChanged { terminal_id, .. }
             | Self::ProgramStatusChanged { terminal_id, .. }
             | Self::Spawned { terminal_id, .. }
@@ -175,6 +182,7 @@ impl TerminalEventHub {
                 | TerminalEvent::GitBranchChanged { terminal_id, .. }
                 | TerminalEvent::GitStatusChanged { terminal_id, .. }
                 | TerminalEvent::ExitCodeChanged { terminal_id, .. }
+                | TerminalEvent::LongCommandFinished { terminal_id, .. }
                 | TerminalEvent::OscTitleChanged { terminal_id, .. }
                 | TerminalEvent::ProgramStatusChanged { terminal_id, .. }
                 | TerminalEvent::Spawned { terminal_id, .. }
@@ -201,7 +209,8 @@ impl TerminalEventHub {
                     snapshot.program_status = update.clone()
                 }
                 TerminalEvent::Spawned { cwd, .. } => snapshot.cwd = Some(cwd.clone()),
-                TerminalEvent::DisplayModeChanged { .. } => {}
+                TerminalEvent::DisplayModeChanged { .. }
+                | TerminalEvent::LongCommandFinished { .. } => {}
             }
         }
         let _ = self.tx.send(event.clone());
@@ -241,6 +250,14 @@ impl TerminalEventHub {
             } => (
                 "terminal-exit-code-changed",
                 serde_json::json!({ "terminalId": terminal_id, "exitCode": exit_code }),
+            ),
+            TerminalEvent::LongCommandFinished {
+                terminal_id,
+                exit_code,
+                duration_ms,
+            } => (
+                "terminal-long-command-finished",
+                serde_json::json!({ "terminalId": terminal_id, "exitCode": exit_code, "durationMs": duration_ms }),
             ),
             TerminalEvent::OscTitleChanged { terminal_id, title } => (
                 "terminal-osc-title-changed",

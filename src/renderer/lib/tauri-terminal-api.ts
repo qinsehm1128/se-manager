@@ -48,6 +48,7 @@ const IPC_EVENTS = {
   TERMINAL_GIT_BRANCH_CHANGED: 'terminal-git-branch-changed',
   TERMINAL_GIT_STATUS_CHANGED: 'terminal-git-status-changed',
   TERMINAL_EXIT_CODE_CHANGED: 'terminal-exit-code-changed',
+  LONG_COMMAND: 'terminal-long-command-finished',
   TERMINAL_OSC_TITLE_CHANGED: 'terminal-osc-title-changed',
   TERMINAL_SPAWNED: 'terminal-spawned',
   TERMINAL_DISPLAY_MODE_CHANGED: 'terminal-display-mode-changed'
@@ -60,6 +61,7 @@ type EventPayloadMap = {
   [IPC_EVENTS.TERMINAL_GIT_BRANCH_CHANGED]: { terminalId: string; branch: string | null }
   [IPC_EVENTS.TERMINAL_GIT_STATUS_CHANGED]: { terminalId: string; status: GitStatus | null }
   [IPC_EVENTS.TERMINAL_EXIT_CODE_CHANGED]: { terminalId: string; exitCode: number }
+  [IPC_EVENTS.LONG_COMMAND]: { terminalId: string; exitCode: number; durationMs: number }
   [IPC_EVENTS.TERMINAL_OSC_TITLE_CHANGED]: { terminalId: string; oscTitle: string | null }
   [IPC_EVENTS.TERMINAL_SPAWNED]: TerminalSpawnedEvent
   [IPC_EVENTS.TERMINAL_DISPLAY_MODE_CHANGED]: TerminalDisplayModeChangedEvent
@@ -464,15 +466,15 @@ export function createTauriTerminalApi(): TerminalApi {
     return { ...result, data: { ...result.data, gap: true } }
   }
 
-const DISPLAY_MODE_SYNC_SYMBOL = Symbol.for('se.terminalDisplayModeSync')
+  const DISPLAY_MODE_SYNC_SYMBOL = Symbol.for('se.terminalDisplayModeSync')
 
-function syncHostDisplayMode(ptyId: string, mode: TerminalDisplayMode | undefined): void {
-  if (!ptyId || (mode !== 'desktop' && mode !== 'phone')) return
-  const observer = (globalThis as Record<symbol, unknown>)[DISPLAY_MODE_SYNC_SYMBOL]
-  if (typeof observer === 'function') {
-    ;(observer as (id: string, m: TerminalDisplayMode) => void)(ptyId, mode)
+  function syncHostDisplayMode(ptyId: string, mode: TerminalDisplayMode | undefined): void {
+    if (!ptyId || (mode !== 'desktop' && mode !== 'phone')) return
+    const observer = (globalThis as Record<symbol, unknown>)[DISPLAY_MODE_SYNC_SYMBOL]
+    if (typeof observer === 'function') {
+      ;(observer as (id: string, m: TerminalDisplayMode) => void)(ptyId, mode)
+    }
   }
-}
 
   const attachTerminal = async (
     terminalId: string,
@@ -936,6 +938,13 @@ function syncHostDisplayMode(ptyId: string, mode: TerminalDisplayMode | undefine
      * Subscribe to exit code change events
      * Returns cleanup function (UnlistenFn)
      */
+    onLongCommandFinished(callback) {
+      return subscribeSharedEvent(
+        IPC_EVENTS.LONG_COMMAND,
+        (payload) => callback(payload.terminalId, payload.exitCode, payload.durationMs),
+        IPC_EVENTS.LONG_COMMAND
+      )
+    },
     onExitCodeChanged(callback: TerminalExitCodeChangedCallback): () => void {
       return subscribeSharedEvent(
         IPC_EVENTS.TERMINAL_EXIT_CODE_CHANGED,

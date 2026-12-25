@@ -419,6 +419,7 @@ export type TerminalGitStatusChangedCallback = (
   status: GitStatus | null
 ) => void
 export type TerminalExitCodeChangedCallback = (terminalId: string, exitCode: number) => void
+export type LongCommandCallback = (terminalId: string, exitCode: number, durationMs: number) => void
 /**
  * The child process set the window title via OSC 0/2. `title` is `null` when it
  * cleared the title. Distinct from the cwd-derived display title in the terminal
@@ -603,6 +604,7 @@ export interface TerminalApi {
   onGitStatusChanged: (callback: TerminalGitStatusChangedCallback) => () => void
   getGitStatus: (terminalId: string) => Promise<IpcResult<GitStatus | null>>
   onExitCodeChanged: (callback: TerminalExitCodeChangedCallback) => () => void
+  onLongCommandFinished?: (callback: LongCommandCallback) => () => void
   getExitCode: (terminalId: string) => Promise<IpcResult<number | null>>
   onOscTitleChanged: (callback: TerminalOscTitleChangedCallback) => () => void
   updateOrphanDetection: (enabled: boolean, timeout: number | null) => Promise<IpcResult<void>>

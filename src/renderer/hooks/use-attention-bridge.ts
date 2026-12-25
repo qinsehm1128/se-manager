@@ -1,9 +1,12 @@
 import { useEffect } from 'react'
 import { toast } from '@/hooks/use-toast'
+import { i18n } from '@/i18n'
+import { logFrontendError } from '@/lib/log-api'
 import { focusPaneSurface } from '@/lib/pane-navigation'
 import { sendDesktopNotification } from '@/lib/tauri-notification-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { getCurrentWindow } from '@/lib/tauri-window'
+import { terminalApi } from '@/lib/terminal-api'
 import { type AgentHookRuntimeState, useAgentHookStateStore } from '@/stores/agent-hook-state-store'
 import {
   type AttentionItem,
@@ -24,6 +27,44 @@ import { useTerminalStore } from '@/stores/terminal-store'
 import { findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
 
 export const JUMP_TO_NEXT_ATTENTION_EVENT = 'se:jump-to-next-attention'
+
+// Only the host's live event can notify. xterm also parses transcripts,
+// reattached buffers and replay frames; none of those may dispatch attention.
+export function handleLongCommand(ptyId: string, exitCode: number, durationMs: number): void {
+  if (!Number.isFinite(durationMs) || durationMs <= 10_000) return
+  const store = useTerminalStore.getState()
+  const terminal = store.findTerminalByPtyId(ptyId)
+  if (!terminal) return
+  if (isWindowFocusedAndVisible()) {
+    // A focused split can have several terminals in view at once.
+    if (terminal.id === store.activeTerminalId) return
+    for (const pane of document.querySelectorAll<HTMLElement>('[data-visible-pty]')) {
+      if (pane.dataset.visiblePty === ptyId && pane.getClientRects().length) return
+    }
+  }
+  const attention = useAttentionStore.getState()
+  const item = attention.upsertItem({
+    id: `shell-command:${terminal.id}`,
+    kind: exitCode === 0 ? 'done' : 'error',
+    projectId: terminal.projectId ?? '',
+    terminalId: terminal.id,
+    worktreeId: terminal.worktreeId,
+    exitCode,
+    read: false,
+    title: i18n.t('commands.finished', {
+      ns: 'terminal',
+      seconds: Math.round(durationMs / 1000),
+      code: exitCode
+    })
+  })
+  void notifyAttentionWithFallback(item).catch(() => {
+    void logFrontendError({
+      level: 'warn',
+      source: 'attention',
+      message: 'Command notification failed'
+    })
+  })
+}
 
 type WebAudioContextCtor = new () => AudioContext
 
@@ -462,6 +503,7 @@ function startAttentionBridgeSingleton(): () => void {
   syncDockBadgeFromStore()
 
   // Store subscriptions (imperative — zero React re-renders in callers!)
+  const unsubLongCommand = terminalApi.onLongCommandFinished?.(handleLongCommand)
   const unsubHookStates = useAgentHookStateStore.subscribe((state, prev) => {
     if (state.states !== prev.states) {
       processHookStates(state.states)
@@ -491,6 +533,7 @@ function startAttentionBridgeSingleton(): () => void {
 
   return () => {
     unsubHookStates()
+    unsubLongCommand?.()
     unsubTerminal()
     unsubAttention()
     window.removeEventListener('focus', handleVisibilityOrFocus)

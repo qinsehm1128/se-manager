@@ -20,6 +20,7 @@ import {
 } from './use-keyboard-shortcuts'
 
 vi.mock('@/features/plugins/plugin-api', () => ({
+  pluginTransportAvailable: () => mocks.isTauri(),
   pluginApi: { executeContribution: vi.fn(async () => ({ success: true, data: {} })) }
 }))
 
