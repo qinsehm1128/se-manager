@@ -125,6 +125,8 @@ export interface AppSettings {
   confirmMultilinePaste: boolean
   copyOnSelect: boolean
   allowOsc52: boolean
+  terminalBackground: string | null
+  terminalBackgroundOpacity: number
   defaultShell: string
   defaultProjectColor: string // Default color for new projects (from PROJECT_COLORS)
   /**
@@ -445,6 +447,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   confirmMultilinePaste: true,
   copyOnSelect: false,
   allowOsc52: false,
+  terminalBackground: null,
+  terminalBackgroundOpacity: 12,
   defaultShell: '',
   defaultProjectColor: 'blue',
   projectSortMode: 'name',

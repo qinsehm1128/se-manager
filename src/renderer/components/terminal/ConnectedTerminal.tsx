@@ -144,6 +144,7 @@ import { CommandBar } from './CommandBar'
 import { commandBlocks } from './command-blocks'
 import { installOscClipboard } from './osc-clipboard'
 import { dispatchTerminalAgentViewAction } from './TerminalAgentSurface'
+import { useTerminalBackground } from './TerminalBackground'
 import { useAutoCopy, useTerminalPastePolicy } from './TerminalPastePolicy'
 import { searchDecorations, TerminalSearchBar } from './TerminalSearchBar'
 import { cacheTerminal, takeCachedTerminal } from './terminal-cache'
@@ -943,7 +944,11 @@ function ConnectedTerminalComponent({
     Math.round(useTerminalFontSize() * (isMobileWebShell ? companionTextScale.scale : 1))
   )
   const bufferSize = useTerminalBufferSize()
-  const rendererPreference = useTerminalRenderer()
+  const background = useTerminalBackground()
+  const preferredRenderer = useTerminalRenderer()
+  // Keep xterm's opaque theme for contrast and inversion. The DOM renderer
+  // can reveal a separate wallpaper layer without recreating the PTY.
+  const rendererPreference = background ? 'dom' : preferredRenderer
   const screenReaderMode = useTerminalScreenReaderMode()
   const imagesEnabled = useTerminalImages()
   const shortcuts = useKeyboardShortcutsStore((state) => state.shortcuts)
@@ -3786,6 +3791,8 @@ function ConnectedTerminalComponent({
               <div
                 ref={containerRef}
                 className="w-full h-full"
+                style={background}
+                data-terminal-wallpaper={background ? '' : undefined}
                 data-visible-pty={
                   isVisible && !parkedByPhone && !canvasPreview ? currentResolvedPtyId : undefined
                 }

@@ -8,6 +8,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { FloatingDocPreview } from '@/components/editor/FloatingDocPreview'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
 import { RemoteDesktopBanner } from '@/components/RemoteDesktopBanner'
+import { TerminalBackground } from '@/components/terminal/TerminalBackground'
 import { TerminalPastePolicy } from '@/components/terminal/TerminalPastePolicy'
 import { Toaster as Sonner } from '@/components/ui/sonner'
 import { Toaster } from '@/components/ui/toaster'
@@ -88,7 +89,9 @@ function MainRoot(): React.JSX.Element {
             {/* Browser/remote mode provides an in-app picker instead of the native dialog. */}
             {!isTauriContext() && <DirectoryPicker />}
             <TerminalPastePolicy>
-              <RouterProvider router={router} future={{ v7_startTransition: true }} />
+              <TerminalBackground>
+                <RouterProvider router={router} future={{ v7_startTransition: true }} />
+              </TerminalBackground>
             </TerminalPastePolicy>
             <FloatingDocPreview />
             <WhatsNewModal

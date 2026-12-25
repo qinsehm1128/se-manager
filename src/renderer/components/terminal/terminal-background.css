@@ -1,0 +1,10 @@
+/* In xterm v6 the scroller paints the active theme color; its relatively
+   positioned .xterm-screen paints glyphs and ANSI backgrounds above this layer. */
+[data-terminal-wallpaper] .xterm .xterm-scrollable-element::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: center / cover no-repeat var(--terminal-wallpaper);
+  opacity: var(--terminal-wallpaper-opacity);
+  pointer-events: none;
+}

@@ -11,6 +11,7 @@ import * as appSettingsStore from '@/stores/app-settings-store'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { clearScrollPosition } from '@/utils/terminal-registry'
 import { createXtermTerminalMock } from './__tests__/xterm-terminal-mock'
+import * as background from './TerminalBackground'
 
 // Mock Tauri APIs BEFORE importing the component
 vi.mock('@tauri-apps/api/event', () => ({
@@ -3831,6 +3832,25 @@ describe('ConnectedTerminal', () => {
         vi.useRealTimers()
       } finally {
         warnSpy.mockRestore()
+      }
+    })
+
+    it('switches to DOM for wallpaper and restores WebGL without respawning', async () => {
+      const wallpaper = vi.spyOn(background, 'useTerminalBackground').mockReturnValue(undefined)
+      try {
+        const { container, rerender } = render(<ConnectedTerminal className="solid" />)
+        await vi.waitFor(() => expect(webglAddonCreateCount).toBe(1))
+        const previous = lastCreatedWebglInstance
+        wallpaper.mockReturnValue({})
+        rerender(<ConnectedTerminal className="wallpaper" />)
+        expect(previous?.dispose).toHaveBeenCalled()
+        expect(container.querySelector('[data-terminal-wallpaper]')).toBeTruthy()
+        wallpaper.mockReturnValue(undefined)
+        rerender(<ConnectedTerminal className="solid" />)
+        await vi.waitFor(() => expect(webglAddonCreateCount).toBe(2))
+        expect(terminalApi.spawn).toHaveBeenCalledOnce()
+      } finally {
+        wallpaper.mockRestore()
       }
     })
 

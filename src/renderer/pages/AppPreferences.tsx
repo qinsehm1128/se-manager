@@ -48,6 +48,7 @@ import {
   SettingsLayout,
   SettingsSection
 } from '@/components/settings/SettingsLayout'
+import { TerminalBackgroundSettings } from '@/components/settings/TerminalBackgroundSettings'
 import { UpdateComponentDiff } from '@/components/settings/UpdateComponentDiff'
 import { WorkspaceOpsSettings } from '@/components/settings/WorkspaceOpsSettings'
 import { Switch } from '@/components/ui/switch'
@@ -328,6 +329,20 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'appearance.maxTerminals',
     descriptionKey: 'appearance.maxTerminalsHint',
     keywords: ['tabs', 'limit']
+  },
+  {
+    categoryId: 'appearance',
+    labelKey: 'appearance.background',
+    descriptionKey: 'appearance.backgroundOpacity',
+    anchorId: 'terminal-background',
+    keywords: ['wallpaper', 'image', '背景图', '壁纸']
+  },
+  {
+    categoryId: 'appearance',
+    labelKey: 'appearance.backgroundOpacity',
+    descriptionKey: 'appearance.background',
+    anchorId: 'terminal-background-opacity',
+    keywords: ['transparency', 'opacity', '透明度']
   },
   {
     categoryId: 'appearance',
@@ -1783,6 +1798,7 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
 
+                <TerminalBackgroundSettings />
                 <SettingsRow
                   label={tSettings('appearance.screenReader')}
                   onReset={resetTo(
