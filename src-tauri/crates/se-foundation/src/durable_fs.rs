@@ -625,9 +625,12 @@ fn reject_symlink_components(path: &Path, include_final: bool) -> Result<()> {
     let components = path.components().collect::<Vec<_>>();
     for (index, component) in components.iter().enumerate() {
         match component {
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+            // A drive or share is never a link, and Windows refuses to stat a bare `\\?\C:`.
+            Component::Prefix(_) => {
                 current.push(component.as_os_str());
+                continue;
             }
+            Component::RootDir | Component::Normal(_) => current.push(component.as_os_str()),
             Component::CurDir => continue,
             Component::ParentDir => {
                 return Err(DurableFsError::InvalidPath {
