@@ -316,25 +316,31 @@ function bindingPatternInitializer(node: ts.Node): ts.Expression | undefined {
   return undefined
 }
 
+const constInitializers = new WeakMap<ts.SourceFile, Map<string, ts.Expression>>()
+
 function constInitializerForIdentifier(identifier: ts.Identifier): ts.Expression | undefined {
   const sourceFile = identifier.getSourceFile()
-  let found: ts.Expression | undefined
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      node.initializer &&
-      ts.isIdentifier(node.name) &&
-      node.name.text === identifier.text &&
-      node.parent &&
-      ts.isVariableDeclarationList(node.parent) &&
-      (node.parent.flags & ts.NodeFlags.Const) !== 0
-    ) {
-      found = node.initializer
+  let initializers = constInitializers.get(sourceFile)
+  if (!initializers) {
+    const found = new Map<string, ts.Expression>()
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        ts.isIdentifier(node.name) &&
+        node.parent &&
+        ts.isVariableDeclarationList(node.parent) &&
+        (node.parent.flags & ts.NodeFlags.Const) !== 0
+      ) {
+        found.set(node.name.text, node.initializer)
+      }
+      ts.forEachChild(node, visit)
     }
-    ts.forEachChild(node, visit)
+    visit(sourceFile)
+    constInitializers.set(sourceFile, found)
+    initializers = found
   }
-  visit(sourceFile)
-  return found
+  return initializers.get(identifier.text)
 }
 
 function containsNode(container: ts.Node, candidate: ts.Node): boolean {
