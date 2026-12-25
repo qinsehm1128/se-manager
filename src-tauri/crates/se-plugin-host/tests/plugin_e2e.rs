@@ -28,12 +28,9 @@ struct Artifacts {
 }
 
 fn artifacts() -> Artifacts {
-    let root = std::env::var_os("SE_PLUGIN_TEST_ARTIFACTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/plugin-test-artifacts")
-        });
+    let root = PathBuf::from(std::env::var_os("SE_PLUGIN_TEST_ARTIFACTS").expect(
+        "SE_PLUGIN_TEST_ARTIFACTS must point to prebuilt normal/fault/upgrade libraries; run bash scripts/test-plugins.sh",
+    ));
     let filename = "activity-studio.seplugin";
     let library = |variant: &str| {
         let path = root.join(variant).join(filename);

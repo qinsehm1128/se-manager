@@ -1,4 +1,4 @@
-import { Download, Puzzle, RefreshCw, Search, WifiOff } from 'lucide-react'
+import { Download, FolderOpen, GitBranch, Puzzle, RefreshCw, Search, WifiOff } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -12,6 +12,20 @@ import {
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { EmbeddedPlugins } from '@/features/plugins/embedded/EmbeddedPlugins'
 import { PluginDetails } from '@/features/plugins/manager/PluginDetails'
@@ -52,7 +66,7 @@ export default function PluginsPage(): React.JSX.Element {
   const [status, setStatus] = useState<StatusFilter>('all')
   const [gitUrl, setGitUrl] = useState('')
   const [gitRef, setGitRef] = useState('')
-  const [developmentPath, setDevelopmentPath] = useState('')
+  const [gitDialogOpen, setGitDialogOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const disabled = !!busy || loading || !connected || picking
   const search = query.trim().toLocaleLowerCase()
@@ -91,6 +105,26 @@ export default function PluginsPage(): React.JSX.Element {
         level: 'warn',
         source: 'plugins-page',
         message: 'Plugin file selection failed'
+      })
+    } finally {
+      setPicking(false)
+    }
+  }
+
+  async function chooseDevelopmentDirectory(): Promise<void> {
+    if (!desktop || disabled) return
+    setPicking(true)
+    try {
+      const selected = await tauriDialogApi.selectDirectory()
+      if (selected.success && typeof selected.data === 'string') {
+        setConfirmation({ type: 'install', path: selected.data })
+      }
+    } catch {
+      setPickerFailed(true)
+      void logFrontendError({
+        level: 'warn',
+        source: 'plugins-page',
+        message: 'Plugin development directory selection failed'
       })
     } finally {
       setPicking(false)
@@ -142,32 +176,28 @@ export default function PluginsPage(): React.JSX.Element {
             {t('manager.refresh')}
           </Button>
           {desktop && (
-            <>
-              <Button disabled={disabled} onClick={() => void chooseFile()}>
-                <Download size={14} aria-hidden="true" />
-                {t('manager.install')}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={disabled || !gitUrl.trim()}
-                onClick={() =>
-                  setConfirmation({
-                    type: 'installGit',
-                    url: gitUrl.trim(),
-                    ...(gitRef.trim() ? { gitRef: gitRef.trim() } : {})
-                  })
-                }
-              >
-                {t('manager.installFromGit')}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={disabled || !developmentPath.trim()}
-                onClick={() => setConfirmation({ type: 'install', path: developmentPath.trim() })}
-              >
-                {t('manager.loadDevelopmentDirectory')}
-              </Button>
-            </>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button disabled={disabled}>
+                  <Download size={14} aria-hidden="true" />
+                  {t('manager.install')}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void chooseFile()}>
+                  <Download className="mr-2 size-4" aria-hidden="true" />
+                  {t('manager.installFromFile')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setGitDialogOpen(true)}>
+                  <GitBranch className="mr-2 size-4" aria-hidden="true" />
+                  {t('manager.installFromGit')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void chooseDevelopmentDirectory()}>
+                  <FolderOpen className="mr-2 size-4" aria-hidden="true" />
+                  {t('manager.loadDevelopmentDirectory')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       </header>
@@ -209,28 +239,6 @@ export default function PluginsPage(): React.JSX.Element {
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3">
-            {desktop && (
-              <div className="flex min-w-64 flex-1 gap-2">
-                <Input
-                  aria-label={t('manager.developmentPath')}
-                  placeholder={t('manager.developmentPath')}
-                  value={developmentPath}
-                  onChange={(event) => setDevelopmentPath(event.target.value)}
-                />
-                <Input
-                  aria-label={t('manager.gitUrl')}
-                  placeholder={t('manager.gitUrl')}
-                  value={gitUrl}
-                  onChange={(event) => setGitUrl(event.target.value)}
-                />
-                <Input
-                  aria-label={t('manager.gitRef')}
-                  placeholder={t('manager.gitRef')}
-                  value={gitRef}
-                  onChange={(event) => setGitRef(event.target.value)}
-                />
-              </div>
-            )}
             <div className="relative min-w-48 flex-1">
               <Search
                 size={15}
@@ -321,6 +329,46 @@ export default function PluginsPage(): React.JSX.Element {
           )}
         </>
       </div>
+      <Dialog open={gitDialogOpen} onOpenChange={setGitDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('manager.installFromGit')}</DialogTitle>
+            <DialogDescription>{t('manager.gitDialogDescription')}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input
+              aria-label={t('manager.gitUrl')}
+              placeholder={t('manager.gitUrl')}
+              value={gitUrl}
+              onChange={(event) => setGitUrl(event.target.value)}
+            />
+            <Input
+              aria-label={t('manager.gitRef')}
+              placeholder={t('manager.gitRef')}
+              value={gitRef}
+              onChange={(event) => setGitRef(event.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setGitDialogOpen(false)}>
+              {t('manager.cancel')}
+            </Button>
+            <Button
+              disabled={disabled || !gitUrl.trim()}
+              onClick={() => {
+                setGitDialogOpen(false)
+                setConfirmation({
+                  type: 'installGit',
+                  url: gitUrl.trim(),
+                  ...(gitRef.trim() ? { gitRef: gitRef.trim() } : {})
+                })
+              }}
+            >
+              {t('manager.continue')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <AlertDialog
         open={confirmation !== null}
         onOpenChange={(value) => !value && setConfirmation(null)}

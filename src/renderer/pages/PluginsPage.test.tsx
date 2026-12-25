@@ -10,7 +10,9 @@ import { usePluginsStore } from '@/stores/plugins-store'
 import PluginsPage from './PluginsPage'
 
 vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: vi.fn(() => true) }))
-vi.mock('@/lib/tauri-dialog-api', () => ({ tauriDialogApi: { selectFile: vi.fn() } }))
+vi.mock('@/lib/tauri-dialog-api', () => ({
+  tauriDialogApi: { selectFile: vi.fn(), selectDirectory: vi.fn() }
+}))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(async () => {}) }))
 vi.mock('@/features/plugins/PluginSettingsForm', () => ({
   PluginSettingsForm: ({ pluginId }: { pluginId: string }) => <div>Settings: {pluginId}</div>
@@ -21,6 +23,7 @@ vi.mock('@/lib/remote-access-credential', () => ({ isEmbeddedPluginHost: () => e
 
 const actions = {
   install: vi.fn(),
+  installGit: vi.fn(),
   setEnabled: vi.fn(),
   reload: vi.fn(),
   uninstall: vi.fn(),
@@ -76,6 +79,10 @@ beforeEach(() => {
     success: true,
     data: '/tmp/plugin.dylib'
   })
+  vi.mocked(tauriDialogApi.selectDirectory).mockResolvedValue({
+    success: true,
+    data: '/tmp/plugin-dev'
+  })
 })
 
 describe('PluginsPage', () => {
@@ -130,7 +137,8 @@ describe('PluginsPage', () => {
 
   it('filters a single native library and requires trust confirmation before install', async () => {
     show()
-    fireEvent.click(screen.getByRole('button', { name: 'manager.install' }))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'manager.install' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'manager.installFromFile' }))
     await screen.findByRole('alertdialog')
     expect(tauriDialogApi.selectFile).toHaveBeenCalledWith({
       filters: [{ name: 'manager.fileType', extensions: ['seplugin', 'dylib', 'so', 'dll'] }]
@@ -143,15 +151,36 @@ describe('PluginsPage', () => {
     expect(actions.install).toHaveBeenCalledWith('/tmp/plugin.dylib')
   })
 
+  it('groups file, Git and development-directory installs under one entry', async () => {
+    show()
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'manager.install' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'manager.installFromGit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'manager.gitUrl' }), {
+      target: { value: 'https://example.invalid/plugin.git' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'manager.continue' }))
+    await screen.findByRole('alertdialog')
+    fireEvent.click(screen.getByRole('button', { name: 'manager.confirm' }))
+    expect(actions.installGit).toHaveBeenCalledWith('https://example.invalid/plugin.git', undefined)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'manager.install' }), { button: 0 })
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'manager.loadDevelopmentDirectory' })
+    )
+    await waitFor(() => expect(tauriDialogApi.selectDirectory).toHaveBeenCalledExactlyOnceWith())
+    await screen.findByRole('alertdialog')
+  })
   it('does nothing when file selection is cancelled or trust is declined', async () => {
     vi.mocked(tauriDialogApi.selectFile).mockResolvedValueOnce({ success: true, data: null })
     show()
-    fireEvent.click(screen.getByRole('button', { name: 'manager.install' }))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'manager.install' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'manager.installFromFile' }))
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'manager.install' })).toBeEnabled()
     )
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'manager.install' }))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'manager.install' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'manager.installFromFile' }))
     await screen.findByRole('alertdialog')
     fireEvent.click(screen.getByRole('button', { name: 'manager.cancel' }))
     expect(actions.install).not.toHaveBeenCalled()
@@ -288,7 +317,8 @@ describe('PluginsPage', () => {
       error: 'bad picker'
     })
     show()
-    fireEvent.click(screen.getByRole('button', { name: 'manager.install' }))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'manager.install' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'manager.installFromFile' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('errors.generic')
     expect(screen.getByRole('button', { name: 'manager.install' })).toBeEnabled()
     expect(actions.install).not.toHaveBeenCalled()
