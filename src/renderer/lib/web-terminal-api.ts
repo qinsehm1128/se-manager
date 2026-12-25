@@ -648,8 +648,10 @@ export class WebTerminalClient {
   private dispatchData(terminalId: string, bytes: Uint8Array, replay = false): void {
     // Paint first so a slow sidecar cannot delay what the user sees.
     const primary = this.primaryDataHandlers.get(terminalId)
-    if (replay) primary?.(bytes, true)
-    else primary?.(bytes)
+    if (typeof primary === 'function') {
+      if (replay) primary(bytes, true)
+      else primary(bytes)
+    }
     for (const callback of this.dataSidecars) callback(terminalId, bytes)
   }
 
