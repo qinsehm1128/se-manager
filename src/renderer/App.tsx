@@ -3,12 +3,12 @@ import { useEffect } from 'react'
 import { RouterProvider } from 'react-router-dom'
 import { PortableAppEffects } from '@/app/PortableAppEffects'
 import { createPortableRouter } from '@/app/portable-router'
+import { DesktopAgentSleepGuard } from '@/components/DesktopAgentSleepGuard'
 import { DirectoryPicker } from '@/components/DirectoryPicker'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { FloatingDocPreview } from '@/components/editor/FloatingDocPreview'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
 import { RemoteDesktopBanner } from '@/components/RemoteDesktopBanner'
-import { DesktopAgentSleepGuard } from '@/components/settings/DesktopCapabilitiesSettings'
 import { Toaster as Sonner } from '@/components/ui/sonner'
 import { Toaster } from '@/components/ui/toaster'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -16,6 +16,7 @@ import { WhatsNewModal } from '@/components/WhatsNewModal'
 import { ConversationHostStatus } from '@/features/agent-session/conversation/ConversationHostStatus'
 import { ConversationRecoveryPanel } from '@/features/agent-session/conversation/ConversationRecoveryPanel'
 import { isPluginFloatingRoute, PluginFloatingHost } from '@/features/plugins/PluginFloatingHost'
+import { DesktopQuickTerminalHotkey } from '@/features/quick-terminal/DesktopQuickTerminalHotkey'
 import { useWhatsNew } from '@/hooks/use-whats-new'
 import { InAppConfirmHost } from '@/lib/in-app-confirm'
 import { isWindows } from '@/lib/platform'
@@ -82,6 +83,7 @@ function MainRoot(): React.JSX.Element {
             <ConversationHostStatus />
             <ConversationRecoveryPanel />
             <DesktopAgentSleepGuard />
+            <DesktopQuickTerminalHotkey navigate={router.navigate} />
             <Toaster />
             <Sonner />
             {/* In-app confirmations (never native NSAlert sheets: they deadlock macOS). */}

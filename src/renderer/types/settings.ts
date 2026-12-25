@@ -214,8 +214,6 @@ export interface AppSettings {
   acpPrewarm: boolean
   /** Desktop-only preference; the OS assertion is held only while an agent turn is active. */
   desktopPreventSleep: boolean
-  /** Desktop-only preference; actual login-item state is read from the OS. */
-  desktopStartAtLogin: boolean
   desktopQuickTerminalHotkey: string
 }
 
@@ -476,7 +474,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   acpPreferLocalNpmInstall: true,
   acpPrewarm: false,
   desktopPreventSleep: false,
-  desktopStartAtLogin: false,
   desktopQuickTerminalHotkey: ''
 }
 

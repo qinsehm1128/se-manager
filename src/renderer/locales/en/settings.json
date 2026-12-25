@@ -308,13 +308,10 @@
   "desktop": {
     "title": "Desktop",
     "startAtLogin": "Start at login",
-    "startAtLoginHint": "Open Se when you sign in. The real system state is used.",
     "preventSleep": "Prevent sleep while agents work",
-    "preventSleepHint": "Prevents idle sleep only while an agent turn is active.",
     "quickTerminalHotkey": "Quick terminal global hotkey",
-    "quickTerminalHotkeyHint": "Register, replace, or clear a system-wide shortcut.",
-    "save": "Save",
-    "clear": "Clear"
+    "unsupported": "Not supported on this platform",
+    "quickTerminalHotkeyModifierRequired": "Use at least one modifier key"
   },
   "updates": {
     "description": "Manage application updates and version information.",

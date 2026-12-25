@@ -3,12 +3,12 @@ import { useEffect } from 'react'
 import { RouterProvider } from 'react-router-dom'
 import { PortableAppEffects } from '@/app/PortableAppEffects'
 import { createPortableRouter } from '@/app/portable-router'
+import { DesktopAgentSleepGuard } from '@/components/DesktopAgentSleepGuard'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { FloatingDocPreview } from '@/components/editor/FloatingDocPreview'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
 import { BrandMigrationBanner } from '@/components/migration/BrandMigrationBanner'
 import { RemoteDesktopBanner } from '@/components/RemoteDesktopBanner'
-import { DesktopAgentSleepGuard } from '@/components/settings/DesktopCapabilitiesSettings'
 import { Toaster as Sonner } from '@/components/ui/sonner'
 import { Toaster } from '@/components/ui/toaster'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -16,6 +16,7 @@ import { WhatsNewModal } from '@/components/WhatsNewModal'
 import { ConversationHostStatus } from '@/features/agent-session/conversation/ConversationHostStatus'
 import { ConversationRecoveryPanel } from '@/features/agent-session/conversation/ConversationRecoveryPanel'
 import { isPluginFloatingRoute, PluginFloatingHost } from '@/features/plugins/PluginFloatingHost'
+import { DesktopQuickTerminalHotkey } from '@/features/quick-terminal/DesktopQuickTerminalHotkey'
 import { useCliCapture } from '@/hooks/use-cli-capture'
 import { usePreventDevToolsShortcuts } from '@/hooks/use-prevent-devtools-shortcuts'
 import { useWhatsNew } from '@/hooks/use-whats-new'
@@ -72,6 +73,7 @@ function MainRoot(): React.JSX.Element {
             <ConversationHostStatus />
             <ConversationRecoveryPanel />
             <DesktopAgentSleepGuard />
+            <DesktopQuickTerminalHotkey navigate={router.navigate} />
             {/* Desktop-only: legacy brand data lives on the local disk / keychain.
                 Renders nothing until the host reports something to merge. */}
             <BrandMigrationBanner />

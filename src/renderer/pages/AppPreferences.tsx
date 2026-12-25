@@ -405,20 +405,23 @@ const APP_PREF_SEARCH_DEFS = [
   },
   {
     categoryId: 'behavior',
+    desktopOnly: true,
     labelKey: 'desktop.startAtLogin',
-    descriptionKey: 'desktop.startAtLoginHint',
+    descriptionKey: 'desktop.startAtLogin',
     keywords: ['login', 'startup', 'autostart', 'launch', '开机', '登录']
   },
   {
     categoryId: 'behavior',
+    desktopOnly: true,
     labelKey: 'desktop.preventSleep',
-    descriptionKey: 'desktop.preventSleepHint',
+    descriptionKey: 'desktop.preventSleep',
     keywords: ['sleep', 'idle', 'agent', '休眠', '防休眠']
   },
   {
-    categoryId: 'shortcuts',
+    categoryId: 'behavior',
+    desktopOnly: true,
     labelKey: 'desktop.quickTerminalHotkey',
-    descriptionKey: 'desktop.quickTerminalHotkeyHint',
+    descriptionKey: 'desktop.quickTerminalHotkey',
     keywords: ['global', 'hotkey', 'quick terminal', '快捷终端', '全局热键']
   },
   {

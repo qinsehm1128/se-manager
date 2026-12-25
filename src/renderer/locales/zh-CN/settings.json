@@ -308,13 +308,10 @@
   "desktop": {
     "title": "桌面",
     "startAtLogin": "登录时启动",
-    "startAtLoginHint": "登录后打开 Se，以系统实际状态为准。",
     "preventSleep": "Agent 工作时防休眠",
-    "preventSleepHint": "仅在 Agent 工作时阻止空闲休眠。",
     "quickTerminalHotkey": "快捷终端全局热键",
-    "quickTerminalHotkeyHint": "注册、更换或清除系统级快捷键。",
-    "save": "保存",
-    "clear": "清除"
+    "unsupported": "当前平台不支持",
+    "quickTerminalHotkeyModifierRequired": "至少使用一个修饰键"
   },
   "updates": {
     "description": "管理应用更新和版本信息。",

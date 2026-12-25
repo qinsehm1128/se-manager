@@ -1,172 +1,148 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ShortcutRecorder } from '@/components/ShortcutRecorder'
 import { SettingsGroup, SettingsRow } from '@/components/settings/SettingsGroup'
 import { Switch } from '@/components/ui/switch'
-import { useAcpStore } from '@/features/agent-session/stores/acp-store'
 import { useUpdateAppSetting } from '@/hooks/use-app-settings'
 import { desktopCapabilitiesApi } from '@/lib/desktop-capabilities-api'
+import { logFrontendError } from '@/lib/log-api'
+import { isMac } from '@/lib/platform'
 import { isTauriContext } from '@/lib/tauri-runtime'
-import { useAppSettings, useAppSettingsStore } from '@/stores/app-settings-store'
+import { useAppSettings } from '@/stores/app-settings-store'
+import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { DEFAULT_APP_SETTINGS } from '@/types/settings'
 
-/** Keeps the OS assertion aligned with all active ACP turns. */
-export function DesktopAgentSleepGuard(): null {
-  useEffect(() => {
-    if (!isTauriContext()) return
-    let last = false
-    const sync = (): void => {
-      const enabled = useAppSettingsStore.getState().settings.desktopPreventSleep
-      const active =
-        enabled &&
-        Object.values(useAcpStore.getState().sessions).some((session) => session.activeTurn)
-      if (active === last) return
-      last = active
-      void desktopCapabilitiesApi.setAgentSleepPrevention(active).catch(() => undefined)
-    }
-    sync()
-    const unsubscribe = useAcpStore.subscribe(sync)
-    return () => {
-      unsubscribe()
-      if (last) void desktopCapabilitiesApi.setAgentSleepPrevention(false).catch(() => undefined)
-    }
-  }, [])
-  return null
+const modifiers: Record<string, string> = {
+  ctrl: 'Control',
+  cmd: 'Super',
+  alt: 'Alt',
+  shift: 'Shift'
 }
 
-export function DesktopCapabilitiesSettings(): React.JSX.Element {
+function toRecorderKey(shortcut: string): string {
+  return shortcut
+    .toLowerCase()
+    .split('+')
+    .map((key) => {
+      if (key === 'super' || key === 'command') return 'cmd'
+      if (key === 'commandorcontrol' || key === 'cmdorctrl') return isMac ? 'cmd' : 'ctrl'
+      if (key === 'control') return 'ctrl'
+      if (key === 'option') return 'alt'
+      return key.replace(/^(?:key|digit)([a-z0-9])$/, '$1')
+    })
+    .join('+')
+}
+
+function toTauriShortcut(shortcut: string): string | null {
+  const parts = shortcut.split('+')
+  const key = parts.pop()
+  if (!key || !parts.length || !parts.every((part) => modifiers[part])) return null
+  return [...parts.map((part) => modifiers[part]), key.length === 1 ? key.toUpperCase() : key].join(
+    '+'
+  )
+}
+
+export function DesktopCapabilitiesSettings(): React.JSX.Element | null {
   const { t } = useTranslation('settings')
   const settings = useAppSettings()
+  const shortcuts = useKeyboardShortcutsStore((state) => state.shortcuts)
   const updateSetting = useUpdateAppSetting()
-  const [autostart, setAutostart] = useState(false)
-  const [sleep, setSleep] = useState(settings.desktopPreventSleep)
-  const [hotkey, setHotkey] = useState('')
+  const [autostart, setAutostart] = useState<boolean | null>(null)
+  const [sleepSupported, setSleepSupported] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const hotkey = settings.desktopQuickTerminalHotkey
+
+  const report = useCallback((reason: unknown): void => {
+    const message = reason instanceof Error ? reason.message : String(reason)
+    void logFrontendError({ level: 'warn', source: 'DesktopCapabilitiesSettings', message })
+    setError(message)
+  }, [])
 
   useEffect(() => {
     if (!isTauriContext()) return
-    void Promise.all([desktopCapabilitiesApi.autostartEnabled(), desktopCapabilitiesApi.state()])
-      .then(([login, state]) => {
-        setAutostart(login)
-        setSleep(state.agentSleepPrevention)
-        const configured =
-          settings.desktopQuickTerminalHotkey || state.quickTerminalGlobalHotkey || ''
-        setHotkey(configured)
-        if (configured && !state.quickTerminalGlobalHotkey) {
-          void desktopCapabilitiesApi.setQuickTerminalHotkey(configured).catch(() => undefined)
-        }
-      })
-      .catch((reason: unknown) =>
-        setError(reason instanceof Error ? reason.message : String(reason))
-      )
-  }, [settings.desktopQuickTerminalHotkey])
+    void desktopCapabilitiesApi.autostartEnabled().then(setAutostart).catch(report)
+    void desktopCapabilitiesApi
+      .state()
+      .then((state) => setSleepSupported(state.agentSleepSupported))
+      .catch(report)
+  }, [report])
+
+  if (!isTauriContext()) return null
 
   const toggleAutostart = async (enabled: boolean): Promise<void> => {
+    setError(null)
+    setAutostart(null)
     try {
-      setError(null)
       setAutostart(await desktopCapabilitiesApi.setAutostart(enabled))
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
-      try {
-        setAutostart(await desktopCapabilitiesApi.autostartEnabled())
-      } catch {
-        setAutostart(false)
-      }
+      report(reason)
+      await desktopCapabilitiesApi.autostartEnabled().then(setAutostart).catch(report)
     }
   }
 
-  const toggleSleep = async (enabled: boolean): Promise<void> => {
+  const toggleSleep = (enabled: boolean): void => {
+    setError(null)
+    void updateSetting('desktopPreventSleep', enabled).catch(report)
+  }
+
+  const updateHotkey = async (value: string): Promise<void> => {
+    const shortcut = toTauriShortcut(value)
+    if (value && !shortcut) {
+      setError(t('desktop.quickTerminalHotkeyModifierRequired'))
+      return
+    }
+    setError(null)
     try {
-      setError(null)
-      await updateSetting('desktopPreventSleep', enabled)
-      const state = await desktopCapabilitiesApi.setAgentSleepPrevention(enabled)
-      setSleep(state.agentSleepPrevention)
+      await desktopCapabilitiesApi.setQuickTerminalHotkey(shortcut)
+      await updateSetting('desktopQuickTerminalHotkey', shortcut ?? '')
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
-      await updateSetting('desktopPreventSleep', false)
-      setSleep(false)
+      report(reason)
     }
   }
-
-  const saveHotkey = async (): Promise<void> => {
-    try {
-      setError(null)
-      const state = await desktopCapabilitiesApi.setQuickTerminalHotkey(hotkey.trim() || null)
-      setHotkey(state.quickTerminalGlobalHotkey ?? '')
-      await updateSetting('desktopQuickTerminalHotkey', state.quickTerminalGlobalHotkey ?? '')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
-    }
-  }
-
-  const resetSleep =
-    sleep === DEFAULT_APP_SETTINGS.desktopPreventSleep
-      ? undefined
-      : () => void toggleSleep(DEFAULT_APP_SETTINGS.desktopPreventSleep)
+  const resetHotkey = (): void => void updateHotkey(DEFAULT_APP_SETTINGS.desktopQuickTerminalHotkey)
 
   return (
     <SettingsGroup title={t('desktop.title')}>
-      <SettingsRow label={t('desktop.startAtLogin')} hint={t('desktop.startAtLoginHint')}>
+      <SettingsRow label={t('desktop.startAtLogin')}>
         <Switch
-          checked={autostart}
-          disabled={!isTauriContext()}
+          checked={autostart ?? false}
+          disabled={import.meta.env.DEV || autostart === null}
           aria-label={t('desktop.startAtLogin')}
           onCheckedChange={(value) => void toggleAutostart(value)}
         />
       </SettingsRow>
       <SettingsRow
         label={t('desktop.preventSleep')}
-        hint={t('desktop.preventSleepHint')}
-        onReset={resetSleep}
+        hint={sleepSupported === false ? t('desktop.unsupported') : undefined}
+        onReset={
+          settings.desktopPreventSleep === DEFAULT_APP_SETTINGS.desktopPreventSleep
+            ? undefined
+            : () => toggleSleep(DEFAULT_APP_SETTINGS.desktopPreventSleep)
+        }
       >
         <Switch
-          checked={sleep}
-          disabled={!isTauriContext()}
+          checked={settings.desktopPreventSleep}
+          disabled={!sleepSupported}
           aria-label={t('desktop.preventSleep')}
-          onCheckedChange={(value) => void toggleSleep(value)}
+          onCheckedChange={toggleSleep}
         />
       </SettingsRow>
       <SettingsRow
         label={t('desktop.quickTerminalHotkey')}
-        hint={t('desktop.quickTerminalHotkeyHint')}
+        onReset={hotkey ? resetHotkey : undefined}
       >
-        <div className="flex items-center gap-2">
-          <input
-            className="h-8 w-40 rounded-md border border-input bg-secondary/35 px-2 text-xs"
-            value={hotkey}
-            disabled={!isTauriContext()}
-            placeholder="CommandOrControl+Alt+T"
-            role="combobox"
-            aria-label={t('desktop.quickTerminalHotkey')}
-            onChange={(event) => setHotkey(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') void saveHotkey()
-            }}
-          />
-          <button
-            type="button"
-            className="text-xs text-primary"
-            disabled={!isTauriContext()}
-            onClick={() => void saveHotkey()}
-          >
-            {t('desktop.save')}
-          </button>
-          <button
-            type="button"
-            className="text-xs text-muted-foreground"
-            disabled={!isTauriContext() || !hotkey}
-            onClick={() => {
-              setHotkey('')
-              void desktopCapabilitiesApi
-                .setQuickTerminalHotkey(null)
-                .then(() => updateSetting('desktopQuickTerminalHotkey', ''))
-                .catch((reason) =>
-                  setError(reason instanceof Error ? reason.message : String(reason))
-                )
-            }}
-          >
-            {t('desktop.clear')}
-          </button>
-        </div>
+        <ShortcutRecorder
+          shortcut={{
+            id: 'quickTerminalGlobalHotkey',
+            label: t('desktop.quickTerminalHotkey'),
+            description: '',
+            defaultKey: toRecorderKey(hotkey)
+          }}
+          allShortcuts={shortcuts}
+          onUpdate={(_id, value) => void updateHotkey(value)}
+          onReset={resetHotkey}
+          variant="inline"
+        />
       </SettingsRow>
       {error ? (
         <div role="alert" className="px-4 py-2 text-xs text-destructive">

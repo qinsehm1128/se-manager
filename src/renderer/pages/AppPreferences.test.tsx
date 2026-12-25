@@ -1075,6 +1075,26 @@ describe('AppPreferences updates and runtime grouping', () => {
     }
   })
 
+  it.each([
+    true,
+    false
+  ])('indexes desktop rows under behavior only on desktop (%s)', async (desktop) => {
+    const { i18n, search } = await renderHostPage({ desktop })
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'autostart' } })
+    const index = search.mock.calls.at(-1)?.[1]
+    expect(index).toBeDefined()
+    for (const key of [
+      'desktop.startAtLogin',
+      'desktop.preventSleep',
+      'desktop.quickTerminalHotkey'
+    ] as const) {
+      const label = i18n.t(key, { ns: 'settings' })
+      expect(
+        index?.filter((entry) => entry.label === label).map((entry) => entry.categoryId)
+      ).toEqual(desktop ? ['behavior'] : [])
+    }
+  })
+
   it('lists data migration without privacy when only data migration is available', async () => {
     const { container } = await renderHostPage({ platform: 'Linux x86_64' })
     expect(container.querySelector('[data-settings-section="privacy"]')).not.toBeInTheDocument()

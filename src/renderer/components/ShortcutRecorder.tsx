@@ -17,7 +17,7 @@ interface ShortcutRecorderProps {
   allShortcuts: KeyboardShortcutsConfig
   onUpdate: (id: string, customKey: string) => void
   onReset: (id: string) => void
-  variant?: 'default' | 'compact'
+  variant?: 'default' | 'compact' | 'inline'
   /** Conflicts of the saved key, from `detectShortcutConflicts`. */
   conflicts?: ShortcutConflict[]
 }
@@ -161,7 +161,9 @@ export function ShortcutRecorder({
   const shortcutDescription = t(`shortcuts.items.${shortcut.id}.description`, {
     defaultValue: shortcut.description
   })
-  const keyLabel = displayKey ? formatKeyForDisplay(displayKey) : t('shortcuts.unbound')
+  const keyLabel = displayKey
+    ? formatKeyForDisplay(displayKey, variant === 'inline')
+    : t('shortcuts.unbound')
   const conflictMessage = (item: ShortcutConflict) =>
     item.kind === 'duplicate'
       ? t('shortcuts.conflict', {
@@ -298,16 +300,18 @@ export function ShortcutRecorder({
     }
   }, [isRecording, handleKeyDown])
 
-  if (variant === 'compact') {
+  if (variant === 'compact' || variant === 'inline') {
     return (
       <div className="rounded-md px-2 py-1.5 hover:bg-secondary/40">
         <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-medium text-secondary-foreground">
-              {shortcutLabel}
+          {variant !== 'inline' && (
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-medium text-secondary-foreground">
+                {shortcutLabel}
+              </div>
+              <div className="truncate text-2xs text-muted-foreground">{shortcutDescription}</div>
             </div>
-            <div className="truncate text-2xs text-muted-foreground">{shortcutDescription}</div>
-          </div>
+          )}
 
           {isCustomized && (
             <button
@@ -321,7 +325,7 @@ export function ShortcutRecorder({
             </button>
           )}
 
-          {activeKey.length > 0 && (
+          {variant !== 'inline' && activeKey.length > 0 && (
             <button
               type="button"
               onClick={handleUnbind}
