@@ -2,15 +2,21 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { resumePlanMock, resumeSpawnMock, terminalResumeMock, terminalSpawnMock, terminalTerminateMock, logErrorMock } =
-  vi.hoisted(() => ({
-    resumePlanMock: vi.fn(),
-    resumeSpawnMock: vi.fn(),
-    terminalResumeMock: vi.fn(),
-    terminalSpawnMock: vi.fn(),
-    terminalTerminateMock: vi.fn(),
-    logErrorMock: vi.fn()
-  }))
+const {
+  resumePlanMock,
+  resumeSpawnMock,
+  terminalResumeMock,
+  terminalSpawnMock,
+  terminalTerminateMock,
+  logErrorMock
+} = vi.hoisted(() => ({
+  resumePlanMock: vi.fn(),
+  resumeSpawnMock: vi.fn(),
+  terminalResumeMock: vi.fn(),
+  terminalSpawnMock: vi.fn(),
+  terminalTerminateMock: vi.fn(),
+  logErrorMock: vi.fn()
+}))
 
 vi.mock('@/lib/agent-hooks-api', () => ({
   agentHooksApi: {
@@ -72,7 +78,11 @@ describe('PaneContent — disconnected/missing cards close & recovery', () => {
       cleanupRecoveries: {}
     })
     useWorkspaceStore.getState().resetLayout()
-    terminalTerminateMock.mockResolvedValue({ success: false, code: 'TERMINAL_GONE', error: 'gone' })
+    terminalTerminateMock.mockResolvedValue({
+      success: false,
+      code: 'TERMINAL_GONE',
+      error: 'gone'
+    })
   })
 
   afterEach(() => {

@@ -302,7 +302,9 @@ describe('acp-store lazy ACP start', () => {
       state.messages[sessionId].some(
         (message) =>
           message.role === 'user' &&
-          message.blocks.some((block) => block.type === 'text' && block.text === 'first live message')
+          message.blocks.some(
+            (block) => block.type === 'text' && block.text === 'first live message'
+          )
       )
     ).toBe(true)
   })

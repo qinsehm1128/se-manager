@@ -1963,82 +1963,85 @@ describe('terminal-store', () => {
   })
 
   describe('terminateTerminalResource & restartTerminalResource on dead/gone terminals', () => {
-    it.each(['TERMINAL_GONE', 'TERMINAL_NOT_FOUND', 'NOT_FOUND', 'PTY_NOT_FOUND'] as const)(
-      'retires the only terminal and clears cleanupRecoveries when terminate returns %s',
-      async (goneCode) => {
-        useTerminalStore.setState({
-          terminals: [
-            {
-              id: 'only-term',
-              name: 'Disconnected',
-              projectId: '1',
-              shell: 'bash',
-              ptyId: 'pty-gone',
-              healthStatus: 'disconnected',
-              output: []
-            }
-          ],
-          activeTerminalId: 'only-term',
-          ptyIdIndex: new Map([['pty-gone', 'only-term']]),
-          cleanupRecoveries: {
-            'pty-gone': {
-              terminalId: 'pty-gone',
-              primaryCode: 'TERMINATE_FAILED',
-              cleanupStage: 'kill',
-              retrying: false,
-              retryFailed: false
-            }
+    it.each([
+      'TERMINAL_GONE',
+      'TERMINAL_NOT_FOUND',
+      'NOT_FOUND',
+      'PTY_NOT_FOUND'
+    ] as const)('retires the only terminal and clears cleanupRecoveries when terminate returns %s', async (goneCode) => {
+      useTerminalStore.setState({
+        terminals: [
+          {
+            id: 'only-term',
+            name: 'Disconnected',
+            projectId: '1',
+            shell: 'bash',
+            ptyId: 'pty-gone',
+            healthStatus: 'disconnected',
+            output: []
           }
-        })
-        vi.mocked(terminalApi.terminate).mockResolvedValueOnce({
-          success: false,
-          code: goneCode,
-          error: 'gone'
-        })
+        ],
+        activeTerminalId: 'only-term',
+        ptyIdIndex: new Map([['pty-gone', 'only-term']]),
+        cleanupRecoveries: {
+          'pty-gone': {
+            terminalId: 'pty-gone',
+            primaryCode: 'TERMINATE_FAILED',
+            cleanupStage: 'kill',
+            retrying: false,
+            retryFailed: false
+          }
+        }
+      })
+      vi.mocked(terminalApi.terminate).mockResolvedValueOnce({
+        success: false,
+        code: goneCode,
+        error: 'gone'
+      })
 
-        await expect(
-          useTerminalStore.getState().terminateTerminalResource('only-term')
-        ).resolves.toBe(true)
+      await expect(
+        useTerminalStore.getState().terminateTerminalResource('only-term')
+      ).resolves.toBe(true)
 
-        const state = useTerminalStore.getState()
-        expect(state.terminals).toEqual([])
-        expect(state.activeTerminalId).toBe('')
-        expect(state.ptyIdIndex.has('pty-gone')).toBe(false)
-        expect(state.cleanupRecoveries['pty-gone']).toBeUndefined()
-      }
-    )
+      const state = useTerminalStore.getState()
+      expect(state.terminals).toEqual([])
+      expect(state.activeTerminalId).toBe('')
+      expect(state.ptyIdIndex.has('pty-gone')).toBe(false)
+      expect(state.cleanupRecoveries['pty-gone']).toBeUndefined()
+    })
 
-    it.each(['disconnected', 'crashed', 'exited'] as const)(
-      'retires a %s terminal even when terminate returns a generic error',
-      async (healthStatus) => {
-        useTerminalStore.setState({
-          terminals: [
-            {
-              id: 'dead-term',
-              name: 'Dead',
-              projectId: '1',
-              shell: 'bash',
-              ptyId: 'pty-dead',
-              healthStatus,
-              output: []
-            }
-          ],
-          activeTerminalId: 'dead-term',
-          ptyIdIndex: new Map([['pty-dead', 'dead-term']]),
-          cleanupRecoveries: {}
-        })
-        vi.mocked(terminalApi.terminate).mockResolvedValueOnce({
-          success: false,
-          code: 'IPC_ERROR',
-          error: 'backend unreachable'
-        })
+    it.each([
+      'disconnected',
+      'crashed',
+      'exited'
+    ] as const)('retires a %s terminal even when terminate returns a generic error', async (healthStatus) => {
+      useTerminalStore.setState({
+        terminals: [
+          {
+            id: 'dead-term',
+            name: 'Dead',
+            projectId: '1',
+            shell: 'bash',
+            ptyId: 'pty-dead',
+            healthStatus,
+            output: []
+          }
+        ],
+        activeTerminalId: 'dead-term',
+        ptyIdIndex: new Map([['pty-dead', 'dead-term']]),
+        cleanupRecoveries: {}
+      })
+      vi.mocked(terminalApi.terminate).mockResolvedValueOnce({
+        success: false,
+        code: 'IPC_ERROR',
+        error: 'backend unreachable'
+      })
 
-        await expect(
-          useTerminalStore.getState().terminateTerminalResource('dead-term')
-        ).resolves.toBe(true)
-        expect(useTerminalStore.getState().terminals).toEqual([])
-      }
-    )
+      await expect(
+        useTerminalStore.getState().terminateTerminalResource('dead-term')
+      ).resolves.toBe(true)
+      expect(useTerminalStore.getState().terminals).toEqual([])
+    })
 
     it('keeps a live running terminal open when terminate genuinely fails', async () => {
       useTerminalStore.setState({
@@ -2099,12 +2102,17 @@ describe('terminal-store', () => {
       })
       vi.mocked(terminalApi.spawn).mockResolvedValueOnce({
         success: true,
-        data: { id: 'pty-fresh', claim: 'fresh-claim', shell: 'zsh', cwd: '/projects/demo' } as never
+        data: {
+          id: 'pty-fresh',
+          claim: 'fresh-claim',
+          shell: 'zsh',
+          cwd: '/projects/demo'
+        } as never
       })
 
-      await expect(
-        useTerminalStore.getState().restartTerminalResource('disc-term')
-      ).resolves.toBe(true)
+      await expect(useTerminalStore.getState().restartTerminalResource('disc-term')).resolves.toBe(
+        true
+      )
 
       const updated = useTerminalStore.getState().terminals.find((t) => t.id === 'disc-term')
       expect(updated?.ptyId).toBe('pty-fresh')
@@ -2118,7 +2126,12 @@ describe('terminal-store', () => {
   describe('displayModeByPtyId global persistence', () => {
     it('tracks display mode changes globally via singleton listener and cleans up on exit or close', () => {
       let emitDisplayMode:
-        | ((event: { terminalId: string; mode: 'desktop' | 'phone'; cols: number; rows: number }) => void)
+        | ((event: {
+            terminalId: string
+            mode: 'desktop' | 'phone'
+            cols: number
+            rows: number
+          }) => void)
         | undefined
       let emitExit: ((ptyId: string, code: number) => void) | undefined
       vi.mocked(terminalApi.onDisplayModeChanged!).mockImplementation((cb) => {

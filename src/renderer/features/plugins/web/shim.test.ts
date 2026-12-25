@@ -290,7 +290,12 @@ describe('classic se-plugin-ui shim in jsdom with fake parent', () => {
     const capMsg = last()
     expect(capMsg.method).toBe('host.capabilities')
     expect(capMsg.params).toEqual({ group: 'A' })
-    receive({ type: 'response', requestId: capMsg.requestId, ok: true, result: { capabilities: [] } })
+    receive({
+      type: 'response',
+      requestId: capMsg.requestId,
+      ok: true,
+      result: { capabilities: [] }
+    })
     await expect(capReq).resolves.toEqual({ capabilities: [] })
 
     const invReq = api.host.invoke('se.projects.list', realm({}))

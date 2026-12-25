@@ -3951,7 +3951,9 @@ describe('acp-store', () => {
       }
       return Promise.resolve(undefined)
     })
-    const opening = useAcpStore.getState().openHistorySession('s-conv-closed', { requireLive: true })
+    const opening = useAcpStore
+      .getState()
+      .openHistorySession('s-conv-closed', { requireLive: true })
     await vi.waitFor(() => {
       expect(useAcpStore.getState().messages['s-conv-closed']?.[0]?.id).toBe('m-saved')
     })
@@ -4439,7 +4441,9 @@ describe('acp-store', () => {
     const previousLanguage = i18n.language
     try {
       await i18n.changeLanguage('zh-CN')
-      await expect(useAcpStore.getState().openHistorySession('s-load', { requireLive: true })).rejects.toBeDefined()
+      await expect(
+        useAcpStore.getState().openHistorySession('s-load', { requireLive: true })
+      ).rejects.toBeDefined()
       // transcript was restored (not the partial replay) and the error surfaced
       const messages = useAcpStore.getState().messages['s-load']
       expect(messages).toHaveLength(1)
@@ -4561,7 +4565,9 @@ describe('acp-store', () => {
       throw new Error('load boom')
     })
     // Must resolve (not reject) so callers do not toast after an intentional delete.
-    await expect(useAcpStore.getState().openHistorySession('s-del-fail', { requireLive: true })).resolves.toBeUndefined()
+    await expect(
+      useAcpStore.getState().openHistorySession('s-del-fail', { requireLive: true })
+    ).resolves.toBeUndefined()
     expect(useAcpStore.getState().sessions['s-del-fail']).toBeUndefined()
     // Delete frees transcript maps; the failure path must not resurrect them
     // or leave a partial mid-load replay resident in the WebView heap.

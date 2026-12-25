@@ -2067,7 +2067,9 @@ function writeAgentOptionsCache(
       configOptions:
         patch.configOptions !== undefined ? patch.configOptions : (prev?.configOptions ?? []),
       promptCapabilities:
-        patch.promptCapabilities !== undefined ? patch.promptCapabilities : prev?.promptCapabilities,
+        patch.promptCapabilities !== undefined
+          ? patch.promptCapabilities
+          : prev?.promptCapabilities,
       updatedAt: Date.now()
     }
     // Avoid writing empty shells that would look like a real cache hit.

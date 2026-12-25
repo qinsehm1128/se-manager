@@ -32,7 +32,9 @@ const {
   // the value with a `satisfies AcpSession` check.
   sessionRef: { current: null as object | null },
   messagesRef: { current: [] as Array<Record<string, unknown>> },
-  indexRef: { current: [] as Array<{ id: string; agentConfigId?: string; conversationId?: string }> },
+  indexRef: {
+    current: [] as Array<{ id: string; agentConfigId?: string; conversationId?: string }>
+  },
   openingRef: { current: {} as Record<string, true> },
   backfillRef: {
     current: {} as Record<
