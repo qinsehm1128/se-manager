@@ -15,6 +15,7 @@ export const EDITOR_REVEAL_LINE_EVENT = 'se:reveal-line'
 export interface EditorRevealLineDetail {
   filePath: string
   lineNumber: number
+  column?: number
   searchTerm?: string
 }
 

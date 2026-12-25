@@ -206,7 +206,7 @@ export function CodeEditor({
     const pending = (window as unknown as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL]
 
     if (pending && pending.filePath === filePath && isVisible && view) {
-      scrollToLine(pending.lineNumber, pending.searchTerm)
+      scrollToLine(pending.lineNumber, pending.searchTerm, pending.column)
       lastAppliedLineRef.current = pending.lineNumber
       pendingRevealLineRef.current = null
       pendingRevealTermRef.current = undefined
@@ -217,6 +217,7 @@ export function CodeEditor({
       const customEvent = event as CustomEvent<{
         filePath: string
         lineNumber: number
+        column?: number
         searchTerm?: string
       }>
       if (!customEvent.detail) return
@@ -228,7 +229,9 @@ export function CodeEditor({
         return
       }
 
-      scrollToLine(customEvent.detail.lineNumber, customEvent.detail.searchTerm)
+      const { lineNumber, searchTerm, column } = customEvent.detail
+      if (column) scrollToLine(lineNumber, searchTerm, column)
+      else scrollToLine(lineNumber, searchTerm)
       lastAppliedLineRef.current = customEvent.detail.lineNumber
       pendingRevealLineRef.current = null
       pendingRevealTermRef.current = undefined

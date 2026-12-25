@@ -134,7 +134,7 @@ interface UseCodeMirrorResult {
   isReady: boolean
   setContent: (content: string) => void
   flushPendingContent: () => void
-  scrollToLine: (lineNumber: number, highlightTerm?: string) => void
+  scrollToLine: (lineNumber: number, highlightTerm?: string, column?: number) => void
   restoreViewState: (lineNumber: number, column: number, scrollTop: number) => void
   getVisibleLineRange: () => VisibleLineRange | null
 }
@@ -414,7 +414,7 @@ export function useCodeMirror(
     isExternalUpdate.current = false
   }, [])
 
-  const scrollToLine = useCallback((lineNumber: number, highlightTerm?: string) => {
+  const scrollToLine = useCallback((lineNumber: number, highlightTerm?: string, column = 1) => {
     const view = viewRef.current
     if (!view) return
 
@@ -433,11 +433,11 @@ export function useCodeMirror(
             anchor: line.from + matchIndex,
             head: line.from + matchIndex + normalizedHighlight.length
           }
-        : { anchor: line.from }
+        : { anchor: Math.min(line.to, line.from + Math.max(0, column - 1)) }
 
     view.dispatch({
       selection,
-      effects: EditorView.scrollIntoView(line.from, {
+      effects: EditorView.scrollIntoView(selection.anchor, {
         y: 'center',
         yMargin: 48
       })
