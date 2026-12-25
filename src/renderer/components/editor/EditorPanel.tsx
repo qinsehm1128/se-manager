@@ -37,7 +37,7 @@ function DiskFilePreview({
   filePath: string
   version: number
 }): React.JSX.Element {
-  return kind === 'image' ? (
+  return kind === 'image' || kind === 'pdf' || kind === 'archive' ? (
     <FilePreview kind={kind} filePath={filePath} version={version} />
   ) : (
     <FilePreview kind={kind} src={previewSourceUrl(filePath, version)} filePath={filePath} />

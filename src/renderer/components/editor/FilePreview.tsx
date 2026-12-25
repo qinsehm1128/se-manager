@@ -1,5 +1,5 @@
 import { Maximize, Scan } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { Button } from '@/components/ui/button'
@@ -15,6 +15,13 @@ interface FilePreviewProps {
   filePath?: string
   version?: number
 }
+
+const PdfPreview = lazy(() =>
+  import('./PdfPreview').then((module) => ({ default: module.PdfPreview }))
+)
+const ArchivePreview = lazy(() =>
+  import('./ArchivePreview').then((module) => ({ default: module.ArchivePreview }))
+)
 
 const CHECKERBOARD_STYLE = {
   backgroundImage: 'repeating-conic-gradient(hsl(var(--muted)) 0% 25%, transparent 0% 50%)',
@@ -77,10 +84,30 @@ export function FilePreview(props: FilePreviewProps): React.JSX.Element {
     >
       {props.kind === 'image' && props.filePath ? (
         <ImageFileSession filePath={props.filePath} />
+      ) : props.kind === 'pdf' && props.filePath ? (
+        <Suspense fallback={<PreviewLoadingFallback />}>
+          <PdfPreview filePath={props.filePath} />
+        </Suspense>
+      ) : props.kind === 'archive' && props.filePath ? (
+        <Suspense fallback={<PreviewLoadingFallback />}>
+          <ArchivePreview filePath={props.filePath} />
+        </Suspense>
       ) : (
         <PreviewSession {...props} />
       )}
     </ErrorBoundary>
+  )
+}
+
+function PreviewLoadingFallback(): React.JSX.Element {
+  const { t } = useTranslation('settings')
+  return (
+    <div
+      role="status"
+      className="flex h-full items-center justify-center text-sm text-muted-foreground"
+    >
+      {t('editor.loading')}
+    </div>
   )
 }
 

@@ -1312,7 +1312,7 @@ function DocumentBody({
   const previewKind = getPreviewKind(filePath)
 
   if (isDiskPreview(previewKind) && previewKind) {
-    return previewKind === 'image' ? (
+    return previewKind === 'image' || previewKind === 'pdf' || previewKind === 'archive' ? (
       <FilePreview kind={previewKind} filePath={filePath} version={file.lastModified} />
     ) : (
       <FilePreview

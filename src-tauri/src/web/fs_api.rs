@@ -115,6 +115,13 @@ pub struct PathQuery {
     pub path: String,
 }
 
+/// `GET /fs/archive/entry?path=...&entry=...` query.
+#[derive(Debug, Deserialize)]
+pub struct ArchiveEntryQuery {
+    pub path: String,
+    pub entry: String,
+}
+
 /// `POST /git/init` body: `{ "cwd": "..." }`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -777,6 +784,203 @@ pub async fn image(
         )
             .into_response(),
     }
+}
+
+/// `GET /fs/pdf?path=...` — bounded binary PDF preview.
+/// Shares `/fs/image` provenance/project-boundary policy and typed JSON errors.
+pub async fn pdf(
+    State(state): State<AppState>,
+    axum::Extension(provenance): axum::Extension<IngressProvenance>,
+    Query(q): Query<PathQuery>,
+) -> axum::response::Response {
+    let path = match resolve_request_path(Path::new(&q.path)) {
+        Ok(path) => path,
+        Err((error, code)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(IpcBody::<()>::err(error, code)),
+            )
+                .into_response()
+        }
+    };
+    if let Some(forbidden) = check_project_boundary::<()>(&state, provenance, &path) {
+        return (StatusCode::FORBIDDEN, Json(forbidden)).into_response();
+    }
+    if !super::document_preview::is_pdf_path(Path::new(&q.path)) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(IpcBody::<()>::err(
+                "File does not have a .pdf extension",
+                "UNSUPPORTED_PDF_FORMAT",
+            )),
+        )
+            .into_response();
+    }
+    let result =
+        tokio::task::spawn_blocking(move || super::document_preview::load_pdf_preview(&path)).await;
+    match result {
+        Ok(Ok(bytes)) => (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, "application/pdf"),
+                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+                (
+                    axum::http::header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; sandbox",
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Err(error)) => {
+            tracing::warn!(code = error.code, "HTTP PDF preview rejected");
+            let status = match error.code {
+                "FILE_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
+                "UNSUPPORTED_PDF_FORMAT" | "INVALID_PDF" => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "PATH_TRAVERSAL" => StatusCode::BAD_REQUEST,
+                "FORBIDDEN" => StatusCode::FORBIDDEN,
+                "NOT_FOUND" => StatusCode::NOT_FOUND,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (status, Json(IpcBody::<()>::err(error.error, error.code))).into_response()
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "HTTP PDF preview task failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(IpcBody::<()>::err(
+                    format!("PDF task failed: {error}"),
+                    "READ_ERROR",
+                )),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `GET /fs/archive/entries?path=...` — read-only zip/tar/tar.gz entry listing.
+pub async fn archive_entries(
+    State(state): State<AppState>,
+    axum::Extension(provenance): axum::Extension<IngressProvenance>,
+    Query(q): Query<PathQuery>,
+) -> impl IntoResponse {
+    let path = match resolve_request_path(Path::new(&q.path)) {
+        Ok(safe) => safe,
+        Err((msg, code)) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<super::document_preview::ArchiveListing>::err(
+                    msg, code,
+                )),
+            );
+        }
+    };
+    if let Some(forbidden) =
+        check_project_boundary::<super::document_preview::ArchiveListing>(&state, provenance, &path)
+    {
+        return (StatusCode::OK, Json(forbidden));
+    }
+    let requested_format = match super::document_preview::detect_archive_format(Path::new(&q.path)) {
+        Ok(fmt) => fmt,
+        Err(err) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<super::document_preview::ArchiveListing>::err(
+                    err.error, err.code,
+                )),
+            );
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let target_format = super::document_preview::detect_archive_format(&path)?;
+        if target_format != requested_format {
+            return Err(super::document_preview::DocumentPreviewError::new(
+                "INVALID_ARCHIVE",
+                "Archive symlink extension does not match its target",
+            ));
+        }
+        super::document_preview::list_archive_entries_sync(&path)
+    })
+    .await;
+    let body = match result {
+        Ok(Ok(listing)) => IpcBody::ok(listing),
+        Ok(Err(err)) => {
+            tracing::warn!(code = err.code, "HTTP archive listing rejected");
+            IpcBody::<super::document_preview::ArchiveListing>::err(err.error, err.code)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "HTTP archive listing task failed");
+            IpcBody::<super::document_preview::ArchiveListing>::err(
+                format!("Archive task failed: {e}"),
+                "READ_ERROR",
+            )
+        }
+    };
+    (StatusCode::OK, Json(body))
+}
+
+/// `GET /fs/archive/entry?path=...&entry=...` — read-only in-memory preview of a
+/// single text entry inside a zip/tar/tar.gz archive.
+pub async fn archive_entry(
+    State(state): State<AppState>,
+    axum::Extension(provenance): axum::Extension<IngressProvenance>,
+    Query(q): Query<ArchiveEntryQuery>,
+) -> impl IntoResponse {
+    let path = match resolve_request_path(Path::new(&q.path)) {
+        Ok(safe) => safe,
+        Err((msg, code)) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<super::document_preview::ArchiveEntryPreview>::err(
+                    msg, code,
+                )),
+            );
+        }
+    };
+    if let Some(forbidden) = check_project_boundary::<super::document_preview::ArchiveEntryPreview>(
+        &state, provenance, &path,
+    ) {
+        return (StatusCode::OK, Json(forbidden));
+    }
+    let requested_format = match super::document_preview::detect_archive_format(Path::new(&q.path)) {
+        Ok(fmt) => fmt,
+        Err(err) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<super::document_preview::ArchiveEntryPreview>::err(
+                    err.error, err.code,
+                )),
+            );
+        }
+    };
+    let entry_name = q.entry;
+    let result = tokio::task::spawn_blocking(move || {
+        let target_format = super::document_preview::detect_archive_format(&path)?;
+        if target_format != requested_format {
+            return Err(super::document_preview::DocumentPreviewError::new(
+                "INVALID_ARCHIVE",
+                "Archive symlink extension does not match its target",
+            ));
+        }
+        super::document_preview::read_archive_entry_sync(&path, &entry_name)
+    })
+    .await;
+    let body = match result {
+        Ok(Ok(preview)) => IpcBody::ok(preview),
+        Ok(Err(err)) => {
+            tracing::warn!(code = err.code, "HTTP archive entry preview rejected");
+            IpcBody::<super::document_preview::ArchiveEntryPreview>::err(err.error, err.code)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "HTTP archive entry preview task failed");
+            IpcBody::<super::document_preview::ArchiveEntryPreview>::err(
+                format!("Archive task failed: {e}"),
+                "READ_ERROR",
+            )
+        }
+    };
+    (StatusCode::OK, Json(body))
 }
 
 /// `GET /fs/asset?path=...` — read-only static asset preview (HTML + its
@@ -1668,6 +1872,9 @@ mod tests {
             .route("/fs/browse", axum::routing::get(browse))
             .route("/fs/read", axum::routing::get(read))
             .route("/fs/image", axum::routing::get(image))
+            .route("/fs/pdf", axum::routing::get(pdf))
+            .route("/fs/archive/entries", axum::routing::get(archive_entries))
+            .route("/fs/archive/entry", axum::routing::get(archive_entry))
             .route("/fs/asset", axum::routing::get(asset))
             .route("/fs/info", axum::routing::get(info))
             .route("/fs/delete", axum::routing::post(delete))
@@ -3607,6 +3814,100 @@ mod tests {
         assert_eq!(
             std::path::PathBuf::from(&data.hits[0].resolved_path),
             inside_file.canonicalize().expect("canonical")
+        );
+    }
+
+    #[tokio::test]
+    async fn pdf_and_archive_routes_enforce_boundary_and_serve_valid_previews() {
+        use std::io::Write as _;
+        let root = TempDir::new("doc-preview-root");
+        let outside = TempDir::new("doc-preview-outside");
+
+        let valid_pdf = root.path().join("doc.pdf");
+        fs::write(&valid_pdf, b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF").unwrap();
+        let corrupt_pdf = root.path().join("bad.pdf");
+        fs::write(&corrupt_pdf, b"not a pdf").unwrap();
+        let outside_pdf = outside.path().join("secret.pdf");
+        fs::write(&outside_pdf, b"%PDF-1.7\nsecret").unwrap();
+
+        let uri = format!("/fs/pdf?path={}", urlencoding(&valid_pdf.to_string_lossy()));
+        let response = get_request(test_state_with_root(root.path()), &uri).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(axum::http::header::CONTENT_TYPE).unwrap(),
+            "application/pdf"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.7"));
+
+        let bad_uri = format!("/fs/pdf?path={}", urlencoding(&corrupt_pdf.to_string_lossy()));
+        let bad_resp = get_request(test_state_with_root(root.path()), &bad_uri).await;
+        assert_eq!(bad_resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let bad_body: IpcBody<()> = body_as_json(bad_resp.into_body()).await;
+        assert_eq!(bad_body.code.as_deref(), Some("INVALID_PDF"));
+
+        let outside_uri = format!("/fs/pdf?path={}", urlencoding(&outside_pdf.to_string_lossy()));
+        let outside_resp = get_request_from(
+            test_state_with_root(root.path()),
+            &outside_uri,
+            SocketAddr::from(([10, 0, 0, 5], 1234)),
+        )
+        .await;
+        assert_eq!(outside_resp.status(), StatusCode::FORBIDDEN);
+        let outside_body: IpcBody<()> = body_as_json(outside_resp.into_body()).await;
+        assert_eq!(outside_body.code.as_deref(), Some("OUTSIDE_PROJECT_ROOT"));
+
+        let zip_path = root.path().join("sample.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("hello.txt", opts).unwrap();
+            writer.write_all(b"hello from zip").unwrap();
+            writer.start_file("../escape.txt", opts).unwrap();
+            writer.write_all(b"display only").unwrap();
+            writer.finish().unwrap();
+        }
+        let entries_uri = format!(
+            "/fs/archive/entries?path={}",
+            urlencoding(&zip_path.to_string_lossy())
+        );
+        let entries_resp = get_request(test_state_with_root(root.path()), &entries_uri).await;
+        assert_eq!(entries_resp.status(), StatusCode::OK);
+        let listing: IpcBody<super::super::document_preview::ArchiveListing> =
+            body_as_json(entries_resp.into_body()).await;
+        assert!(listing.success);
+        assert_eq!(listing.data.as_ref().unwrap().entry_count, 2);
+
+        let entry_uri = format!(
+            "/fs/archive/entry?path={}&entry={}",
+            urlencoding(&zip_path.to_string_lossy()),
+            urlencoding("../escape.txt")
+        );
+        let entry_resp = get_request(test_state_with_root(root.path()), &entry_uri).await;
+        let preview: IpcBody<super::super::document_preview::ArchiveEntryPreview> =
+            body_as_json(entry_resp.into_body()).await;
+        assert!(preview.success);
+        assert_eq!(preview.data.as_ref().unwrap().content, "display only");
+        assert!(preview.data.as_ref().unwrap().has_traversal);
+
+        let outside_zip = outside.path().join("secret.zip");
+        fs::copy(&zip_path, &outside_zip).unwrap();
+        let outside_archive_uri = format!(
+            "/fs/archive/entries?path={}",
+            urlencoding(&outside_zip.to_string_lossy())
+        );
+        let outside_archive_resp = get_request_from(
+            test_state_with_root(root.path()),
+            &outside_archive_uri,
+            SocketAddr::from(([10, 0, 0, 5], 1234)),
+        )
+        .await;
+        let outside_archive_body: IpcBody<serde_json::Value> =
+            body_as_json(outside_archive_resp.into_body()).await;
+        assert_eq!(
+            outside_archive_body.code.as_deref(),
+            Some("OUTSIDE_PROJECT_ROOT")
         );
     }
 }
