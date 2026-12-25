@@ -220,7 +220,13 @@
     "archiveLimitExceeded": "Archive exceeds safety preview limits.",
     "archiveCorrupt": "Archive is corrupted or unreadable.",
     "archiveTraversalPath": "Entry path contains '..' (displayed as text only)",
-    "archiveShowMore": "Show more ({{remaining}} remaining)"
+    "archiveShowMore": "Show more ({{remaining}} remaining)",
+    "wikilinkCompletions": "Markdown wikilink completions",
+    "wikilinkNoMatches": "No matching Markdown files",
+    "wikilinkNotFound": "Note not found: {{target}}",
+    "wikilinkOpenFailed": "Could not open {{path}}",
+    "wikilinkOpenedNearest": "Opened {{path}} ({{count}} files share this name)",
+    "wikilinkDisambiguateTitle": "Choose file for [[{{target}}]]"
   },
   "customAgents": {
     "nameRequired": "Agent name is required",

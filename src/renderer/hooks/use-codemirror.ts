@@ -14,6 +14,7 @@ import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createSeTheme } from '@/components/editor/codemirror-theme'
+import { markdownWikilinksExtension, type WikilinkClickEvent } from '@/lib/codemirror-wikilinks'
 import { requestSaveEditorFile } from '@/lib/editor-save'
 import { registerEditorSelectionAdapter } from '@/lib/editor-selection-bridge'
 import { buildGitChangeMarkers, gitChangeMarkers, setGitChanges } from '@/lib/git-change-markers'
@@ -136,6 +137,8 @@ interface UseCodeMirrorOptions {
   onScrollChange: (scrollTop: number) => void
   onVisibleRangeChange?: (range: VisibleLineRange) => void
   onSelectionChange?: (state: EditorState) => void
+  onWikilinkClick?: (event: WikilinkClickEvent) => void
+  onWikilinkKeyDown?: (event: KeyboardEvent) => boolean
   gitDiff?: string
 }
 
@@ -206,6 +209,8 @@ export function useCodeMirror(
   const onScrollChangeRef = useRef(options.onScrollChange)
   const onVisibleRangeChangeRef = useRef(options.onVisibleRangeChange)
   const selectionRef = useRef(options.onSelectionChange)
+  const onWikilinkClickRef = useRef(options.onWikilinkClick)
+  const onWikilinkKeyDownRef = useRef(options.onWikilinkKeyDown)
   const contentRef = useRef(options.content)
   const isExternalUpdate = useRef(false)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -231,6 +236,8 @@ export function useCodeMirror(
   onScrollChangeRef.current = options.onScrollChange
   onVisibleRangeChangeRef.current = options.onVisibleRangeChange
   selectionRef.current = options.onSelectionChange
+  onWikilinkClickRef.current = options.onWikilinkClick
+  onWikilinkKeyDownRef.current = options.onWikilinkKeyDown
   contentRef.current = options.content
   gitDiffRef.current = gitDiff
   vimModeRef.current = vimMode
@@ -329,6 +336,19 @@ export function useCodeMirror(
       scrollListener,
       EditorView.lineWrapping
     ]
+
+    if (options.language === 'markdown') {
+      extensions.push(
+        markdownWikilinksExtension((event) => {
+          onWikilinkClickRef.current?.(event)
+        }),
+        Prec.highest(
+          EditorView.domEventHandlers({
+            keydown: (event) => onWikilinkKeyDownRef.current?.(event) ?? false
+          })
+        )
+      )
+    }
 
     if (options.readOnly) {
       extensions.push(EditorState.readOnly.of(true))

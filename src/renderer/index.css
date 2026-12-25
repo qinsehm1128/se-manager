@@ -811,6 +811,17 @@
   padding-bottom: 5rem;
 }
 
+.markdown-editor .se-wikilink {
+  color: hsl(var(--primary));
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.markdown-editor .se-wikilink:hover {
+  text-decoration-style: solid;
+}
+
 .markdown-editor .frontmatter-properties-inner,
 .markdown-editor .bn-editor {
   width: min(100%, calc(var(--markdown-document-width) + 2 * var(--markdown-document-gutter)));
