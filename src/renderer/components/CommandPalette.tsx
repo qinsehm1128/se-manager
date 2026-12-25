@@ -1,5 +1,6 @@
 import { motion, useReducedMotion } from 'framer-motion'
 import {
+  Activity,
   Bell,
   Bot,
   BrainCircuit,
@@ -7,6 +8,7 @@ import {
   GitBranch,
   Globe,
   History,
+  Kanban,
   Keyboard,
   Layers,
   LifeBuoy,
@@ -55,6 +57,7 @@ import { logFrontendError } from '@/lib/log-api'
 import { isMac, isPlatformModifier } from '@/lib/platform'
 import { navigateToPath } from '@/lib/router-navigate'
 import { fuzzyScore } from '@/lib/settings-search'
+import { openTaskBoard } from '@/lib/task-board'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { type TerminalBoardStatusKey, terminalBoardStatus } from '@/lib/terminal-board'
 import { openBoardTerminal } from '@/lib/terminal-board-navigation'
@@ -69,6 +72,7 @@ import { useTerminalCanvasStore } from '@/stores/terminal-canvas-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { getAllLeafPanes, useWorkspaceStore } from '@/stores/workspace-store'
 import {
+  getActiveWorktree,
   isQuickTerminal,
   type Project,
   type ProjectColor,
@@ -467,6 +471,10 @@ export function CommandPalette({
   const activeTerminalId = useTerminalStore((state) => state.activeTerminalId)
   const attentionItems = useAttentionStore((state) => state.items)
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
+  const taskBoardRoot = useMemo(() => {
+    const project = projects.find((entry) => entry.id === activeProjectId)
+    return project ? (getActiveWorktree(project)?.path ?? project.path) : undefined
+  }, [activeProjectId, projects])
   const canvasMode = useTerminalCanvasStore((state) =>
     state.scope && state.scope === activeProjectId ? state.mode : null
   )
@@ -809,6 +817,29 @@ export function CommandPalette({
             }
           ]
         : []),
+      ...(taskBoardRoot
+        ? [
+            {
+              id: 'open-task-board',
+              category: 'workspace' as const,
+              icon: <Kanban aria-hidden="true" size={16} />,
+              label: t('commandPalette.taskBoard'),
+              description: t('commandPalette.taskBoardDescription'),
+              keywords: ['todo', 'board', 'kanban', 'task', 'markdown', '看板'],
+              execute: () => {
+                void openTaskBoard(taskBoardRoot).catch((error: unknown) => {
+                  const reason = error instanceof Error ? error.message : String(error)
+                  toast.error(reason)
+                  void logFrontendError({
+                    level: 'warn',
+                    source: 'task-board.open',
+                    message: `open failed root=${taskBoardRoot} reason=${reason}`
+                  })
+                })
+              }
+            }
+          ]
+        : []),
       ...(onSaveSnapshot
         ? [
             {
@@ -880,6 +911,18 @@ export function CommandPalette({
         keywords: ['terminal', 'board', 'pty', 'group', 'project'],
         shortcut: getShortcutLabel?.('openTerminalBoard'),
         execute: () => navigateToPath('/terminals')
+      },
+      {
+        id: 'open-processes',
+        category: 'navigation' as const,
+        icon: <Activity aria-hidden="true" size={16} />,
+        label: t('commandPalette.processes'),
+        description: t('commandPalette.processesDescription'),
+        keywords: ['task manager', 'process', 'cpu', 'memory', 'kill', '任务管理器', '进程'],
+        execute: () => {
+          useWorkspaceStore.getState().addProcessesTab()
+          navigateToPath('/')
+        }
       },
       {
         id: 'open-plugins',
@@ -1057,6 +1100,7 @@ export function CommandPalette({
       onLaunchAgent,
       onSaveSnapshot,
       onNewBrowserTab,
+      taskBoardRoot,
       onOpenProjectSettings,
       onOpenAppPreferences,
       onOpenCommandHistory,
@@ -1086,15 +1130,20 @@ export function CommandPalette({
         if (seen.has(tab.id)) continue
         seen.add(tab.id)
 
-        if (tab.type === 'editor') {
+        if (tab.type === 'editor' || tab.type === 'board') {
           const filename = pathTail(tab.filePath)
           items.push({
             id: `tab:${tab.id}`,
             category: 'tabs',
-            icon: <FileCode2 aria-hidden="true" size={15} />,
+            icon:
+              tab.type === 'board' ? (
+                <Kanban aria-hidden="true" size={15} />
+              ) : (
+                <FileCode2 aria-hidden="true" size={15} />
+              ),
             label: filename,
             description: tab.filePath,
-            keywords: ['tab', 'editor', 'file', filename, tab.filePath],
+            keywords: ['tab', tab.type, 'file', filename, tab.filePath],
             pinnable: false,
             execute: () => {
               const ws = useWorkspaceStore.getState()
@@ -1146,6 +1195,19 @@ export function CommandPalette({
               } else {
                 navigateToPath('/')
               }
+            }
+          })
+        } else if (tab.type === 'processes') {
+          items.push({
+            id: `tab:${tab.id}`,
+            category: 'tabs',
+            icon: <Activity aria-hidden="true" size={15} />,
+            label: t('commandPalette.processes'),
+            keywords: ['tab', 'process', 'cpu', 'memory'],
+            pinnable: false,
+            execute: () => {
+              useWorkspaceStore.getState().addProcessesTab()
+              navigateToPath('/')
             }
           })
         } else if (tab.type === 'git' || tab.type === 'git-history') {

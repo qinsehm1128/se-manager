@@ -18,7 +18,7 @@ export interface ProjectFrame extends SpatialPoint {
 
 export interface SpatialMember extends CanvasMember {
   projectId: string
-  kind: SpatialAction | 'git-history' | 'agent-chat'
+  kind: SpatialAction | 'git-history' | 'agent-chat' | 'board' | 'processes'
 }
 
 export interface SpatialLayout {

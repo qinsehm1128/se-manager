@@ -891,3 +891,19 @@ describe('workspace-store agent launcher auto-dismiss', () => {
     expect(useWorkspaceStore.getState().agentLauncherPaneId).toBe(leftPaneId)
   })
 })
+
+describe('workspace-store task manager tab', () => {
+  it('opens once and is focused when asked for again', () => {
+    useWorkspaceStore.getState().resetLayout()
+    const store = useWorkspaceStore.getState()
+    store.addProcessesTab()
+    const [first] = getLeavesFromNode(useWorkspaceStore.getState().root)
+    store.addTabToPane(first.id, createEditorTab('edit-/a.ts'))
+    expect(getLeavesFromNode(useWorkspaceStore.getState().root)[0].activeTabId).toBe('edit-/a.ts')
+
+    store.addProcessesTab()
+    const [leaf] = getLeavesFromNode(useWorkspaceStore.getState().root)
+    expect(leaf.tabs.filter((tab) => tab.type === 'processes')).toHaveLength(1)
+    expect(leaf.activeTabId).toBe('processes')
+  })
+})

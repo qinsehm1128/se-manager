@@ -114,6 +114,7 @@
     "delete": "Delete",
     "copyPath": "Copy Path",
     "openInTerminal": "Open in Terminal",
+    "openAsBoard": "Open as Board",
     "openWithExternal": "Open with External App",
     "showInFileManager": "Show in File Manager",
     "selectedSuffix": " ({{count}})",

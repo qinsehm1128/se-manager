@@ -1,8 +1,15 @@
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
+import { DataFileView } from '@/components/db/DataFileView'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { useTocSettings } from '@/hooks/use-toc-settings'
-import { getPreviewKind, htmlPreviewUrl, isDiskPreview, previewSourceUrl, svgDataUrl } from '@/lib/file-preview'
+import {
+  getPreviewKind,
+  htmlPreviewUrl,
+  isDiskPreview,
+  previewSourceUrl,
+  svgDataUrl
+} from '@/lib/file-preview'
 import type { EditorFileState } from '@/stores/editor-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { CodeEditor } from './CodeEditor'
@@ -25,6 +32,7 @@ function DiskFilePreview({
   filePath: string
   version: number
 }): React.JSX.Element {
+  if (kind === 'sqlite') return <DataFileView filePath={filePath} version={version} />
   return kind === 'image' ? (
     <FilePreview kind={kind} filePath={filePath} version={version} />
   ) : (
@@ -87,7 +95,8 @@ export function EditorPanel({ filePath, isVisible }: EditorPanelProps): React.JS
         <EditorToolbar filePath={filePath} viewMode={fileState.viewMode} />
         <div className="min-h-0 flex-1">
           <ErrorBoundary
-            key={`${filePath}:${fileState.lastModified}`}
+            // A database view follows changes itself and keeps its table and place.
+            key={previewKind === 'sqlite' ? filePath : `${filePath}:${fileState.lastModified}`}
             context="editorPane"
             fallback={(_error, retry) => <PreviewFailure filePath={filePath} onRetry={retry} />}
           >
@@ -105,13 +114,16 @@ export function EditorPanel({ filePath, isVisible }: EditorPanelProps): React.JS
   const isMarkdownFile = fileState.language === 'markdown'
   const isSvgFile = previewKind === 'svg'
   const isHtmlFile = previewKind === 'html'
+  const isTableFile = previewKind === 'table'
 
   return (
     <div className="w-full h-full flex flex-col">
       <EditorToolbar
         viewMode={fileState.viewMode}
         onToggleViewMode={
-          isMarkdownFile || isSvgFile || isHtmlFile ? handleToggleViewMode : undefined
+          isMarkdownFile || isSvgFile || isHtmlFile || (isTableFile && !fileState.sourceUnavailable)
+            ? handleToggleViewMode
+            : undefined
         }
         filePath={filePath}
         isMarkdown={isMarkdownFile}
@@ -123,6 +135,13 @@ export function EditorPanel({ filePath, isVisible }: EditorPanelProps): React.JS
           <HtmlPreview
             src={htmlPreviewUrl(filePath, fileState.lastModified)}
             name={filePath.split(/[\\/]/).pop() || filePath}
+            unsaved={fileState.isDirty}
+          />
+        ) : isTableFile && (fileState.viewMode === 'preview' || fileState.sourceUnavailable) ? (
+          <DataFileView
+            key={filePath}
+            filePath={filePath}
+            version={fileState.lastModified}
             unsaved={fileState.isDirty}
           />
         ) : isMarkdownFile && fileState.viewMode === 'markdown' ? (

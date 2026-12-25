@@ -1,10 +1,12 @@
 import type { DetectedShells, ShellInfo } from '@shared/types/ipc.types'
 import {
+  Activity,
   Bot,
   ChevronDown,
   GitBranch,
   Globe,
   History,
+  Kanban,
   Loader2,
   Maximize2,
   Minimize2,
@@ -668,8 +670,9 @@ function GitTabInline({
   )
 }
 
-function GitHistoryTabInline({
-  tab: _tab,
+/** A tab with nothing but an icon and a fixed name. */
+function PanelTabInline({
+  kind,
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -682,7 +685,7 @@ function GitHistoryTabInline({
   onDragLeave,
   onDrop
 }: {
-  tab: { type: 'git-history'; id: string; cwd: string }
+  kind: 'git-history' | 'processes'
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -696,8 +699,9 @@ function GitHistoryTabInline({
   onDrop: (e: React.DragEvent) => void
 }) {
   const { t } = useTranslation('workspace')
+  const Icon = kind === 'processes' ? Activity : History
   return (
-    <TabContextMenu kind="git-history" onClose={onClose}>
+    <TabContextMenu kind={kind} onClose={onClose}>
       <div
         draggable
         onDragStart={onDragStart}
@@ -717,11 +721,87 @@ function GitHistoryTabInline({
         )}
       >
         <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
-        <History
+        <Icon
           size={14}
           className={isActive ? (isFocusedPane ? 'text-primary' : 'text-muted-foreground/70') : ''}
         />
-        <span className="truncate text-2xs font-medium flex-1">{t('tabs.gitHistory')}</span>
+        <span className="truncate text-2xs font-medium flex-1">
+          {t(kind === 'processes' ? 'tabs.processes' : 'tabs.gitHistory')}
+        </span>
+        <TabCloseButton onClose={onClose} isActive={isActive} />
+      </div>
+    </TabContextMenu>
+  )
+}
+
+/**
+ * A Markdown task file shown as a kanban board. Shares the editor buffer of
+ * the same file, so it shows the editor's dirty dot and closes through the
+ * same idle-only guard as an editor tab.
+ */
+function BoardTabInline({
+  tab,
+  isActive,
+  isFocusedPane = true,
+  isDragging,
+  isDropTarget,
+  dropPosition,
+  onSelect,
+  onClose,
+  onCopyPath,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop
+}: {
+  tab: { type: 'board'; id: string; filePath: string }
+  isActive: boolean
+  isFocusedPane?: boolean
+  isDragging: boolean
+  isDropTarget: boolean
+  dropPosition: TabReorderPosition | null
+  onSelect: () => void
+  onClose: () => void
+  onCopyPath: () => void
+  onDragStart: (e: React.DragEvent) => void
+  onDragOver: (e: React.DragEvent) => void
+  onDragLeave: () => void
+  onDrop: (e: React.DragEvent) => void
+}): React.JSX.Element {
+  const { t } = useTranslation('workspace')
+  const isDirty = useEditorStore((state) => state.openFiles.get(tab.filePath)?.isDirty ?? false)
+  return (
+    <TabContextMenu kind="board" path={tab.filePath} onClose={onClose} onCopyPath={onCopyPath}>
+      <div
+        draggable
+        onDragStart={onDragStart}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        onClick={onSelect}
+        onAuxClick={(e) => {
+          if (e.button !== 1) return
+          e.preventDefault()
+          e.stopPropagation()
+          onClose()
+        }}
+        className={cn(
+          tabToneClass(isActive, isDragging, isFocusedPane),
+          'max-w-[200px] min-w-[120px] gap-2 border-r border-border/50'
+        )}
+      >
+        <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        <Kanban
+          size={14}
+          className={isActive ? (isFocusedPane ? 'text-primary' : 'text-muted-foreground/70') : ''}
+        />
+        <span className="truncate text-2xs font-medium flex-1">{pathBasename(tab.filePath)}</span>
+        {isDirty && (
+          <span
+            className="h-2 w-2 shrink-0 rounded-full bg-primary"
+            aria-label={t('tabs.unsaved')}
+          />
+        )}
         <TabCloseButton onClose={onClose} isActive={isActive} />
       </div>
     </TabContextMenu>
@@ -869,6 +949,8 @@ interface WorkspaceTabBarProps {
   onTerminateTerminal?: (id: string, tabId: string) => void
   onRenameTerminal?: (id: string, name: string) => void
   onCloseEditorTab?: (filePath: string) => void
+  /** Close a board tab through the host's save/discard prompt (it shares its file's editor buffer). */
+  onCloseBoardTab?: (filePath: string) => void
   defaultShell?: string
 }
 
@@ -883,6 +965,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   onTerminateTerminal,
   onRenameTerminal,
   onCloseEditorTab,
+  onCloseBoardTab,
   defaultShell
 }: WorkspaceTabBarProps): React.JSX.Element {
   const { t } = useTranslation('workspace')
@@ -1006,6 +1089,15 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
     [onCloseEditorTab, paneId]
   )
 
+  // The host owns the save/discard prompt; without one the buffer stays open.
+  const handleCloseBoardTab = useCallback(
+    (tab: Extract<WorkspaceTab, { type: 'board' }>) => {
+      if (onCloseBoardTab) onCloseBoardTab(tab.filePath)
+      else useWorkspaceStore.getState().closeTab(paneId, tab.id)
+    },
+    [onCloseBoardTab, paneId]
+  )
+
   /**
    * Close one tab through the same path its own × uses.
    *
@@ -1031,13 +1123,17 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           return
         case 'git':
         case 'git-history':
+        case 'processes':
           useWorkspaceStore.getState().removeTab(tab.id)
+          return
+        case 'board':
+          handleCloseBoardTab(tab)
           return
         default:
           useWorkspaceStore.getState().closeTab(paneId, tab.id)
       }
     },
-    [onCloseTerminal, handleCloseEditorTab, paneId]
+    [onCloseTerminal, handleCloseEditorTab, handleCloseBoardTab, paneId]
   )
 
   /**
@@ -1277,9 +1373,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onDragLeave={handleTabDragLeave}
                       onDrop={(e) => handleTabDrop(tab.id, e)}
                     />
-                  ) : tab.type === 'git-history' ? (
-                    <GitHistoryTabInline
-                      tab={tab as { type: 'git-history'; id: string; cwd: string }}
+                  ) : tab.type === 'git-history' || tab.type === 'processes' ? (
+                    <PanelTabInline
+                      kind={tab.type}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1312,6 +1408,25 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onClose={() => {
                         useWorkspaceStore.getState().closeTab(paneId, tab.id)
                       }}
+                      onDragStart={(e) => handleTabDragStart(tab.id, e)}
+                      onDragOver={(e) => handleTabDragOver(tab.id, e)}
+                      onDragLeave={handleTabDragLeave}
+                      onDrop={(e) => handleTabDrop(tab.id, e)}
+                    />
+                  ) : tab.type === 'board' ? (
+                    <BoardTabInline
+                      tab={tab}
+                      isActive={tab.id === activeTabId}
+                      isFocusedPane={isFocusedPane}
+                      isDragging={dragging}
+                      isDropTarget={isTarget}
+                      dropPosition={position}
+                      onSelect={() => {
+                        setActiveTab(paneId, tab.id)
+                        setActivePane(paneId)
+                      }}
+                      onClose={() => handleCloseBoardTab(tab)}
+                      onCopyPath={() => void clipboardApi.writeText(tab.filePath)}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
                       onDragOver={(e) => handleTabDragOver(tab.id, e)}
                       onDragLeave={handleTabDragLeave}

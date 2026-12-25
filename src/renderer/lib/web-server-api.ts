@@ -40,6 +40,7 @@ import {
   parseCliSessionListResult,
   parseCliSessionResolveResult
 } from '@shared/types/cli-session.types'
+import type { DataPage, DataPageRequest } from '@shared/types/data-browser.types'
 import type { EditorWorkspaceList } from '@shared/types/editor-workspace.types'
 import type {
   ResolveFilePathsRequest,
@@ -78,6 +79,11 @@ import {
   parseMemorySearchResponse,
   parseMemorySessionDetail
 } from '@shared/types/memory-index.types'
+import type {
+  EndProcessRequest,
+  EndProcessResult,
+  ProcessSnapshot
+} from '@shared/types/process.types'
 import type { ProjectListPayload } from '@shared/types/web-projects.types'
 import { remoteAccessHeaders } from './remote-access-credential'
 import type {
@@ -271,6 +277,14 @@ export const webServerFilesystem = {
     return postJson<void>('/fs/mkdir', { path: dirPath })
   },
 
+  async readDataPage(request: DataPageRequest): Promise<IpcResult<DataPage>> {
+    const params = new URLSearchParams()
+    for (const [name, value] of Object.entries(request)) {
+      if (value !== undefined) params.set(name, String(value))
+    }
+    return getJson<DataPage>(`/fs/data?${params}`)
+  },
+
   async createFile(filePath: string, content = ''): Promise<IpcResult<void>> {
     return postJson<void>('/fs/write', { path: filePath, content })
   },
@@ -331,6 +345,11 @@ export const webServerFilesystem = {
  * Directory picker browse op routed to `se-server` (`/fs/browse`). Returns
  * one level of children so `DirectoryPicker` can navigate host directories.
  */
+export const webServerProcesses = {
+  list: () => getJson<ProcessSnapshot>('/processes'),
+  end: (request: EndProcessRequest) => postJson<EndProcessResult>('/processes/end', request)
+}
+
 export const webServerDialog = {
   async browseDirectory(path: string): Promise<IpcResult<DirectoryEntry[]>> {
     const encoded = encodeURIComponent(path)

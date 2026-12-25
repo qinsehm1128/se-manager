@@ -223,6 +223,7 @@ export function useCodeMirror(
           clearTimeout(debounceTimerRef.current)
         }
         debounceTimerRef.current = setTimeout(() => {
+          debounceTimerRef.current = null
           const content = update.state.doc.toString()
           onChangeRef.current(content)
         }, 300)
@@ -390,10 +391,10 @@ export function useCodeMirror(
   }, [])
 
   const flushPendingContent = useCallback((): void => {
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current)
-      debounceTimerRef.current = null
-    }
+    // CodeMirror joins lines with \n: emitting an unedited document would rewrite a CRLF file.
+    if (!debounceTimerRef.current) return
+    clearTimeout(debounceTimerRef.current)
+    debounceTimerRef.current = null
     const view = viewRef.current
     if (view) {
       onChangeRef.current(view.state.doc.toString())

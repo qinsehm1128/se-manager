@@ -3,11 +3,11 @@ import { isTauriContext } from '@/lib/tauri-runtime'
 
 /**
  * Files the editor shows as a preview instead of text. `svg` and `html` are
- * text too, so they keep their source buffer and can switch to the code view;
- * the others have no text buffer. Raster images use binary preview transport;
+ * text too, so they keep their source buffer and can switch to the code view,
+ * as does `table` (CSV and JSON Lines); the others have no text buffer. Raster images use binary preview transport;
  * desktop audio/video continue to use the asset protocol.
  */
-export type PreviewKind = 'image' | 'svg' | 'html' | 'audio' | 'video'
+export type PreviewKind = 'image' | 'svg' | 'html' | 'audio' | 'video' | 'table' | 'sqlite'
 
 const PREVIEW_KIND_BY_EXTENSION: Record<string, PreviewKind> = {
   png: 'image',
@@ -39,8 +39,19 @@ const PREVIEW_KIND_BY_EXTENSION: Record<string, PreviewKind> = {
   m4v: 'video',
   webm: 'video',
   mov: 'video',
-  ogv: 'video'
+  ogv: 'video',
+  csv: 'table',
+  tsv: 'table',
+  jsonl: 'table',
+  ndjson: 'table',
+  db: 'sqlite',
+  db3: 'sqlite',
+  sqlite: 'sqlite',
+  sqlite3: 'sqlite'
 }
+
+/** Kinds that need the desktop asset protocol; the rest work in the browser too. */
+const DESKTOP_ONLY_KINDS: ReadonlySet<PreviewKind> = new Set(['html', 'audio', 'video'])
 
 function extensionOf(filePath: string): string {
   const name = filePath.split(/[\\/]/).pop() || filePath
@@ -60,7 +71,7 @@ export function getPreviewKind(filePath: string): PreviewKind | null {
   const kind = Object.hasOwn(PREVIEW_KIND_BY_EXTENSION, extension)
     ? PREVIEW_KIND_BY_EXTENSION[extension]
     : null
-  if (kind && kind !== 'svg' && kind !== 'image' && !isTauriContext()) return null
+  if (kind && DESKTOP_ONLY_KINDS.has(kind) && !isTauriContext()) return null
   return kind
 }
 
@@ -92,7 +103,7 @@ export function getRasterImageMimeType(filePath: string): string | null {
 
 /** True for previewable kinds that are text, with a source view to switch to. */
 export function isTextPreview(kind: PreviewKind | null): boolean {
-  return kind === 'svg' || kind === 'html'
+  return kind === 'svg' || kind === 'html' || kind === 'table'
 }
 
 /** True for kinds that have no text buffer at all. */
@@ -110,16 +121,13 @@ function encodePreviewPathSegments(filePath: string): string {
   return normalized
     .split('/')
     .filter((segment) => segment.length > 0)
-    .map((segment) =>
-      /^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)
-    )
+    .map((segment) => (/^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)))
     .join('/')
 }
 
 function previewOriginPrefix(): string {
   if (isTauriContext()) {
-    const isWindows =
-      typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent || '')
+    const isWindows = typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent || '')
     return isWindows ? 'http://se-preview.localhost' : 'se-preview://localhost'
   }
   const origin =

@@ -5,9 +5,10 @@ import { runtimeT } from '@/i18n/runtime'
 import { filesystemApi } from '@/lib/api'
 import { consumeEditorSelfSave } from '@/lib/editor-self-save'
 import { scheduleGitStatusRefreshForPath } from '@/lib/schedule-git-status-refresh'
+import { fileTabIds } from '@/lib/workspace-file-tabs'
 import { useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
-import { editorTabId, useWorkspaceStore } from '@/stores/workspace-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 
 function getDirname(filePath: string): string {
   const normalized = filePath.replace(/\\/g, '/')
@@ -101,7 +102,7 @@ export function useFileWatcher(): void {
       if (editorState.openFiles.has(event.path)) {
         const didClose = editorState.closeFileIfIdle(event.path)
         if (didClose) {
-          useWorkspaceStore.getState().removeTab(editorTabId(event.path))
+          for (const id of fileTabIds(event.path)) useWorkspaceStore.getState().removeTab(id)
         }
       }
     }

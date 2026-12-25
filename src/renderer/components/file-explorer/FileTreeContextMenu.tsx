@@ -7,6 +7,7 @@ import {
   Files,
   FolderOpen,
   FolderPlus,
+  Kanban,
   Scissors,
   Send,
   Terminal,
@@ -46,6 +47,8 @@ interface FileTreeContextMenuContentProps {
   onSendToAgent?: (filePath: string) => void
   /** Optional SSH host when browsing a remote workspace. */
   sshHost?: string
+  /** Optional handler to open a Markdown task file as a board tab. */
+  onOpenAsBoard?: (filePath: string) => void
   selectedCount?: number
   hasClipboardContent?: boolean
 }
@@ -107,6 +110,7 @@ export function FileTreeContextMenuContent({
   onShowInFileManager,
   onSendToAgent,
   sshHost,
+  onOpenAsBoard,
   selectedCount = 1,
   hasClipboardContent = false
 }: FileTreeContextMenuContentProps): React.JSX.Element {
@@ -176,6 +180,13 @@ export function FileTreeContextMenuContent({
       <ContextMenuItem onSelect={handleSendToAgent}>
         <Send className="mr-2 h-4 w-4" /> {tWorkspace('fileExplorer.sendFileToAgent')}
       </ContextMenuItem>
+
+      {/* Open as Board (Markdown task files; works on every surface, the board edits the shared buffer) */}
+      {onOpenAsBoard && !isDir && entry.extension?.toLowerCase() === '.md' && (
+        <ContextMenuItem onSelect={() => onOpenAsBoard(entry.path)}>
+          <Kanban className="mr-2 h-4 w-4" /> {t('fileContext.openAsBoard')}
+        </ContextMenuItem>
+      )}
 
       {/* External operations — separator only when at least one following
           item is visible (Open in Terminal on any platform, SSH Open-in, or the

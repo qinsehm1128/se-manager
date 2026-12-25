@@ -246,6 +246,26 @@ describe('useBlockNote document changes', () => {
     expect(newOnChange).toHaveBeenCalledExactlyOnceWith('# Edited')
   })
 
+  it('emits nothing on flush until the document is edited here', async () => {
+    const onChange = vi.fn()
+    const { result } = renderHook(() =>
+      useBlockNote({ filePath: '/note.md', initialMarkdown: '* a', onChange })
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    await act(() => result.current.flushPendingContent())
+    expect(onChange).not.toHaveBeenCalled()
+
+    act(() => {
+      for (const callback of changeListeners) callback()
+    })
+    await act(() => result.current.flushPendingContent())
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('# Edited')
+    await act(() => result.current.flushPendingContent())
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
   it('unregisters editor and document listeners and clears pending markdown on unmount', async () => {
     const onChange = vi.fn()
     const { result, unmount } = renderHook(() =>

@@ -4,6 +4,7 @@ import {
   DEFAULT_COLOR_THEME_ID,
   getCustomColorThemesCacheVersion,
   getEffectiveThemeId,
+  loadCustomColorThemes,
   normalizeThemeFamilyId,
   subscribeCustomColorThemes
 } from '@/lib/themes'
@@ -28,6 +29,11 @@ export function useAppliedColorThemeSync(): void {
     getCustomColorThemesCacheVersion,
     getCustomColorThemesCacheVersion
   )
+
+  // An imported theme may be the applied one, so it cannot wait for the picker.
+  useEffect(() => {
+    if (isLoaded) void loadCustomColorThemes()
+  }, [isLoaded])
 
   useEffect(() => {
     if (!isLoaded || isPickerOpen) return

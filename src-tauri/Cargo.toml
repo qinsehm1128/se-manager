@@ -208,8 +208,13 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 # Logging
 log = "0.4"
 
-# Read-only Zed workspace DB (`workspaces.paths` in db.sqlite).
-rusqlite = { version = "0.32", features = ["bundled"] }
+# Read-only Zed workspace DB (`workspaces.paths` in db.sqlite) and the data
+# file browser, which needs `hooks` to put a deadline on queries.
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+csv = "1"
+encoding_rs = "0.8"
+# Process list and resource use for the task manager.
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 
 # Kernel-backed cross-platform migration lock. The permanent lock file is diagnostic metadata;
 # ownership is released by the OS when the process/handle terminates.

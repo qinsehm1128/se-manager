@@ -126,6 +126,9 @@
     "systemHint": "Follows your operating system language when supported."
   },
   "appearance": {
+    "theme": "Theme",
+    "themeHint": "Choose or import a color theme.",
+    "importTheme": "Import",
     "description": "Customize the look and feel of your terminal.",
     "uiZoom": "UI Zoom Level",
     "zoomHint": "Zoom the entire interface (50–300%). Also adjustable with Ctrl+=, Ctrl+-, Ctrl+0.",
@@ -155,10 +158,25 @@
     "floatingBallGlow": "Floating ball glow",
     "floatingBallGlowHint": "Adjust floating ball brightness and luminous glow intensity (0–100%)."
   },
+  "dataFile": {
+    "table": "Table",
+    "filter": "Filter rows",
+    "refresh": "Refresh",
+    "rows": "Rows: {{total}}",
+    "rowsAtLeast": "Rows: {{total}}+",
+    "empty": "No rows",
+    "partial": "Only part of this file is shown.",
+    "skippedLines": "Lines that are not valid JSON: {{lines}}.",
+    "notDatabase": "This is not a SQLite database, or it is encrypted.",
+    "timeout": "The query took too long.",
+    "busy": "Another program is using this database."
+  },
   "editor": {
     "source": "Source",
     "switchToSource": "Switch to source mode",
     "switchToWysiwyg": "Switch to WYSIWYG mode",
+    "switchToBoard": "Open as board",
+    "switchToMarkdown": "Open as Markdown",
     "mermaidSyntaxError": "Mermaid syntax error",
     "emptyMermaidDiagram": "Empty Mermaid diagram",
     "loading": "Loading...",

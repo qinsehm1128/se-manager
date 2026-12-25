@@ -562,6 +562,17 @@ describe('CommandPalette', () => {
     }
   })
 
+  it('opens the task manager as a workspace tab', async () => {
+    renderPalette()
+    fireEvent.click(screen.getByText('Task Manager'))
+    await waitFor(() =>
+      expect(useWorkspaceStore.getState().root).toMatchObject({
+        activeTabId: 'processes',
+        tabs: [{ type: 'processes', id: 'processes' }]
+      })
+    )
+  })
+
   it('omits optional commands when callbacks are unavailable', () => {
     renderPalette({
       onAddTerminal: undefined,

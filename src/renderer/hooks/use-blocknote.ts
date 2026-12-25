@@ -148,6 +148,9 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
   const replaceTokenRef = useRef(0)
   const documentListenersRef = useRef(new Set<() => void>())
   const documentVersionRef = useRef(0)
+  // The version whose text the owner already has. Converting blocks back to
+  // markdown is lossy, so an unedited document must never be emitted.
+  const syncedVersionRef = useRef(0)
 
   const subscribeDocumentChange = useCallback((listener: () => void) => {
     documentListenersRef.current.add(listener)
@@ -223,6 +226,7 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
         if (token !== replaceTokenRef.current) return
         editor.replaceBlocks(editor.document, processedBlocks)
         notifyDocumentChange()
+        syncedVersionRef.current = documentVersionRef.current
       } catch {
         // Failed to parse markdown
       } finally {
@@ -256,8 +260,10 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       debounceTimerRef.current = setTimeout(async () => {
         if (isReplacingRef.current) return
         try {
+          const version = documentVersionRef.current
           const markdown = await editor.blocksToMarkdownLossy(editor.document)
           onChangeRef.current(markdown)
+          syncedVersionRef.current = version
         } catch {
           // Failed to convert to markdown
         }
@@ -292,8 +298,12 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
       debounceTimerRef.current = null
     }
     if (isReplacingRef.current) return null
+    if (documentVersionRef.current === syncedVersionRef.current) return null
     try {
-      return await editor.blocksToMarkdownLossy(editor.document)
+      const version = documentVersionRef.current
+      const markdown = await editor.blocksToMarkdownLossy(editor.document)
+      syncedVersionRef.current = version
+      return markdown
     } catch {
       return null
     }

@@ -9,7 +9,7 @@ import {
   getColorThemeDefinition,
   getCustomColorThemes,
   getPickerApplySettings,
-  importCustomColorTheme,
+  importColorThemeFile,
   loadCustomColorThemes,
   subscribeCustomColorThemes,
   type ThemePickerRow,
@@ -60,9 +60,7 @@ export function ThemePicker(): React.JSX.Element | null {
     getCustomColorThemes
   )
 
-  // The picker is the only surface that reads the imported list, so it is also
-  // where the persisted list is pulled in. It is mounted for the whole session
-  // (`WorkspaceLayout`), not only while the dialog is open.
+  // Another window may have imported a theme since this one started.
   useEffect(() => {
     void loadCustomColorThemes()
   }, [])
@@ -130,7 +128,7 @@ export function ThemePicker(): React.JSX.Element | null {
 
   const handleImportFile = useCallback(
     async (file: File) => {
-      const result = await importCustomColorTheme(await file.text())
+      const result = await importColorThemeFile(file)
       if (!result.ok) {
         setImportError(result.error.message)
         return
@@ -364,7 +362,6 @@ export function ThemePicker(): React.JSX.Element | null {
           <input
             ref={fileInputRef}
             type="file"
-            accept="application/json,.json"
             className="hidden"
             aria-label={t('themes.import')}
             onChange={(event) => {

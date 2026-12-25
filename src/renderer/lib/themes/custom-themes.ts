@@ -16,14 +16,18 @@
  */
 
 import { runtimeT } from '@/i18n/runtime'
+import { logFrontendError } from '@/lib/log-api'
 import { CUSTOM_THEMES_KEY, persistenceApi } from '@/lib/persistence-api'
 import { hasBundledColorTheme } from './bundled-themes'
 import { getCustomColorThemes, setCustomColorThemes } from './custom-theme-registry'
-import type {
-  ColorThemeDefinition,
-  ThemeAppearance,
-  ThemePalette,
-  ThemeSyntaxOverrides
+import { parseTerminalScheme } from './terminal-scheme'
+import {
+  type ColorThemeDefinition,
+  TERMINAL_ANSI_KEYS,
+  type ThemeAppearance,
+  type ThemePalette,
+  type ThemeSyntaxOverrides,
+  type ThemeTerminalColors
 } from './types'
 
 /**
@@ -89,6 +93,10 @@ export type CustomThemeErrorCode =
   | 'missing-palette-key'
   | 'invalid-color'
   | 'bundled-id-conflict'
+  | 'unknown-format'
+  | 'missing-colors'
+  | 'too-large'
+  | 'save-failed'
 
 export interface CustomThemeError {
   code: CustomThemeErrorCode
@@ -146,6 +154,19 @@ function readOverrides(source: unknown): ThemeSyntaxOverrides | undefined {
     if (typeof value === 'string') overrides[key] = value
   }
   return overrides
+}
+
+/** The exact terminal colors, or nothing unless all 16 are named. */
+function readTerminal(source: unknown): ThemeTerminalColors | undefined {
+  if (!isRecord(source)) return undefined
+  const colors: Record<string, string> = {}
+  for (const key of TERMINAL_ANSI_KEYS) {
+    const value = source[key]
+    if (typeof value !== 'string') return undefined
+    colors[key] = value
+  }
+  if (typeof source.cursor === 'string') colors.cursor = source.cursor
+  return colors as ThemeTerminalColors
 }
 
 /**
@@ -231,8 +252,13 @@ export function validateCustomColorTheme(input: unknown): CustomThemeResult {
 
   const palette = read.palette
   const overrides = readOverrides(variant.overrides)
+  const terminal = readTerminal(variant.terminal)
 
-  for (const [key, value] of [...Object.entries(palette), ...Object.entries(overrides ?? {})]) {
+  for (const [key, value] of [
+    ...Object.entries(palette),
+    ...Object.entries(overrides ?? {}),
+    ...Object.entries(terminal ?? {})
+  ]) {
     if (!HEX_COLOR.test(value)) {
       return fail(
         'invalid-color',
@@ -254,7 +280,7 @@ export function validateCustomColorTheme(input: unknown): CustomThemeResult {
       name: input.name.trim(),
       appearance,
       familyId,
-      dark: overrides ? { palette, overrides } : { palette }
+      dark: { palette, ...(overrides && { overrides }), ...(terminal && { terminal }) }
     }
   }
 }
@@ -337,11 +363,50 @@ async function saveCustomColorThemes(themes: readonly ColorThemeDefinition[]): P
  * `upsertCustomAgent`: an import is how the user edits a theme they authored.
  */
 export async function importCustomColorTheme(json: string): Promise<CustomThemeResult> {
-  const result = parseCustomColorTheme(json)
-  if (!result.ok) return result
+  return storeImported(parseCustomColorTheme(json))
+}
 
+async function storeImported(result: CustomThemeResult): Promise<CustomThemeResult> {
+  if (!result.ok) return result
   const existing = getCustomColorThemes().filter((theme) => theme.id !== result.theme.id)
   await saveCustomColorThemes([...existing, result.theme])
+  return result
+}
+
+/** Far above any theme file; keeps a wrong pick from being read into memory. */
+const MAX_THEME_FILE_BYTES = 1024 * 1024
+
+/** Import a picked file: our own JSON, a Ghostty theme or an Alacritty scheme. */
+export async function importColorThemeFile(file: File): Promise<CustomThemeResult> {
+  let result: CustomThemeResult
+  try {
+    if (file.size > MAX_THEME_FILE_BYTES) {
+      result = fail(
+        'too-large',
+        runtimeT('shell', 'themes.errors.tooLarge', 'File is too large to be a theme')
+      )
+    } else {
+      const text = await file.text()
+      if (/\.json$/i.test(file.name) || text.trimStart().startsWith('{')) {
+        result = await importCustomColorTheme(text)
+      } else {
+        const name = file.name.replace(/\.(?:toml|conf|config|txt)$/i, '')
+        const scheme = await parseTerminalScheme(text, name)
+        result = scheme.ok
+          ? await storeImported(validateCustomColorTheme(scheme.theme))
+          : fail(scheme.code, scheme.message)
+      }
+    }
+  } catch (cause) {
+    result = fail('save-failed', cause instanceof Error ? cause.message : String(cause))
+  }
+  if (!result.ok) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'themes.import',
+      message: `import failed code=${result.error.code}`
+    })
+  }
   return result
 }
 

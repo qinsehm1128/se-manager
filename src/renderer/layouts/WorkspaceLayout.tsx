@@ -126,6 +126,7 @@ import {
   worktreeApi
 } from '@/lib/api'
 import { browserTabHide, browserTabShow } from '@/lib/browser-api'
+import { closeFileTab } from '@/lib/close-file-tab'
 import { runCloseFlush } from '@/lib/close-flush'
 import { getColorClasses } from '@/lib/colors'
 import { isSaveFileShortcut, requestSaveEditorFile } from '@/lib/editor-save'
@@ -152,6 +153,7 @@ import {
 import { getEffectiveThemeId } from '@/lib/themes'
 import { cn } from '@/lib/utils'
 import { randomUUID } from '@/lib/uuid'
+import { boardTabId } from '@/lib/workspace-file-tabs'
 import type { MergePreviewInfo } from '@/lib/worktree-api'
 import { getActiveWorktreeForProject, getDefaultCwdForProject } from '@/lib/worktree-context'
 import type { GlobalMemorySearchHit } from '@/lib/worktree-ops-api'
@@ -438,7 +440,8 @@ export default function WorkspaceLayout(): React.JSX.Element {
   } | null>(null)
   const [terminateConfirmLoading, setTerminateConfirmLoading] = useState(false)
   const [closingTerminalIds, setClosingTerminalIds] = useState<string[]>([])
-  const [dirtyCloseFilePath, setDirtyCloseFilePath] = useState<string | null>(null)
+  /** The file tab waiting for a save/discard answer. */
+  const [dirtyClose, setDirtyClose] = useState<{ filePath: string; tabId: string } | null>(null)
   const [isCommandHistoryOpen, setIsCommandHistoryOpen] = useState(false)
   const [pendingTerminalRoot, setPendingTerminalRoot] = useState<{
     paneId: string
@@ -920,20 +923,20 @@ export default function WorkspaceLayout(): React.JSX.Element {
   // declaration-order dependency. The ref is updated each render.
   const handleCloseTerminalRef = useRef<((id: string, tabId: string) => void) | null>(null)
 
+  const requestCloseFileTab = useCallback((filePath: string, tabId: string) => {
+    if (closeFileTab(filePath, tabId) === 'dirty') setDirtyClose({ filePath, tabId })
+  }, [])
+
   /** Close the active tab (reused by keyboard shortcut and native menu event). */
   const closeActiveTab = useCallback(() => {
     if (!activeTab) return
-    if (activeTab.type === 'editor') {
-      const fileState = useEditorStore.getState().openFiles.get(activeTab.filePath)
-      if (fileState?.isDirty) {
-        setDirtyCloseFilePath(activeTab.filePath)
-      } else {
-        const didClose = useEditorStore.getState().closeFileIfIdle(activeTab.filePath)
-        if (didClose) {
-          useWorkspaceStore.getState().removeTab(activeTab.id)
-        }
-      }
-    } else if (activeTab.type === 'git' || activeTab.type === 'git-history') {
+    if (activeTab.type === 'editor' || activeTab.type === 'board') {
+      requestCloseFileTab(activeTab.filePath, activeTab.id)
+    } else if (
+      activeTab.type === 'git' ||
+      activeTab.type === 'git-history' ||
+      activeTab.type === 'processes'
+    ) {
       useWorkspaceStore.getState().removeTab(activeTab.id)
     } else if (activeTab.type === 'terminal') {
       handleCloseTerminalRef.current?.(activeTab.terminalId, activeTab.id)
@@ -948,7 +951,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
       if (conversationId) acp.closeChatView(conversationId)
       else if (activeTab.sessionId) useWorkspaceStore.getState().removeTab(activeTab.id)
     }
-  }, [activeTab])
+  }, [activeTab, requestCloseFileTab])
 
   // File watcher hook
   useFileWatcher()
@@ -1802,9 +1805,11 @@ export default function WorkspaceLayout(): React.JSX.Element {
         leaf.tabs.some(
           (tab) =>
             tab.type === 'editor' ||
+            tab.type === 'board' ||
             tab.type === 'browser' ||
             tab.type === 'git' ||
-            tab.type === 'git-history'
+            tab.type === 'git-history' ||
+            tab.type === 'processes'
         )
       )
       if (!hasOtherProjectContent) {
@@ -2965,43 +2970,35 @@ export default function WorkspaceLayout(): React.JSX.Element {
   handleCloseTerminalRef.current = handleCloseTerminal
 
   // Dirty file close handlers
-  const handleCloseEditorTab = useCallback((filePath: string) => {
-    const fileState = useEditorStore.getState().openFiles.get(filePath)
-    if (fileState?.operationStatus === 'saving' || fileState?.operationStatus === 'reloading') {
-      return
-    }
-    if (fileState?.isDirty) {
-      setDirtyCloseFilePath(filePath)
-    } else {
-      useEditorStore.getState().closeFileIfIdle(filePath)
-      useWorkspaceStore.getState().removeTab(editorTabId(filePath))
-    }
-  }, [])
-
-  const handleSaveThenClose = useCallback(async () => {
-    if (dirtyCloseFilePath) {
-      const saved = await useEditorStore.getState().saveFile(dirtyCloseFilePath)
-      if (!saved) {
-        toast.error(t('failedSaveFile'))
-        setDirtyCloseFilePath(null)
-        return
-      }
-      useEditorStore.getState().closeFileIfIdle(dirtyCloseFilePath)
-      useWorkspaceStore.getState().removeTab(editorTabId(dirtyCloseFilePath))
-      setDirtyCloseFilePath(null)
-    }
-  }, [dirtyCloseFilePath, t])
+  const handleCloseEditorTab = useCallback(
+    (filePath: string) => requestCloseFileTab(filePath, editorTabId(filePath)),
+    [requestCloseFileTab]
+  )
+  const handleCloseBoardTab = useCallback(
+    (filePath: string) => requestCloseFileTab(filePath, boardTabId(filePath)),
+    [requestCloseFileTab]
+  )
 
   const handleDiscardAndClose = useCallback(() => {
-    if (dirtyCloseFilePath) {
-      useEditorStore.getState().closeFileIfIdle(dirtyCloseFilePath)
-      useWorkspaceStore.getState().removeTab(editorTabId(dirtyCloseFilePath))
-      setDirtyCloseFilePath(null)
+    if (!dirtyClose) return
+    useEditorStore.getState().closeFileIfIdle(dirtyClose.filePath)
+    useWorkspaceStore.getState().removeTab(dirtyClose.tabId)
+    setDirtyClose(null)
+  }, [dirtyClose])
+
+  const handleSaveThenClose = useCallback(async () => {
+    if (!dirtyClose) return
+    const saved = await useEditorStore.getState().saveFile(dirtyClose.filePath)
+    if (!saved) {
+      toast.error(t('failedSaveFile'))
+      setDirtyClose(null)
+      return
     }
-  }, [dirtyCloseFilePath])
+    handleDiscardAndClose()
+  }, [dirtyClose, handleDiscardAndClose, t])
 
   const handleCancelDirtyClose = useCallback(() => {
-    setDirtyCloseFilePath(null)
+    setDirtyClose(null)
   }, [])
 
   // App close dialog handlers
@@ -3150,6 +3147,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
                         onTerminateTerminal={requestTerminateTerminal}
                         onRenameTerminal={renameTerminal}
                         onCloseEditorTab={handleCloseEditorTab}
+                        onCloseBoardTab={handleCloseBoardTab}
                         closingTerminalIds={closingTerminalIds}
                         defaultShell={activeProject?.defaultShell || appDefaultShell}
                       />
@@ -3454,10 +3452,10 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
       {/* Dirty File Close Confirmation */}
       <ConfirmDialog
-        isOpen={dirtyCloseFilePath !== null}
+        isOpen={dirtyClose !== null}
         title={t('unsaved.title')}
         message={t('unsaved.saveChangesBeforeClose', {
-          name: dirtyCloseFilePath?.split(/[\\/]/).pop() ?? ''
+          name: dirtyClose?.filePath.split(/[\\/]/).pop() ?? ''
         })}
         confirmLabel={t('unsaved.save')}
         cancelLabel={t('cancel')}

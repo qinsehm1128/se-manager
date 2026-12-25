@@ -126,6 +126,9 @@
     "systemHint": "系统语言受支持时自动跟随操作系统。"
   },
   "appearance": {
+    "theme": "主题",
+    "themeHint": "选择或导入配色主题。",
+    "importTheme": "导入",
     "description": "自定义终端的外观和体验。",
     "uiZoom": "界面缩放级别",
     "zoomHint": "缩放整个界面（50–300%）。也可使用 Ctrl+=、Ctrl+-、Ctrl+0 调整。",
@@ -155,10 +158,25 @@
     "floatingBallGlow": "悬浮球亮度与光晕",
     "floatingBallGlowHint": "调节悬浮球的亮度与外发光强度（0–100%）。"
   },
+  "dataFile": {
+    "table": "数据表",
+    "filter": "筛选行",
+    "refresh": "刷新",
+    "rows": "共 {{total}} 行",
+    "rowsAtLeast": "至少 {{total}} 行",
+    "empty": "没有数据",
+    "partial": "文件过大，只显示了一部分。",
+    "skippedLines": "有 {{lines}} 行不是有效的 JSON，已跳过。",
+    "notDatabase": "这不是 SQLite 数据库，或数据库已加密。",
+    "timeout": "查询用时过长，已停止。",
+    "busy": "数据库正被其他程序占用。"
+  },
   "editor": {
     "source": "源代码",
     "switchToSource": "切换到源代码模式",
     "switchToWysiwyg": "切换到所见即所得模式",
+    "switchToBoard": "以看板打开",
+    "switchToMarkdown": "以 Markdown 打开",
     "mermaidSyntaxError": "Mermaid 语法错误",
     "emptyMermaidDiagram": "Mermaid 图表为空",
     "loading": "加载中...",

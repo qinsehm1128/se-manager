@@ -50,6 +50,9 @@ const AgentChatPanel = lazy(() =>
     default: m.AgentChatPanel
   }))
 )
+const BoardPanel = lazy(() =>
+  import('@/components/board/BoardPanel').then((m) => ({ default: m.BoardPanel }))
+)
 const BrowserPanel = lazy(() =>
   import('@/components/browser/BrowserPanel').then((m) => ({ default: m.BrowserPanel }))
 )
@@ -64,6 +67,9 @@ const GitHistoryPanel = lazy(() =>
 )
 const GitPanel = lazy(() =>
   import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel }))
+)
+const ProcessPanel = lazy(() =>
+  import('@/components/procs/ProcessPanel').then((m) => ({ default: m.ProcessPanel }))
 )
 
 /** Lightweight Suspense fallback for lazy-loaded panes (reuses Skeleton). */
@@ -108,6 +114,8 @@ interface PaneContentProps {
   onTerminateTerminal?: (id: string, tabId: string) => void
   onRenameTerminal?: (id: string, name: string) => void
   onCloseEditorTab?: (filePath: string) => void
+  /** Close a board tab through the host's save/discard prompt (it shares its file's editor buffer). */
+  onCloseBoardTab?: (filePath: string) => void
   closingTerminalIds?: string[]
   defaultShell?: string
 }
@@ -121,6 +129,7 @@ export function PaneContent({
   onTerminateTerminal,
   onRenameTerminal,
   onCloseEditorTab,
+  onCloseBoardTab,
   closingTerminalIds = [],
   defaultShell
 }: PaneContentProps): React.JSX.Element {
@@ -515,7 +524,7 @@ export function PaneContent({
       paneId={pane.id}
       visible={!canvasEnabled && activeTab?.id === tab.id}
       active={isActivePane && activeTab?.id === tab.id}
-      onClose={() => closeWidgetTab(tab, pane.id, onCloseEditorTab)}
+      onClose={() => closeWidgetTab(tab, pane.id, onCloseEditorTab, onCloseBoardTab)}
     >
       {content}
     </SpatialWidgetCard>
@@ -552,6 +561,7 @@ export function PaneContent({
           onTerminateTerminal={onTerminateTerminal}
           onRenameTerminal={onRenameTerminal}
           onCloseEditorTab={onCloseEditorTab}
+          onCloseBoardTab={onCloseBoardTab}
           defaultShell={defaultShell}
         />
       )}
@@ -796,6 +806,16 @@ export function PaneContent({
               )}
 
             {pane.tabs
+              .filter((t): t is WorkspaceTab & { type: 'board' } => t.type === 'board')
+              .map((tab) =>
+                widgetCard(tab, (visible) => (
+                  <Suspense fallback={<PaneSkeleton />}>
+                    <BoardPanel filePath={tab.filePath} isVisible={visible} />
+                  </Suspense>
+                ))
+              )}
+
+            {pane.tabs
               .filter((t): t is WorkspaceTab & { type: 'browser' } => t.type === 'browser')
               .map((tab) =>
                 widgetCard(tab, (visible) => (
@@ -821,6 +841,16 @@ export function PaneContent({
                 widgetCard(tab, (visible) => (
                   <Suspense fallback={<PaneSkeleton />}>
                     <GitHistoryPanel cwd={tab.cwd} isVisible={visible} />
+                  </Suspense>
+                ))
+              )}
+
+            {pane.tabs
+              .filter((t): t is WorkspaceTab & { type: 'processes' } => t.type === 'processes')
+              .map((tab) =>
+                widgetCard(tab, (visible) => (
+                  <Suspense fallback={<PaneSkeleton />}>
+                    <ProcessPanel isVisible={visible} />
                   </Suspense>
                 ))
               )}

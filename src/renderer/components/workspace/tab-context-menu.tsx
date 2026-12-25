@@ -45,6 +45,8 @@ export type TabContextMenuKind =
   | 'git'
   | 'git-history'
   | 'agent-chat'
+  | 'board'
+  | 'processes'
 
 /**
  * The bulk-close actions are scoped to the tab *kind* whose menu was opened —
@@ -258,7 +260,9 @@ export function TabContextMenu({
         {(kind === 'browser' ||
           kind === 'git' ||
           kind === 'git-history' ||
-          kind === 'agent-chat') && (
+          kind === 'agent-chat' ||
+          kind === 'board' ||
+          kind === 'processes') && (
           <ContextMenuItem onSelect={onClose}>
             <X className="mr-2 h-4 w-4" /> {t('tabs.close')}
           </ContextMenuItem>

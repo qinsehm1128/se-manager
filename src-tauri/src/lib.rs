@@ -90,7 +90,9 @@ use se_pty::trackers;
 mod updater_api;
 pub mod usage;
 pub mod web;
+pub use web::db_browser;
 pub use web::file_preview;
+pub use web::procs;
 /// Local memory timeline for the GUI and the WebKit helpers it owns. macOS
 /// only: it relies on Darwin `libproc` (`proc_pid_rusage`, `proc_pidinfo`).
 #[cfg(target_os = "macos")]
@@ -4514,6 +4516,9 @@ pub fn run() {
             get_default_shell,
             get_home_directory,
             file_preview::read_image_preview,
+            db_browser::read_data_page,
+            procs::list_processes,
+            procs::end_process,
             preview_protocol::open_file_in_browser,
             suspend_app_menu,
             restore_app_menu,
