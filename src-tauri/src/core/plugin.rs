@@ -16,6 +16,7 @@ use std::{
 use tokio::sync::{broadcast, oneshot, watch, Mutex as AsyncMutex};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const CLONE_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 fn business(code: &str, message: impl Into<String>) -> PluginError {
     PluginError {
         code: code.into(),
@@ -956,7 +957,15 @@ impl PluginCoreClient {
             complete: false,
         };
         // One deadline includes socket backpressure. Requests are never replayed on reconnect.
-        let result = tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let clone_request = method == METHOD_INSTALL_GIT
+            || (method == METHOD_RELOAD
+                && params.get("path").is_none_or(serde_json::Value::is_null));
+        let timeout_duration = if clone_request {
+            CLONE_REQUEST_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
+        let result = tokio::time::timeout(timeout_duration, async {
             let mut receiver = receiver;
             {
             let sending = async {
