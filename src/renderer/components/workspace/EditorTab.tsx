@@ -1,7 +1,9 @@
 import { Check, Loader2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { MaterialFileIcon } from '@/components/file-explorer/MaterialFileIcon'
+import { getColorClasses } from '@/lib/colors'
 import { cn } from '@/lib/utils'
+import type { ProjectColor } from '@/types/project'
 import { type TabBulkCloseHandlers, TabContextMenu } from './tab-context-menu'
 
 function getBasename(filePath: string): string {
@@ -24,6 +26,8 @@ interface EditorTabProps extends TabBulkCloseHandlers {
   onSelect: () => void
   onClose: () => void
   onCopyPath?: () => void
+  tabColor?: ProjectColor
+  onSetTabColor?: (color: ProjectColor | undefined) => void
 }
 
 export function EditorTab({
@@ -37,7 +41,9 @@ export function EditorTab({
   onCloseRight,
   onCloseOthers,
   onCloseAll,
-  onCopyPath
+  onCopyPath,
+  tabColor,
+  onSetTabColor
 }: EditorTabProps): React.JSX.Element {
   const { t } = useTranslation('workspace')
   const fileName = getBasename(filePath)
@@ -57,6 +63,8 @@ export function EditorTab({
       onCloseOthers={onCloseOthers}
       onCloseAll={onCloseAll}
       onCopyPath={onCopyPath}
+      tabColor={tabColor}
+      onSetTabColor={onSetTabColor}
     >
       <div
         onClick={onSelect}
@@ -75,6 +83,13 @@ export function EditorTab({
             : 'hover:bg-secondary/40 text-muted-foreground'
         )}
       >
+        {tabColor && (
+          <span
+            aria-hidden="true"
+            data-tab-color={tabColor}
+            className={cn('mr-1.5 h-2 w-2 shrink-0 rounded-full', getColorClasses(tabColor).bg)}
+          />
+        )}
         {isDirty && <span className="w-2 h-2 rounded-full bg-primary mr-1.5 flex-shrink-0" />}
         <MaterialFileIcon
           name={fileName}

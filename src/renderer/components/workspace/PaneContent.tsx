@@ -28,11 +28,13 @@ import { agentHooksApi } from '@/lib/agent-hooks-api'
 import { resolveConversationSessionId } from '@/lib/conversation-binding'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
+import { useBroadcastInputStore } from '@/stores/broadcast-input-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalActions, useTerminalStore } from '@/stores/terminal-store'
 import type { AgentChatTab, WorkspaceTab } from '@/stores/workspace-store'
 import { getAllLeafPanes, retireTerminalRecord, useWorkspaceStore } from '@/stores/workspace-store'
 import type { LeafNode } from '@/types/workspace.types'
+import { BroadcastTargetBadge } from './BroadcastTargetBadge'
 import { SpatialContext } from './canvas/SpatialContext'
 import { SpatialWidgetCard, type WidgetTab } from './canvas/SpatialWidgetCard'
 import { closeWidgetTab } from './canvas/spatial-widget'
@@ -162,9 +164,23 @@ export function PaneContent({
   const isMobileWebShell = useMobileWebShell()
 
   const isFullscreenPane = fullscreenPaneId === pane.id
+  const isHiddenByZoom = Boolean(fullscreenPaneId && fullscreenPaneId !== pane.id)
   const isActivePane = activePaneId === pane.id
   const activeTab = pane.tabs.find((t) => t.id === pane.activeTabId)
   const activeTerminalIdInPane = activeTab?.type === 'terminal' ? activeTab.terminalId : null
+  const broadcastEnabled = useBroadcastInputStore((state) => state.enabled)
+  const activeTerminalInPane = activeTerminalIdInPane
+    ? terminalsInPane.find((t) => t.id === activeTerminalIdInPane)
+    : undefined
+  const isBroadcastTarget =
+    broadcastEnabled &&
+    !isHiddenByZoom &&
+    Boolean(
+      activeTerminalInPane?.ptyId &&
+        activeTerminalInPane.healthStatus !== 'disconnected' &&
+        activeTerminalInPane.healthStatus !== 'exited' &&
+        activeTerminalInPane.healthStatus !== 'crashed'
+    )
   const panePreviewPosition =
     previewTarget?.paneId === pane.id && !isFullscreenPane ? previewTarget.position : null
 
@@ -513,8 +529,8 @@ export function PaneContent({
       key={tab.id}
       tab={tab}
       paneId={pane.id}
-      visible={!canvasEnabled && activeTab?.id === tab.id}
-      active={isActivePane && activeTab?.id === tab.id}
+      visible={!canvasEnabled && !isHiddenByZoom && activeTab?.id === tab.id}
+      active={isActivePane && !isHiddenByZoom && activeTab?.id === tab.id}
       onClose={() => closeWidgetTab(tab, pane.id, onCloseEditorTab)}
     >
       {content}
@@ -525,13 +541,20 @@ export function PaneContent({
     <div
       data-pane-id={pane.id}
       data-canvas-shell=""
+      data-zoomed={isFullscreenPane ? 'true' : undefined}
+      data-zoom-hidden={isHiddenByZoom ? 'true' : undefined}
+      data-broadcast-target={isBroadcastTarget ? 'true' : undefined}
       className={cn(
         'flex flex-col h-full relative',
         isActivePane &&
           hasMultiplePanes &&
           !isFullscreenPane &&
+          !isBroadcastTarget &&
           'shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.34)]',
-        isFullscreenPane && 'overflow-hidden shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.34)]'
+        isFullscreenPane &&
+          !isBroadcastTarget &&
+          'overflow-hidden shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.34)]',
+        isBroadcastTarget && 'shadow-[inset_0_0_0_2px_hsl(var(--warning))]'
       )}
       // Capture, not bubble: the terminal surface stops `mousedown` from
       // propagating, so a bubble listener never heard a click (or the
@@ -557,6 +580,7 @@ export function PaneContent({
       )}
 
       <div data-canvas-shell="" className="flex-1 overflow-hidden bg-terminal-bg relative h-full">
+        {isBroadcastTarget && <BroadcastTargetBadge />}
         <div
           data-canvas-shell=""
           className="w-full h-full relative"
@@ -640,8 +664,8 @@ export function PaneContent({
                   <TerminalCanvasCard
                     key={tab.id}
                     terminal={terminal}
-                    visible={isVisible}
-                    active={isVisible && isActivePane}
+                    visible={isVisible && !isHiddenByZoom}
+                    active={isVisible && isActivePane && !isHiddenByZoom}
                     closing={closingTerminalIds.includes(terminal.id)}
                     onClose={() => closeDeadTerminal(terminal.id, tab.id)}
                     {...{ spatial }}

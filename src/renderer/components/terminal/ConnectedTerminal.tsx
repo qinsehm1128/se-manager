@@ -58,6 +58,7 @@ import { type TerminalLayoutChange, useTerminalResizeV2 } from '@/hooks/use-term
 import { isTerminalPendingPtyAssignment } from '@/hooks/use-terminal-restore'
 import { agentChatApi } from '@/lib/agent-chat-api'
 import { systemApi, terminalApi } from '@/lib/api'
+import { writeTerminalInput } from '@/lib/broadcast-input'
 import { openTerminalUrl } from '@/lib/browser/terminal-url-navigation'
 import { prepareCommandForHistory } from '@/lib/command-capture'
 import { copyText } from '@/lib/copy-text'
@@ -1348,7 +1349,7 @@ function ConnectedTerminalComponent({
       const ptyId = ptyIdRef.current
       if (!ptyId) return
       try {
-        const result = await terminalApi.write(ptyId, text)
+        const result = await writeTerminalInput(ptyId, text)
         if (!result.success && onErrorRef.current) {
           onErrorRef.current(result.error)
         }
@@ -1364,7 +1365,7 @@ function ConnectedTerminalComponent({
       const ptyId = ptyIdRef.current
       if (!ptyId) return
       // Send Ctrl+V byte to PTY - CLI apps like OpenCode read the OS clipboard directly
-      await terminalApi.write(ptyId, '\x16')
+      await writeTerminalInput(ptyId, '\x16')
     }
   })
 
@@ -1443,7 +1444,7 @@ function ConnectedTerminalComponent({
     }
 
     try {
-      const result = await terminalApi.write(ptyId, data)
+      const result = await writeTerminalInput(ptyId, data)
       if (!result.success && onErrorRef.current) {
         onErrorRef.current(result.error)
       }

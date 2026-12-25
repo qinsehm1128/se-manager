@@ -215,7 +215,18 @@
     "newTerminal": "新建终端",
     "launchAgent": "启动 Agent",
     "toggleTerminalChat": "切换终端 / 对话视图",
-    "splitSideBySide": "左右并排对照"
+    "splitSideBySide": "左右并排对照",
+    "tabColor": "标签颜色",
+    "setTabColor": "设置标签颜色 {{color}}",
+    "clearTabColor": "清除标签颜色",
+    "reopenEmpty": "没有最近关闭的标签",
+    "reopenFailed": "重开标签失败"
+  },
+  "broadcast": {
+    "badge": "广播",
+    "toggle": "切换广播输入",
+    "stop": "关闭广播输入",
+    "noVisibleTerminals": "当前没有可广播的可见终端"
   },
   "pane": {
     "starting": "正在启动 {{name}}…",

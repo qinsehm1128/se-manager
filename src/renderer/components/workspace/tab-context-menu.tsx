@@ -23,8 +23,11 @@ import {
 } from '@/components/ui/context-menu'
 import { OpenInContextSubmenu } from '@/components/workspace/OpenInContextSubmenu'
 import { openerApi } from '@/lib/api'
+import { availableColors, getColorClasses } from '@/lib/colors'
 import { getRevealInFileManagerLabel } from '@/lib/link-actions'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { cn } from '@/lib/utils'
+import type { ProjectColor } from '@/types/project'
 
 /**
  * Shared context-menu wrapper for every workspace tab kind.
@@ -93,6 +96,10 @@ interface TabContextMenuProps extends TabBulkCloseHandlers {
   onRevealInFinder?: () => void
   /** Disable close/kill while a close is already in flight (terminal). */
   isClosing?: boolean
+  /** Optional current accent color on this tab. */
+  tabColor?: ProjectColor
+  /** Optional handler to set or clear this tab's accent color. */
+  onSetTabColor?: (color: ProjectColor | undefined) => void
   /** The tab element to wrap (`asChild` trigger). */
   children: ReactNode
 }
@@ -115,6 +122,8 @@ export function TabContextMenu({
   onSplitSideBySide,
   onRevealInFinder,
   isClosing = false,
+  tabColor,
+  onSetTabColor,
   children
 }: TabContextMenuProps): React.JSX.Element {
   const { t } = useTranslation('workspace')
@@ -172,6 +181,56 @@ export function TabContextMenu({
       )}
     </>
   )
+
+  const colorPickerSection = onSetTabColor ? (
+    <>
+      <ContextMenuSeparator />
+      <div className="px-2 py-1.5" data-testid="tab-color-picker">
+        <div className="mb-1 text-3xs font-medium text-muted-foreground">
+          {t('tabs.tabColor', { defaultValue: 'Tab Color' })}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {availableColors.map((color) => {
+            const colorClass = getColorClasses(color)
+            const selected = tabColor === color
+            return (
+              <button
+                key={color}
+                type="button"
+                aria-label={t('tabs.setTabColor', {
+                  color,
+                  defaultValue: 'Set tab color {{color}}'
+                })}
+                aria-pressed={selected}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onSetTabColor(selected ? undefined : color)
+                }}
+                className={cn(
+                  'h-4 w-4 rounded-full transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                  colorClass.bg,
+                  selected && 'ring-2 ring-foreground ring-offset-1 ring-offset-popover'
+                )}
+              />
+            )
+          })}
+          {tabColor && (
+            <button
+              type="button"
+              aria-label={t('tabs.clearTabColor', { defaultValue: 'Clear tab color' })}
+              onClick={(e) => {
+                e.stopPropagation()
+                onSetTabColor(undefined)
+              }}
+              className="ml-auto inline-flex h-4 w-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  ) : null
 
   return (
     <ContextMenu>
@@ -263,6 +322,7 @@ export function TabContextMenu({
             <X className="mr-2 h-4 w-4" /> {t('tabs.close')}
           </ContextMenuItem>
         )}
+        {colorPickerSection}
         {extraItems}
       </ContextMenuContent>
     </ContextMenu>

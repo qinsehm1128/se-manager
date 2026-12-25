@@ -134,6 +134,7 @@ import { requestConfirm, requestPrompt } from '@/lib/in-app-confirm'
 import { logFrontendError } from '@/lib/log-api'
 import { handlePaneShortcut } from '@/lib/pane-navigation'
 import { isMac, macOsTitlebarStripClass } from '@/lib/platform'
+import { captureClosedTabForProject, reopenLastClosedTab } from '@/lib/reopen-closed-tab'
 import { isConversationAreaPath, setRouterNavigate } from '@/lib/router-navigate'
 import { listen, type UnlistenFn } from '@/lib/tauri-event'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -157,6 +158,7 @@ import { getActiveWorktreeForProject, getDefaultCwdForProject } from '@/lib/work
 import type { GlobalMemorySearchHit } from '@/lib/worktree-ops-api'
 import {
   useAppearanceMode,
+  useAppSettingsStore,
   useColorTheme,
   useConfirmTerminalClose,
   useConfirmTerminalTerminate,
@@ -164,6 +166,7 @@ import {
   useMaxTerminalsPerProject,
   useUiZoomLevel
 } from '@/stores/app-settings-store'
+import { getVisibleBroadcastTargets, useBroadcastInputStore } from '@/stores/broadcast-input-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import {
   useCliSessionPanelStore,
@@ -509,6 +512,9 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const activeProject = useActiveProject()
   const activeGroupId = useProjectStore((state) => state.activeGroupId) ?? null
   const activeProjectId = useActiveProjectId()
+  useEffect(() => {
+    useWorkspaceStore.getState().setActiveWorkspaceScope?.(activeProjectId || null)
+  }, [activeProjectId])
   const spatialCanvasActive = useSpatialCanvasActive()
   // `useEditorPersistence` raises this synchronously, before its first await,
   // and lowers it in its `finally`. It already existed for the manifest writer;
@@ -928,19 +934,23 @@ export default function WorkspaceLayout(): React.JSX.Element {
       if (fileState?.isDirty) {
         setDirtyCloseFilePath(activeTab.filePath)
       } else {
+        captureClosedTabForProject({ projectId: activeProjectId, tab: activeTab })
         const didClose = useEditorStore.getState().closeFileIfIdle(activeTab.filePath)
         if (didClose) {
           useWorkspaceStore.getState().removeTab(activeTab.id)
         }
       }
     } else if (activeTab.type === 'git' || activeTab.type === 'git-history') {
+      captureClosedTabForProject({ projectId: activeProjectId, tab: activeTab })
       useWorkspaceStore.getState().removeTab(activeTab.id)
     } else if (activeTab.type === 'terminal') {
       handleCloseTerminalRef.current?.(activeTab.terminalId, activeTab.id)
     } else if (activeTab.type === 'browser') {
+      captureClosedTabForProject({ projectId: activeProjectId, tab: activeTab })
       useBrowserSessionStore.getState().removeTab(activeTab.browserTabId)
       useWorkspaceStore.getState().removeTab(activeTab.id)
     } else if (activeTab.type === 'agent-chat') {
+      captureClosedTabForProject({ projectId: activeProjectId, tab: activeTab })
       const acp = useAcpStore.getState()
       const conversationId =
         activeTab.conversationId ??
@@ -948,7 +958,52 @@ export default function WorkspaceLayout(): React.JSX.Element {
       if (conversationId) acp.closeChatView(conversationId)
       else if (activeTab.sessionId) useWorkspaceStore.getState().removeTab(activeTab.id)
     }
-  }, [activeTab])
+  }, [activeProjectId, activeTab])
+
+  const handleReopenClosedTab = useCallback(async () => {
+    ensureWorkspaceVisible()
+    const settings = useAppSettingsStore.getState().settings
+    const result = await reopenLastClosedTab({
+      projectId: activeProjectId,
+      defaultCwd: activeProjectId ? getDefaultCwdForProject(activeProjectId) : undefined,
+      defaultShell: activeProject?.defaultShell || settings.defaultShell || undefined,
+      maxTerminalsPerProject: settings.maxTerminalsPerProject
+    })
+    if (!result.reopened) {
+      if (result.reason === 'empty') {
+        toast.info(runtimeT('workspace', 'tabs.reopenEmpty', 'No recently closed tabs'))
+      } else {
+        toast.error(
+          result.error || runtimeT('workspace', 'tabs.reopenFailed', 'Failed to reopen closed tab')
+        )
+      }
+    }
+  }, [activeProject?.defaultShell, activeProjectId, ensureWorkspaceVisible])
+
+  const handleToggleBroadcastInput = useCallback(() => {
+    const broadcast = useBroadcastInputStore.getState()
+    if (broadcast.enabled) {
+      broadcast.disable()
+      return
+    }
+    const workspace = useWorkspaceStore.getState()
+    const targets = getVisibleBroadcastTargets(
+      workspace.root,
+      workspace.fullscreenPaneId,
+      useTerminalStore.getState().terminals
+    )
+    if (targets.length === 0) {
+      toast.info(
+        runtimeT(
+          'workspace',
+          'broadcast.noVisibleTerminals',
+          'No visible terminals to broadcast to'
+        )
+      )
+      return
+    }
+    broadcast.setEnabled(true)
+  }, [])
 
   // File watcher hook
   useFileWatcher()
@@ -2650,6 +2705,20 @@ export default function WorkspaceLayout(): React.JSX.Element {
         return
       }
 
+      if (isWorkspaceRoute && matchesShortcut(e, getActiveKey('reopenClosedTab'))) {
+        e.preventDefault()
+        e.stopPropagation()
+        void handleReopenClosedTab()
+        return
+      }
+
+      if (isWorkspaceRoute && matchesShortcut(e, getActiveKey('toggleBroadcastInput'))) {
+        e.preventDefault()
+        e.stopPropagation()
+        handleToggleBroadcastInput()
+        return
+      }
+
       // Zoom in/out/reset — whole-UI zoom (VS Code style)
       if (matchesShortcut(e, getActiveKey('zoomIn'))) {
         e.preventDefault()
@@ -2716,6 +2785,8 @@ export default function WorkspaceLayout(): React.JSX.Element {
     isSidebarVisible,
     handleOpenThemePicker,
     closeActiveTab,
+    handleReopenClosedTab,
+    handleToggleBroadcastInput,
     isAgentLauncherOpen,
     handleAddTerminal,
     handleLaunchAgent,
@@ -2816,11 +2887,23 @@ export default function WorkspaceLayout(): React.JSX.Element {
         const record = useTerminalStore
           .getState()
           .terminals.find((candidate) => candidate.id === terminalId)
+        const existingTabPane = findPaneContainingTab(
+          useWorkspaceStore.getState().root,
+          terminalTabId(terminalId)
+        )
+        const existingTab = existingTabPane?.tabs.find((t) => t.id === terminalTabId(terminalId))
         if (!record) {
           // Orphan tab whose record is already gone: drop the tab cleanly.
           useWorkspaceStore.getState().closeTerminalView(terminalId)
           markProjectTerminalDismissedIfEmpty()
           return true
+        }
+        const terminalSnapshot = {
+          ptyId: record.ptyId,
+          name: record.name,
+          cwd: record.cwd,
+          shell: record.shell,
+          conversationId: record.conversationId
         }
         const didTerminate = await terminateTerminalResource(terminalId)
         if (!didTerminate) {
@@ -2833,6 +2916,14 @@ export default function WorkspaceLayout(): React.JSX.Element {
           )
           return false
         }
+        if (existingTab) {
+          captureClosedTabForProject({
+            projectId: record.projectId ?? activeProjectId,
+            paneId: existingTabPane?.id,
+            tab: existingTab,
+            terminalRecord: terminalSnapshot
+          })
+        }
         useWorkspaceStore.getState().closeTerminalView(terminalId)
         markProjectTerminalDismissedIfEmpty()
         return true
@@ -2840,7 +2931,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
         setClosingTerminalIds((current) => current.filter((id) => id !== terminalId))
       }
     },
-    [markProjectTerminalDismissedIfEmpty, terminateTerminalResource]
+    [activeProjectId, markProjectTerminalDismissedIfEmpty, terminateTerminalResource]
   )
 
   const closeTerminalViewByRecordId = useCallback(
@@ -2848,6 +2939,16 @@ export default function WorkspaceLayout(): React.JSX.Element {
       if (closingTerminalIdsRef.current.includes(terminalRecordId)) return false
       setClosingTerminalIds((current) => [...current, terminalRecordId])
       try {
+        const record = useTerminalStore
+          .getState()
+          .terminals.find((candidate) => candidate.id === terminalRecordId)
+        const existingTabPane = findPaneContainingTab(
+          useWorkspaceStore.getState().root,
+          terminalTabId(terminalRecordId)
+        )
+        const existingTab = existingTabPane?.tabs.find(
+          (t) => t.id === terminalTabId(terminalRecordId)
+        )
         const didClose = await closeTerminalView(terminalRecordId)
         if (!didClose) {
           toast.error(
@@ -2859,6 +2960,13 @@ export default function WorkspaceLayout(): React.JSX.Element {
           )
           return false
         }
+        if (existingTab) {
+          captureClosedTabForProject({
+            projectId: record?.projectId ?? activeProjectId,
+            paneId: existingTabPane?.id,
+            tab: existingTab
+          })
+        }
         useWorkspaceStore.getState().closeTerminalView(terminalRecordId)
         markProjectTerminalDismissedIfEmpty()
         return true
@@ -2866,7 +2974,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
         setClosingTerminalIds((current) => current.filter((id) => id !== terminalRecordId))
       }
     },
-    [closeTerminalView, markProjectTerminalDismissedIfEmpty]
+    [activeProjectId, closeTerminalView, markProjectTerminalDismissedIfEmpty]
   )
 
   const handleCloseTerminal = useCallback(
@@ -2964,19 +3072,35 @@ export default function WorkspaceLayout(): React.JSX.Element {
   // Keep ref in sync so the keydown effect can call it without declaration-order issues
   handleCloseTerminalRef.current = handleCloseTerminal
 
+  const captureEditorTabClose = useCallback(
+    (filePath: string) => {
+      const tabId = editorTabId(filePath)
+      const pane = findPaneContainingTab(useWorkspaceStore.getState().root, tabId)
+      const tab = pane?.tabs.find((candidate) => candidate.id === tabId)
+      if (tab) {
+        captureClosedTabForProject({ projectId: activeProjectId, paneId: pane?.id, tab })
+      }
+    },
+    [activeProjectId]
+  )
+
   // Dirty file close handlers
-  const handleCloseEditorTab = useCallback((filePath: string) => {
-    const fileState = useEditorStore.getState().openFiles.get(filePath)
-    if (fileState?.operationStatus === 'saving' || fileState?.operationStatus === 'reloading') {
-      return
-    }
-    if (fileState?.isDirty) {
-      setDirtyCloseFilePath(filePath)
-    } else {
-      useEditorStore.getState().closeFileIfIdle(filePath)
-      useWorkspaceStore.getState().removeTab(editorTabId(filePath))
-    }
-  }, [])
+  const handleCloseEditorTab = useCallback(
+    (filePath: string) => {
+      const fileState = useEditorStore.getState().openFiles.get(filePath)
+      if (fileState?.operationStatus === 'saving' || fileState?.operationStatus === 'reloading') {
+        return
+      }
+      if (fileState?.isDirty) {
+        setDirtyCloseFilePath(filePath)
+      } else {
+        captureEditorTabClose(filePath)
+        useEditorStore.getState().closeFileIfIdle(filePath)
+        useWorkspaceStore.getState().removeTab(editorTabId(filePath))
+      }
+    },
+    [captureEditorTabClose]
+  )
 
   const handleSaveThenClose = useCallback(async () => {
     if (dirtyCloseFilePath) {
@@ -2986,19 +3110,21 @@ export default function WorkspaceLayout(): React.JSX.Element {
         setDirtyCloseFilePath(null)
         return
       }
+      captureEditorTabClose(dirtyCloseFilePath)
       useEditorStore.getState().closeFileIfIdle(dirtyCloseFilePath)
       useWorkspaceStore.getState().removeTab(editorTabId(dirtyCloseFilePath))
       setDirtyCloseFilePath(null)
     }
-  }, [dirtyCloseFilePath, t])
+  }, [captureEditorTabClose, dirtyCloseFilePath, t])
 
   const handleDiscardAndClose = useCallback(() => {
     if (dirtyCloseFilePath) {
+      captureEditorTabClose(dirtyCloseFilePath)
       useEditorStore.getState().closeFileIfIdle(dirtyCloseFilePath)
       useWorkspaceStore.getState().removeTab(editorTabId(dirtyCloseFilePath))
       setDirtyCloseFilePath(null)
     }
-  }, [dirtyCloseFilePath])
+  }, [captureEditorTabClose, dirtyCloseFilePath])
 
   const handleCancelDirtyClose = useCallback(() => {
     setDirtyCloseFilePath(null)
@@ -3142,7 +3268,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
                       {...spatialWorkspace}
                     >
                       <PaneRenderer
-                        node={fullscreenPane ?? paneRoot}
+                        node={paneRoot}
                         onAddTerminal={handleAddTerminal}
                         onSplitTerminal={handleSplitTerminal}
                         onAddBrowserTab={handleNewBrowserTab}
@@ -3289,6 +3415,13 @@ export default function WorkspaceLayout(): React.JSX.Element {
             projects={projects}
             onSwitchProject={activateProject}
             onAddTerminal={() => handleAddTerminal(undefined)}
+            onReopenClosedTab={() => void handleReopenClosedTab()}
+            onTogglePaneZoom={() => {
+              ensureWorkspaceVisible()
+              const paneId = useWorkspaceStore.getState().activePaneId
+              if (paneId) useWorkspaceStore.getState().togglePaneFullscreen(paneId)
+            }}
+            onToggleBroadcastInput={handleToggleBroadcastInput}
             onShowAgentLauncher={() => {
               ensureWorkspaceVisible()
               const paneId = useWorkspaceStore.getState().activePaneId

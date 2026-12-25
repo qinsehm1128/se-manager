@@ -44,6 +44,8 @@ const CATEGORY_BY_ID: Record<string, ShortcutCategoryId> = {
   launchAgent: 'terminal',
   newBrowserTab: 'terminal',
   closeTab: 'terminal',
+  reopenClosedTab: 'terminal',
+  toggleBroadcastInput: 'terminal',
   nextTerminal: 'terminal',
   prevTerminal: 'terminal',
   terminalSwitcher: 'terminal',

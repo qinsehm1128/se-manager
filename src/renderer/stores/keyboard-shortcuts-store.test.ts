@@ -777,7 +777,7 @@ describe('built-in shortcut defaults and categories', () => {
     const byCategory = (category: ShortcutCategory) =>
       Object.values(DEFAULT_KEYBOARD_SHORTCUTS).filter((shortcut) => shortcut.category === category)
 
-    expect(byCategory('terminal')).toHaveLength(17)
+    expect(byCategory('terminal')).toHaveLength(19)
     expect(byCategory('panes')).toHaveLength(14)
     expect(byCategory('workspace')).toHaveLength(12)
     expect(byCategory('navigation')).toHaveLength(11)

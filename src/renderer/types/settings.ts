@@ -693,6 +693,20 @@ export const DEFAULT_KEYBOARD_SHORTCUTS: KeyboardShortcutsConfig = {
     description: 'Close the active tab (terminal, editor, or browser)',
     defaultKey: 'ctrl+w'
   },
+  reopenClosedTab: {
+    id: 'reopenClosedTab',
+    category: 'terminal',
+    label: 'Reopen Closed Tab',
+    description: 'Reopen the most recently closed tab in this project',
+    defaultKey: 'ctrl+alt+r'
+  },
+  toggleBroadcastInput: {
+    id: 'toggleBroadcastInput',
+    category: 'terminal',
+    label: 'Toggle Broadcast Input',
+    description: 'Send keyboard input and paste to every visible terminal',
+    defaultKey: 'ctrl+alt+b'
+  },
   saveFile: {
     id: 'saveFile',
     category: 'editor',

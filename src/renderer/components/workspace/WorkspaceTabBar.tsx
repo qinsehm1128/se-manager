@@ -9,6 +9,7 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  Radio,
   Terminal as TerminalIcon,
   X as XIcon
 } from 'lucide-react'
@@ -30,10 +31,13 @@ import { PluginMenuItems } from '@/features/plugins/PluginMenuItems'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
 import { clipboardApi, shellApi } from '@/lib/api'
 import { browserTabHide, browserTabShow } from '@/lib/browser-api'
+import { getColorClasses } from '@/lib/colors'
+import { captureClosedTabForProject } from '@/lib/reopen-closed-tab'
 import { isPreferredShell } from '@/lib/shell-api'
 import { closingKeepsProcessAlive } from '@/lib/terminal-close-intent'
 import { cn } from '@/lib/utils'
 import { useAnnotationStore } from '@/stores/annotation-store'
+import { getVisibleBroadcastTargets, useBroadcastInputStore } from '@/stores/broadcast-input-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { type GitStatusState, useGitStatusStore } from '@/stores/git-status-store'
@@ -41,6 +45,7 @@ import { useTerminalHasActivity } from '@/stores/terminal-activity-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import type { AgentChatTab, WorkspaceTab } from '@/stores/workspace-store'
 import { editorTabId, useLeafCount, useWorkspaceStore } from '@/stores/workspace-store'
+import type { ProjectColor } from '@/types/project'
 import type { TabReorderPosition } from '@/types/workspace.types'
 import { EditorTab } from './EditorTab'
 import { type TabBulkCloseHandlers, TabContextMenu } from './tab-context-menu'
@@ -139,6 +144,7 @@ interface TerminalTabInlineProps extends TabBulkCloseHandlers {
   terminalId: string
   tabId: string
   paneId: string
+  tabColor?: ProjectColor
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -149,6 +155,7 @@ interface TerminalTabInlineProps extends TabBulkCloseHandlers {
   onClose?: () => void
   onTerminate?: (id: string, tabId: string) => void
   onRename: (name: string) => void
+  onSetTabColor?: (color: ProjectColor | undefined) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDragLeave: () => void
@@ -159,6 +166,7 @@ const TerminalTabInline = memo(function TerminalTabInline({
   terminalId,
   tabId,
   paneId,
+  tabColor,
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -169,6 +177,7 @@ const TerminalTabInline = memo(function TerminalTabInline({
   onClose,
   onTerminate,
   onRename,
+  onSetTabColor,
   onCloseLeft,
   onCloseRight,
   onCloseOthers,
@@ -328,6 +337,8 @@ const TerminalTabInline = memo(function TerminalTabInline({
       onKill={onKill}
       onRename={handleRenameFromMenu}
       isClosing={isClosing}
+      tabColor={tabColor}
+      onSetTabColor={onSetTabColor}
       onCloseLeft={onCloseLeft}
       onCloseRight={onCloseRight}
       onCloseOthers={onCloseOthers}
@@ -354,6 +365,13 @@ const TerminalTabInline = memo(function TerminalTabInline({
         )}
       >
         <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        {tabColor && (
+          <span
+            aria-hidden="true"
+            data-tab-color={tabColor}
+            className={cn('mr-1.5 h-2 w-2 shrink-0 rounded-full', getColorClasses(tabColor).bg)}
+          />
+        )}
         <TabRunMark
           attention={terminal.needsAttention}
           activity={hasActivity}
@@ -428,7 +446,7 @@ const TerminalTabInline = memo(function TerminalTabInline({
 })
 
 interface EditorTabWrapperProps extends TabBulkCloseHandlers {
-  tab: { type: 'editor'; id: string; filePath: string }
+  tab: { type: 'editor'; id: string; filePath: string; color?: ProjectColor }
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -437,6 +455,7 @@ interface EditorTabWrapperProps extends TabBulkCloseHandlers {
   onSelect: () => void
   onClose: () => void
   onCopyPath: () => void
+  onSetTabColor?: (color: ProjectColor | undefined) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDragLeave: () => void
@@ -457,6 +476,7 @@ function EditorTabWrapper({
   onCloseOthers,
   onCloseAll,
   onCopyPath,
+  onSetTabColor,
   onDragStart,
   onDragOver,
   onDragLeave,
@@ -501,13 +521,15 @@ function EditorTabWrapper({
         onCloseOthers={onCloseOthers}
         onCloseAll={onCloseAll}
         onCopyPath={onCopyPath}
+        tabColor={tab.color}
+        onSetTabColor={onSetTabColor}
       />
     </div>
   )
 }
 
 interface BrowserTabInlineProps {
-  tab: { type: 'browser'; id: string; browserTabId: string }
+  tab: { type: 'browser'; id: string; browserTabId: string; color?: ProjectColor }
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -515,6 +537,7 @@ interface BrowserTabInlineProps {
   dropPosition: TabReorderPosition | null
   onSelect: () => void
   onClose: () => void
+  onSetTabColor?: (color: ProjectColor | undefined) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDragLeave: () => void
@@ -530,6 +553,7 @@ function BrowserTabInline({
   dropPosition,
   onSelect,
   onClose,
+  onSetTabColor,
   onDragStart,
   onDragOver,
   onDragLeave,
@@ -552,7 +576,12 @@ function BrowserTabInline({
   })()
 
   return (
-    <TabContextMenu kind="browser" onClose={onClose}>
+    <TabContextMenu
+      kind="browser"
+      onClose={onClose}
+      tabColor={tab.color}
+      onSetTabColor={onSetTabColor}
+    >
       <div
         draggable
         onDragStart={onDragStart}
@@ -572,6 +601,13 @@ function BrowserTabInline({
         )}
       >
         <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        {tab.color && (
+          <span
+            aria-hidden="true"
+            data-tab-color={tab.color}
+            className={cn('mr-1.5 h-2 w-2 shrink-0 rounded-full', getColorClasses(tab.color).bg)}
+          />
+        )}
 
         <Globe
           size={14}
@@ -886,16 +922,24 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   defaultShell
 }: WorkspaceTabBarProps): React.JSX.Element {
   const { t } = useTranslation('workspace')
-  const { setActiveTab, setActivePane, activePaneId, fullscreenPaneId, togglePaneFullscreen } =
-    useWorkspaceStore(
-      useShallow((state) => ({
-        setActiveTab: state.setActiveTab,
-        setActivePane: state.setActivePane,
-        activePaneId: state.activePaneId,
-        fullscreenPaneId: state.fullscreenPaneId,
-        togglePaneFullscreen: state.togglePaneFullscreen
-      }))
-    )
+  const {
+    setActiveTab,
+    setActivePane,
+    activePaneId,
+    fullscreenPaneId,
+    togglePaneFullscreen,
+    setTabColor
+  } = useWorkspaceStore(
+    useShallow((state) => ({
+      setActiveTab: state.setActiveTab,
+      setActivePane: state.setActivePane,
+      activePaneId: state.activePaneId,
+      fullscreenPaneId: state.fullscreenPaneId,
+      togglePaneFullscreen: state.togglePaneFullscreen,
+      setTabColor: state.setTabColor
+    }))
+  )
+  const broadcastEnabled = useBroadcastInputStore((state) => state.enabled)
   const leafCount = useLeafCount()
   const isFocusedPane = !(leafCount > 1 && Boolean(activePaneId) && activePaneId !== paneId)
   const {
@@ -997,13 +1041,17 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         onCloseEditorTab(filePath)
       } else {
         // Fallback: close from store directly
+        const tab = tabs.find(
+          (candidate) => candidate.type === 'editor' && candidate.filePath === filePath
+        )
+        if (tab) captureClosedTabForProject({ paneId, tab })
         const didClose = useEditorStore.getState().closeFileIfIdle(filePath)
         if (didClose) {
           useWorkspaceStore.getState().closeTab(paneId, editorTabId(filePath))
         }
       }
     },
-    [onCloseEditorTab, paneId]
+    [onCloseEditorTab, paneId, tabs]
   )
 
   /**
@@ -1025,15 +1073,18 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           handleCloseEditorTab(tab.filePath)
           return
         case 'browser':
+          captureClosedTabForProject({ paneId, tab })
           useBrowserSessionStore.getState().removeTab(tab.browserTabId)
           useAnnotationStore.getState().clearAnnotationsForTab(tab.browserTabId)
           useWorkspaceStore.getState().closeTab(paneId, tab.id)
           return
         case 'git':
         case 'git-history':
+          captureClosedTabForProject({ paneId, tab })
           useWorkspaceStore.getState().removeTab(tab.id)
           return
         default:
+          captureClosedTabForProject({ paneId, tab })
           useWorkspaceStore.getState().closeTab(paneId, tab.id)
       }
     },
@@ -1214,6 +1265,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       terminalId={tab.terminalId}
                       tabId={tab.id}
                       paneId={paneId}
+                      tabColor={tab.color}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1231,6 +1283,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onRename={(name) => {
                         if (onRenameTerminal) onRenameTerminal(tab.terminalId, name)
                       }}
+                      onSetTabColor={
+                        setTabColor ? (color) => setTabColor(paneId, tab.id, color) : undefined
+                      }
                       {...bulkCloseHandlers(tab)}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
                       onDragOver={(e) => handleTabDragOver(tab.id, e)}
@@ -1239,7 +1294,14 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     />
                   ) : tab.type === 'editor' ? (
                     <EditorTabWrapper
-                      tab={tab as { type: 'editor'; id: string; filePath: string }}
+                      tab={
+                        tab as {
+                          type: 'editor'
+                          id: string
+                          filePath: string
+                          color?: ProjectColor
+                        }
+                      }
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1252,6 +1314,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onClose={() => handleCloseEditorTab(tab.filePath)}
                       {...bulkCloseHandlers(tab)}
                       onCopyPath={() => void clipboardApi.writeText(tab.filePath)}
+                      onSetTabColor={
+                        setTabColor ? (color) => setTabColor(paneId, tab.id, color) : undefined
+                      }
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
                       onDragOver={(e) => handleTabDragOver(tab.id, e)}
                       onDragLeave={handleTabDragLeave}
@@ -1270,6 +1335,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useWorkspaceStore.getState().removeTab(tab.id)
                       }}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
@@ -1290,6 +1356,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useWorkspaceStore.getState().removeTab(tab.id)
                       }}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
@@ -1310,6 +1377,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useWorkspaceStore.getState().closeTab(paneId, tab.id)
                       }}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
@@ -1319,7 +1387,14 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     />
                   ) : (
                     <BrowserTabInline
-                      tab={tab as { type: 'browser'; id: string; browserTabId: string }}
+                      tab={
+                        tab as {
+                          type: 'browser'
+                          id: string
+                          browserTabId: string
+                          color?: ProjectColor
+                        }
+                      }
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1330,10 +1405,14 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useBrowserSessionStore.getState().removeTab(tab.browserTabId)
                         useAnnotationStore.getState().clearAnnotationsForTab(tab.browserTabId)
                         useWorkspaceStore.getState().closeTab(paneId, tab.id)
                       }}
+                      onSetTabColor={
+                        setTabColor ? (color) => setTabColor(paneId, tab.id, color) : undefined
+                      }
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
                       onDragOver={(e) => handleTabDragOver(tab.id, e)}
                       onDragLeave={handleTabDragLeave}
@@ -1352,6 +1431,39 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
       </div>
 
       <div className="ml-auto flex h-full shrink-0 items-center border-l border-border/50">
+        {(leafCount > 1 || broadcastEnabled) && (
+          <button
+            type="button"
+            onClick={() => {
+              const broadcast = useBroadcastInputStore.getState()
+              if (broadcast.enabled) {
+                broadcast.disable()
+                return
+              }
+              const ws = useWorkspaceStore.getState()
+              const targets = getVisibleBroadcastTargets(
+                ws.root,
+                ws.fullscreenPaneId,
+                useTerminalStore.getState().terminals
+              )
+              if (targets.length > 0) {
+                broadcast.setEnabled(true)
+              }
+            }}
+            aria-pressed={broadcastEnabled}
+            data-testid={`pane-broadcast-toggle-${paneId}`}
+            className={cn(
+              'flex h-full w-8 items-center justify-center transition-colors duration-150 ease-[var(--ease-out)] hover:bg-secondary',
+              broadcastEnabled
+                ? 'bg-warning/15 text-warning hover:bg-warning/25'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+            title={t('broadcast.toggle', { defaultValue: 'Toggle broadcast input' })}
+            aria-label={t('broadcast.toggle', { defaultValue: 'Toggle broadcast input' })}
+          >
+            <Radio size={14} />
+          </button>
+        )}
         {leafCount > 1 && (
           <button
             type="button"
