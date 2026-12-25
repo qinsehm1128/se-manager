@@ -3143,50 +3143,33 @@ impl PtyManager {
             observer.stop_on_pty_exit(&id);
         }
 
-        // Get real child exit status where possible.
-        //
-        // `try_wait` REAPS the child, which frees its pid for reuse. Cleanup
-        // signals by pid (`kill`, and the process-group sweep), so it must be
-        // told the pid is spent — otherwise a later terminate on this record
-        // would signal whatever process the OS has since given that number to.
-        // Marking `child_reaped` here makes cleanup skip its whole kill/wait
-        // block, which is correct: the child is already gone.
-        let exit_code = match instance.child.try_lock() {
-            Ok(mut guard) => {
-                let reaped = match guard.as_mut() {
-                    Some(child) => match child.try_wait() {
-                        Ok(Some(status)) => Some(i32::try_from(status.exit_code()).ok()),
-                        Ok(None) => None,
-                        Err(e) => {
-                            log::warn!("[PTY {}] Failed to query child exit status: {}", id, e);
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                match reaped {
-                    Some(code) => {
-                        guard.take();
-                        instance
-                            .cleanup_progress
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .child_reaped = true;
-                        code
-                    }
-                    None => None,
-                }
-            }
-            Err(_) => None,
-        };
-
         terminal_events.emit(TerminalEvent::Exit {
             terminal_id: id.clone(),
-            exit_code,
+            exit_code: Self::reap_exited_child(&instance),
             signal: None,
         });
 
         log::info!("[PTY {}] Reader thread ended", id);
+    }
+
+    /// The child's exit code, if it has exited and cleanup is not handling it.
+    fn reap_exited_child(instance: &TerminalInstance) -> Option<i32> {
+        let mut child = instance.child.try_lock().ok()?;
+        let status = match child.as_mut()?.try_wait() {
+            Ok(status) => status?,
+            Err(e) => {
+                log::warn!(
+                    "[PTY {}] Failed to query child exit status: {e}",
+                    instance.id
+                );
+                return None;
+            }
+        };
+        // `try_wait` freed the pid for reuse, and cleanup signals by pid. The
+        // empty slot tells cleanup the child is gone. Do not take
+        // `cleanup_progress` here: cleanup holds it while waiting for `child`.
+        child.take();
+        i32::try_from(status.exit_code()).ok()
     }
 
     /// ADR-002.3: Flusher thread — batched Channel output at FLUSH_INTERVAL.
@@ -5705,6 +5688,27 @@ mod tests {
 
         assert_eq!(title.as_deref(), Some("se-test/0.0.0-test"));
         let _ = manager.terminate(&terminal_id).await;
+    }
+
+    /// Regression: closing a terminal while its shell exits must not deadlock.
+    /// Cleanup holds `cleanup_progress` while it waits for `child`, so a reader
+    /// that holds `child` must never wait for `cleanup_progress`.
+    #[tokio::test]
+    async fn reaping_an_exited_child_never_waits_for_cleanup() {
+        let manager = crate::test_pty_manager();
+        let instance = install_cleanup_fixture(&manager, "term-exit-race");
+        *instance.child.lock().await = Some(Box::new(FakeCleanupChild { exited: true }));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reaped = {
+            let _cleanup = instance.cleanup_progress.lock().unwrap();
+            let reader = Arc::clone(&instance);
+            std::thread::spawn(move || tx.send(PtyManager::reap_exited_child(&reader)));
+            rx.recv_timeout(Duration::from_secs(5))
+        };
+        assert_eq!(reaped, Ok(Some(0)), "the reader waited for cleanup");
+        assert!(instance.child.lock().await.is_none());
+        manager.terminate("term-exit-race").await.unwrap();
     }
 
     #[tokio::test]
