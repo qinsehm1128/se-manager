@@ -386,6 +386,8 @@
     }
   },
   "sendToAgent": {
+    "selectionDraft": "Quote to Agent",
+    "noDraftTarget": "No agent chat or paste-ready agent terminal in this project.",
     "sendNotes_one": "Send {{count}} note",
     "sendNotes_other": "Send {{count}} notes",
     "sendToAgent": "Send to Agent",

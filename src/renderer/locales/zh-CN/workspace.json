@@ -386,6 +386,8 @@
     }
   },
   "sendToAgent": {
+    "selectionDraft": "引用到 Agent",
+    "noDraftTarget": "当前项目没有可用的 Agent 聊天或支持粘贴的 Agent 终端。",
     "sendNotes_one": "发送 {{count}} 条批注",
     "sendNotes_other": "发送 {{count}} 条批注",
     "sendToAgent": "发送给 Agent",

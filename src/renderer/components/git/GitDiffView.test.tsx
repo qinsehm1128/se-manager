@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { selectedDiffLines } from './DiffSelectionDraft'
 import { useDiffReviewNotesStore } from './diff-review-notes-store'
 import { GitDiffView } from './GitDiffView'
 
@@ -38,6 +39,39 @@ index 1234567..abcdefg 100644
 `
 
 describe('GitDiffView', () => {
+  it.each([
+    'inline',
+    'split'
+  ] as const)('quotes selected code with correct old/new numbers (%s)', (mode) => {
+    const { container } = render(
+      <GitDiffView
+        mode={mode}
+        diff={'@@ -5,2 +9,2 @@\n-first\n-second\n+one\n+two'}
+        cwd="/repo"
+        filePath="foo.ts"
+      />
+    )
+    const selection = window.getSelection()!
+    for (const [side, start, text] of [
+      ['old', 5, 'first\nsecond'],
+      ['new', 9, 'one\ntwo']
+    ] as const) {
+      const cells = container.querySelectorAll(`[data-code-line][data-side="${side}"]`)
+      const range = document.createRange()
+      range.setStart(cells[0], 0)
+      range.setEnd(cells[1], cells[1].childNodes.length)
+      selection.removeAllRanges()
+      selection.addRange(range)
+      expect(selectedDiffLines(container, selection)).toEqual([
+        { side, start, end: start + 1, text }
+      ])
+    }
+    fireEvent(document, new Event('selectionchange'))
+    expect(screen.getByRole('button', { name: 'Quote to Agent' })).toBeInTheDocument()
+    selection.removeAllRanges()
+    fireEvent(document, new Event('selectionchange'))
+    expect(screen.queryByRole('button', { name: 'Quote to Agent' })).not.toBeInTheDocument()
+  })
   it('renders diff lines in inline mode via the consolidated static import', () => {
     const { container } = render(<GitDiffView diff={SAMPLE_DIFF} mode="inline" filePath="foo.ts" />)
 

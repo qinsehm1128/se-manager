@@ -831,6 +831,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 
 | op id | source | class | scope | confirm | exposure | provider | notes |
 |---|---|---|---|---|---|---|---|
+| se.editor.quoteSelection | SelectionDraftMenu.tsx + DiffSelectionDraft.tsx + SendToAgentMenu.tsx | W | project | per-call | OPEN | renderer | Selected editor text or Git rows → relative path, line range and fenced code in an existing same-project chat draft or tracked agent terminal with bracketed paste. Reuses draft append/terminal write; no submit. |
 | editor.open_file | editor-store.ts:118 (sig :97, action :488) | R/W | one file in editor | none | OPEN | renderer | Reads via fs_* (A/B) and opens a tab; path checks belong to fs.read. |
 | editor.floating_preview | floating-doc-store.ts + FloatingDocPreview.tsx | R/W | floating document preview | none | OPEN | renderer | Manages floating doc list/mode (`collapsed`/`floating`/`fullscreen`), Markdown/HTML live preview and source editing, and workspace tab promotion. |
 | settings.external_file_routing | types/settings.ts + external-file-router.ts | R/W | settings/app doc | none | OPEN | renderer | Configures `externalFileDefaultProjectId`, `externalFileOpenTarget`, and `terminalFileOpenTarget` (covered by `settings.set` / `settings.changed`). |

@@ -135,6 +135,7 @@ interface UseCodeMirrorOptions {
   onCursorChange: (line: number, col: number) => void
   onScrollChange: (scrollTop: number) => void
   onVisibleRangeChange?: (range: VisibleLineRange) => void
+  onSelectionChange?: (state: EditorState) => void
   gitDiff?: string
 }
 
@@ -204,6 +205,7 @@ export function useCodeMirror(
   const onCursorChangeRef = useRef(options.onCursorChange)
   const onScrollChangeRef = useRef(options.onScrollChange)
   const onVisibleRangeChangeRef = useRef(options.onVisibleRangeChange)
+  const selectionRef = useRef(options.onSelectionChange)
   const contentRef = useRef(options.content)
   const isExternalUpdate = useRef(false)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -228,6 +230,7 @@ export function useCodeMirror(
   onCursorChangeRef.current = options.onCursorChange
   onScrollChangeRef.current = options.onScrollChange
   onVisibleRangeChangeRef.current = options.onVisibleRangeChange
+  selectionRef.current = options.onSelectionChange
   contentRef.current = options.content
   gitDiffRef.current = gitDiff
   vimModeRef.current = vimMode
@@ -268,6 +271,7 @@ export function useCodeMirror(
         }, 300)
       }
 
+      if (update.selectionSet || update.docChanged) selectionRef.current?.(update.state)
       if (update.selectionSet) {
         const pos = update.state.selection.main.head
         const line = update.state.doc.lineAt(pos)
