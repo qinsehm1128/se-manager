@@ -83,6 +83,10 @@ interface PersistedBoardTabRef {
   filePath: string
 }
 
+interface PersistedProcessesTabRef {
+  type: 'processes'
+}
+
 type PersistedTabRef =
   | PersistedEditorTabRef
   | PersistedTerminalTabRef
@@ -91,6 +95,7 @@ type PersistedTabRef =
   | PersistedAgentChatTabRef
   | PersistedGitHistoryTabRef
   | PersistedBoardTabRef
+  | PersistedProcessesTabRef
 
 interface PersistedLeafNode {
   type: 'leaf'
@@ -217,6 +222,10 @@ function serializePaneTree(node: PaneNode): PersistedPaneNode {
 
       if (tab.type === 'board') {
         return [{ type: 'board', filePath: tab.filePath }]
+      }
+
+      if (tab.type === 'processes') {
+        return [{ type: 'processes' }]
       }
 
       return []
@@ -407,7 +416,7 @@ export function reconcileTerminalTabs(
           return [tab]
         }
 
-        if (tab.type === 'git-history') {
+        if (tab.type === 'git-history' || tab.type === 'processes') {
           return [tab]
         }
 
@@ -528,6 +537,10 @@ export function deserializePaneTree(persisted: PersistedPaneNodeInput): PaneNode
 
         if (tab.type === 'board') {
           return [{ type: 'board', id: boardTabId(tab.filePath), filePath: tab.filePath }]
+        }
+
+        if (tab.type === 'processes') {
+          return [{ type: 'processes', id: 'processes' }]
         }
 
         return [

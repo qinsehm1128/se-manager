@@ -217,7 +217,27 @@
     "toggleTerminalChat": "切换终端 / 对话视图",
     "splitSideBySide": "左右并排对照",
     "board": "看板",
+    "processes": "进程",
     "unsaved": "未保存"
+  },
+  "processes": {
+    "loading": "正在读取进程…",
+    "retry": "重试",
+    "filter": "筛选进程",
+    "showAll": "全部进程",
+    "summary": "CPU {{cpu}}% · 内存 {{used}} / {{total}}",
+    "name": "名称",
+    "cpu": "CPU",
+    "memory": "内存",
+    "pid": "PID",
+    "empty": "没有匹配的进程",
+    "end": "结束进程",
+    "endTitle": "结束 {{name}}（{{pid}}）？",
+    "endMessage": "该进程中未保存的内容会丢失。",
+    "force": "强制结束",
+    "forceTitle": "{{name}}（{{pid}}）仍在运行",
+    "forceMessage": "它没有响应退出请求。要强制结束吗？未保存的内容会丢失。",
+    "endFailed": "无法结束 {{name}}"
   },
   "board": {
     "loading": "正在加载看板…",

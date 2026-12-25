@@ -932,7 +932,11 @@ export default function WorkspaceLayout(): React.JSX.Element {
     if (!activeTab) return
     if (activeTab.type === 'editor' || activeTab.type === 'board') {
       requestCloseFileTab(activeTab.filePath, activeTab.id)
-    } else if (activeTab.type === 'git' || activeTab.type === 'git-history') {
+    } else if (
+      activeTab.type === 'git' ||
+      activeTab.type === 'git-history' ||
+      activeTab.type === 'processes'
+    ) {
       useWorkspaceStore.getState().removeTab(activeTab.id)
     } else if (activeTab.type === 'terminal') {
       handleCloseTerminalRef.current?.(activeTab.terminalId, activeTab.id)
@@ -1804,7 +1808,8 @@ export default function WorkspaceLayout(): React.JSX.Element {
             tab.type === 'board' ||
             tab.type === 'browser' ||
             tab.type === 'git' ||
-            tab.type === 'git-history'
+            tab.type === 'git-history' ||
+            tab.type === 'processes'
         )
       )
       if (!hasOtherProjectContent) {

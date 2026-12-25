@@ -1,5 +1,6 @@
 import type { DetectedShells, ShellInfo } from '@shared/types/ipc.types'
 import {
+  Activity,
   Bot,
   ChevronDown,
   GitBranch,
@@ -669,8 +670,9 @@ function GitTabInline({
   )
 }
 
-function GitHistoryTabInline({
-  tab: _tab,
+/** A tab with nothing but an icon and a fixed name. */
+function PanelTabInline({
+  kind,
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -683,7 +685,7 @@ function GitHistoryTabInline({
   onDragLeave,
   onDrop
 }: {
-  tab: { type: 'git-history'; id: string; cwd: string }
+  kind: 'git-history' | 'processes'
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -697,8 +699,9 @@ function GitHistoryTabInline({
   onDrop: (e: React.DragEvent) => void
 }) {
   const { t } = useTranslation('workspace')
+  const Icon = kind === 'processes' ? Activity : History
   return (
-    <TabContextMenu kind="git-history" onClose={onClose}>
+    <TabContextMenu kind={kind} onClose={onClose}>
       <div
         draggable
         onDragStart={onDragStart}
@@ -718,11 +721,13 @@ function GitHistoryTabInline({
         )}
       >
         <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
-        <History
+        <Icon
           size={14}
           className={isActive ? (isFocusedPane ? 'text-primary' : 'text-muted-foreground/70') : ''}
         />
-        <span className="truncate text-2xs font-medium flex-1">{t('tabs.gitHistory')}</span>
+        <span className="truncate text-2xs font-medium flex-1">
+          {t(kind === 'processes' ? 'tabs.processes' : 'tabs.gitHistory')}
+        </span>
         <TabCloseButton onClose={onClose} isActive={isActive} />
       </div>
     </TabContextMenu>
@@ -1118,6 +1123,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           return
         case 'git':
         case 'git-history':
+        case 'processes':
           useWorkspaceStore.getState().removeTab(tab.id)
           return
         case 'board':
@@ -1367,9 +1373,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onDragLeave={handleTabDragLeave}
                       onDrop={(e) => handleTabDrop(tab.id, e)}
                     />
-                  ) : tab.type === 'git-history' ? (
-                    <GitHistoryTabInline
-                      tab={tab as { type: 'git-history'; id: string; cwd: string }}
+                  ) : tab.type === 'git-history' || tab.type === 'processes' ? (
+                    <PanelTabInline
+                      kind={tab.type}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}

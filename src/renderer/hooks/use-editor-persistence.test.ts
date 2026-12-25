@@ -852,6 +852,23 @@ describe('useEditorPersistence', () => {
     expect(tabs([])).toEqual([])
   })
 
+  it('saves and restores the task manager tab', () => {
+    mockWorkspaceState.root = {
+      type: 'leaf',
+      id: 'pane-1',
+      tabs: [{ type: 'processes', id: 'processes' }],
+      activeTabId: 'processes'
+    }
+    mockWorkspaceState.activePaneId = 'pane-1'
+
+    persistState('project-a')
+
+    const { paneLayout } = mockPersistenceWriteDebounced.mock.calls[0][1]
+    expect(paneLayout.tabs).toEqual([{ type: 'processes' }])
+    const restored = reconcileTerminalTabs(deserializePaneTree(paneLayout), new Set(), [], null)
+    expect((restored as LeafNode).tabs).toEqual([{ type: 'processes', id: 'processes' }])
+  })
+
   it("saves the project's set-aside expanded directories while the tree shows an outside folder", () => {
     mockExplorerState.expandedDirs = new Set(['/quick/terminal/sub'])
     mockExplorerState.setAsideExpandedDirs = new Set(['/projects/a/src'])

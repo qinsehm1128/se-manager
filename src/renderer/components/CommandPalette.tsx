@@ -1,5 +1,6 @@
 import { motion, useReducedMotion } from 'framer-motion'
 import {
+  Activity,
   Bell,
   Bot,
   BrainCircuit,
@@ -912,6 +913,18 @@ export function CommandPalette({
         execute: () => navigateToPath('/terminals')
       },
       {
+        id: 'open-processes',
+        category: 'navigation' as const,
+        icon: <Activity aria-hidden="true" size={16} />,
+        label: t('commandPalette.processes'),
+        description: t('commandPalette.processesDescription'),
+        keywords: ['task manager', 'process', 'cpu', 'memory', 'kill', '任务管理器', '进程'],
+        execute: () => {
+          useWorkspaceStore.getState().addProcessesTab()
+          navigateToPath('/')
+        }
+      },
+      {
         id: 'open-plugins',
         category: 'navigation' as const,
         icon: <Puzzle aria-hidden="true" size={16} />,
@@ -1182,6 +1195,19 @@ export function CommandPalette({
               } else {
                 navigateToPath('/')
               }
+            }
+          })
+        } else if (tab.type === 'processes') {
+          items.push({
+            id: `tab:${tab.id}`,
+            category: 'tabs',
+            icon: <Activity aria-hidden="true" size={15} />,
+            label: t('commandPalette.processes'),
+            keywords: ['tab', 'process', 'cpu', 'memory'],
+            pinnable: false,
+            execute: () => {
+              useWorkspaceStore.getState().addProcessesTab()
+              navigateToPath('/')
             }
           })
         } else if (tab.type === 'git' || tab.type === 'git-history') {

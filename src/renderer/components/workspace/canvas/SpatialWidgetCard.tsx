@@ -1,4 +1,4 @@
-import { Bot, FileText, GitBranch, Globe, Grip, History, Kanban, X } from 'lucide-react'
+import { Activity, Bot, FileText, GitBranch, Globe, Grip, History, Kanban, X } from 'lucide-react'
 import { type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/shallow'
@@ -22,7 +22,8 @@ const WIDGET_ICONS = {
   git: GitBranch,
   'git-history': History,
   'agent-chat': Bot,
-  board: Kanban
+  board: Kanban,
+  processes: Activity
 } as const
 
 interface SpatialWidgetCardProps {
@@ -67,6 +68,8 @@ function useWidgetTitle(tab: WidgetTab): string {
       return pathBasename(tab.filePath)
     case 'agent-chat':
       return t('tabs.agentChat')
+    case 'processes':
+      return t('tabs.processes')
   }
 }
 

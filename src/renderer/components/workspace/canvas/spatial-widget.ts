@@ -65,6 +65,7 @@ export function closeWidgetTab(
       return
     case 'git':
     case 'git-history':
+    case 'processes':
       workspace.removeTab(tab.id)
       return
     case 'board':

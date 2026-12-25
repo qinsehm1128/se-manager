@@ -2347,6 +2347,25 @@ describe('Parity Checklist Automation', () => {
     })
   })
 
+  describe('Process list transport parity', () => {
+    it('lists and ends processes through desktop commands and HTTP routes', () => {
+      const root = join(LIB_DIR, '..', '..', '..', 'src-tauri', 'src')
+      const web = readFileSync(join(LIB_DIR, 'web-server-api.ts'), 'utf-8')
+      const commands = readFileSync(join(root, 'lib.rs'), 'utf-8')
+      const backend = readFileSync(join(root, 'procs.rs'), 'utf-8')
+      for (const command of ['list_processes', 'end_process']) {
+        expect(commands).toContain(`procs::${command}`)
+      }
+      for (const route of ['/processes', '/processes/end']) {
+        expect(web).toContain(`'${route}'`)
+        expect(backend).toContain(`.route("${route}"`)
+      }
+      expect(readFileSync(join(root, 'web', 'router.rs'), 'utf-8')).toContain(
+        'RemoteRouteClass::Processes'
+      )
+    })
+  })
+
   describe('Editor workspace import parity', () => {
     it('shared types declare editor workspace candidates', () => {
       const types = readFileSync(

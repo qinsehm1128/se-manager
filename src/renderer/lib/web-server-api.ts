@@ -79,6 +79,11 @@ import {
   parseMemorySearchResponse,
   parseMemorySessionDetail
 } from '@shared/types/memory-index.types'
+import type {
+  EndProcessRequest,
+  EndProcessResult,
+  ProcessSnapshot
+} from '@shared/types/process.types'
 import type { ProjectListPayload } from '@shared/types/web-projects.types'
 import { remoteAccessHeaders } from './remote-access-credential'
 import type {
@@ -340,6 +345,11 @@ export const webServerFilesystem = {
  * Directory picker browse op routed to `se-server` (`/fs/browse`). Returns
  * one level of children so `DirectoryPicker` can navigate host directories.
  */
+export const webServerProcesses = {
+  list: () => getJson<ProcessSnapshot>('/processes'),
+  end: (request: EndProcessRequest) => postJson<EndProcessResult>('/processes/end', request)
+}
+
 export const webServerDialog = {
   async browseDirectory(path: string): Promise<IpcResult<DirectoryEntry[]>> {
     const encoded = encodeURIComponent(path)

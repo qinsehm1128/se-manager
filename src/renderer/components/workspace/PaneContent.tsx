@@ -68,6 +68,9 @@ const GitHistoryPanel = lazy(() =>
 const GitPanel = lazy(() =>
   import('@/components/git/GitPanel').then((m) => ({ default: m.GitPanel }))
 )
+const ProcessPanel = lazy(() =>
+  import('@/components/procs/ProcessPanel').then((m) => ({ default: m.ProcessPanel }))
+)
 
 /** Lightweight Suspense fallback for lazy-loaded panes (reuses Skeleton). */
 function PaneSkeleton(): React.JSX.Element {
@@ -838,6 +841,16 @@ export function PaneContent({
                 widgetCard(tab, (visible) => (
                   <Suspense fallback={<PaneSkeleton />}>
                     <GitHistoryPanel cwd={tab.cwd} isVisible={visible} />
+                  </Suspense>
+                ))
+              )}
+
+            {pane.tabs
+              .filter((t): t is WorkspaceTab & { type: 'processes' } => t.type === 'processes')
+              .map((tab) =>
+                widgetCard(tab, (visible) => (
+                  <Suspense fallback={<PaneSkeleton />}>
+                    <ProcessPanel isVisible={visible} />
                   </Suspense>
                 ))
               )}

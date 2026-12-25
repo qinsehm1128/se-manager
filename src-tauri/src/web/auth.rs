@@ -172,6 +172,7 @@ pub enum RemoteRouteClass {
     Plugins,
     PluginsManage,
     PluginUi,
+    Processes,
     LocalOperator,
 }
 
@@ -212,6 +213,7 @@ impl RemoteRouteClass {
             Self::Plugins => "plugins",
             Self::PluginsManage => "plugins_manage",
             Self::PluginUi => "plugin_ui",
+            Self::Processes => "processes",
             Self::LocalOperator => "local_operator",
         }
     }
@@ -224,6 +226,8 @@ impl RemoteRouteClass {
             Self::RemoteAccess | Self::AgentHooksManage | Self::LocalOperator => Some("manage"),
             Self::AgentHooksStatus => Some("view"),
             Self::AgentHooksResume => Some("terminal.create"),
+            // Reading too: a terminal could run `ps` and `kill`, `view` could not.
+            Self::Processes => Some("terminal.create"),
             Self::AgentChat => Some(if read { "view" } else { "terminal.input" }),
             // Plugin UI and action dispatch need a dedicated, grantable scope;
             // install/enable/reload/config/processes are manage-only and never
@@ -276,7 +280,7 @@ impl RemoteRouteClass {
 
     /// Compatibility fallback for focused routers outside `web::router`.
     /// Production routes attach the enum directly and never log this path.
-    fn from_path(path: &str) -> Option<Self> {
+    pub(super) fn from_path(path: &str) -> Option<Self> {
         if path.starts_with("/plugin-ui/") {
             Some(Self::PluginUi)
         } else if path == "/plugins" || path.starts_with("/plugins/") {
@@ -374,6 +378,8 @@ impl RemoteRouteClass {
             Some(Self::AcpInstall)
         } else if path.starts_with("/worktree/") {
             Some(Self::Worktree)
+        } else if path == "/processes" || path.starts_with("/processes/") {
+            Some(Self::Processes)
         } else {
             None
         }

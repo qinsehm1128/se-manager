@@ -30,6 +30,8 @@ export type WorkspaceTab =
   | { type: 'git-history'; id: string; cwd: string }
   /** A Markdown task file shown as a kanban board (`src/renderer/lib/board`). */
   | { type: 'board'; id: string; filePath: string }
+  /** Processes of the host; one tab per window. */
+  | { type: 'processes'; id: string }
 
 // CRITICAL: Global lock to prevent syncTerminalTabs from running multiple times concurrently
 // This prevents duplicate tab creation during rapid state changes
@@ -210,6 +212,7 @@ export interface WorkspaceState {
   addEditorTab: (filePath: string, targetPaneId?: string) => void
   /** Open a Markdown task file as a board tab (its buffer stays in the editor store). */
   addBoardTab: (filePath: string, targetPaneId?: string) => void
+  addProcessesTab: () => void
   addBrowserTab: (browserTabId: string, targetPaneId?: string) => void
   addAgentChatTab: (sessionId: string, targetPaneId?: string, navigate?: boolean) => void
   /**
@@ -907,6 +910,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       }
 
       get().addTabToPane(paneId, { type: 'board', id, filePath })
+    },
+
+    addProcessesTab: (): void => {
+      const id = 'processes'
+      const { root, activePaneId } = get()
+      const existing = findPaneContainingTab(root, id)
+      if (existing) {
+        get().setActivePane(existing.id)
+        get().setActiveTab(existing.id, id)
+        return
+      }
+      get().addTabToPane(activePaneId, { type: 'processes', id })
     },
 
     addBrowserTab: (browserTabId: string, targetPaneId?: string): void => {

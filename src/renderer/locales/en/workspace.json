@@ -217,7 +217,27 @@
     "toggleTerminalChat": "Toggle Terminal / Chat View",
     "splitSideBySide": "Split Side-by-Side",
     "board": "Board",
+    "processes": "Processes",
     "unsaved": "Unsaved"
+  },
+  "processes": {
+    "loading": "Reading processes…",
+    "retry": "Retry",
+    "filter": "Filter processes",
+    "showAll": "All processes",
+    "summary": "CPU {{cpu}}% · Memory {{used}} of {{total}}",
+    "name": "Name",
+    "cpu": "CPU",
+    "memory": "Memory",
+    "pid": "PID",
+    "empty": "No matching processes",
+    "end": "End process",
+    "endTitle": "End {{name}} ({{pid}})?",
+    "endMessage": "Unsaved work in this process will be lost.",
+    "force": "Force end",
+    "forceTitle": "{{name}} ({{pid}}) is still running",
+    "forceMessage": "It did not respond to the request to quit. Force it to end? Unsaved work will be lost.",
+    "endFailed": "Could not end {{name}}"
   },
   "board": {
     "loading": "Loading board…",

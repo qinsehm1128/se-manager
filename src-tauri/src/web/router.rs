@@ -514,6 +514,10 @@ fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
             .merge(worktree_ops_api::routes()),
         RemoteRouteClass::Worktree,
     ))
+    .merge(classified_routes(
+        super::procs::routes(),
+        RemoteRouteClass::Processes,
+    ))
     .merge(super::plugins_api::routes())
 }
 
