@@ -2426,7 +2426,11 @@ async fn handle_desktop_bridge(
         let principal = match ctx
             .authority
             .verify_bearer_for_peer(&session.token, ctx.peer.ip())
-        {
+            .and_then(|principal| {
+                ctx.authority
+                    .authorize(&principal, RemoteCapability::Scope("screen.view"))
+                    .map(|()| principal)
+            }) {
             Ok(principal) => principal,
             Err(error) => {
                 let payload = ControlClosePayload::new(error.code(), "desktop auth rejected");
@@ -5801,6 +5805,50 @@ mod tests {
         assert_eq!(inject_reliable_queue_ms(keyframe, 500), keyframe);
         let garbage = "not-json";
         assert_eq!(inject_reliable_queue_ms(garbage, 500), garbage);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn desktop_channel_rejects_a_device_without_screen_view() {
+        let authority = Arc::new(RemoteAccessAuthority::desktop_memory());
+        let (device_id, token) = pair_device(&authority).await;
+        authority
+            .set_device_scopes(&device_id, vec!["view".to_string()])
+            .expect("grant view only");
+        let dir = test_identity_dir();
+        let (shutdown_tx, shutdown) = shutdown_pair();
+        let handle = start_quic_server_inner(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
+            dir.path().to_path_buf(),
+            Router::new(),
+            Arc::clone(&authority),
+            Some(crate::remote::desktop::DesktopService::for_tests(true, false)),
+            shutdown,
+        )
+        .expect("quic server starts");
+
+        let (_client_ep, conn) = connect_client(&handle).await;
+        let (_auth, _ctrl_send, _ctrl_recv) = authenticated_control(&conn, &token).await;
+        let (mut desk_send, mut desk_recv) = conn.open_bi().await.expect("open desktop");
+        write_channel_header(&mut desk_send, se_transport::ChannelKind::Desktop)
+            .await
+            .expect("desk hdr");
+        let reply = timeout(
+            Duration::from_secs(5),
+            read_frame_for(&mut desk_recv, se_transport::ChannelKind::Desktop),
+        )
+        .await
+        .expect("close timeout")
+        .expect("close frame");
+        assert_eq!(reply.frame_type, FrameType::Close);
+        let reason: serde_json::Value =
+            serde_json::from_slice(&reply.payload).expect("close json");
+        assert_eq!(
+            reason["code"],
+            super::super::auth::RemoteAuthError::ScopeDenied("screen.view").code()
+        );
+        conn.close(VarInt::from_u32(0), b"done");
+        shutdown_tx.send(true).expect("server is still running");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

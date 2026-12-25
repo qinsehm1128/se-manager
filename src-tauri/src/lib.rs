@@ -494,6 +494,14 @@ pub use conversation::{
 };
 pub use pty::{PtyManager, SpawnOptions};
 
+fn product_display_name() -> &'static str {
+    brand::canonical().display_name
+}
+
+fn ssh_credential_service() -> &'static str {
+    brand::canonical().keychain_ssh_service
+}
+
 /// Identity this app advertises to the shells it spawns (`TERM_PROGRAM`).
 pub fn terminal_program() -> pty::TerminalProgram {
     pty::TerminalProgram {
@@ -3647,7 +3655,7 @@ pub fn run() {
                         .path()
                         .document_dir()
                         .ok()
-                        .map(|path| path.join(crate::brand::canonical().display_name))
+                        .map(|path| path.join(product_display_name()))
                 })
                 .or_else(|| {
                     log::warn!(
@@ -3657,7 +3665,7 @@ pub fn run() {
                         .path()
                         .home_dir()
                         .ok()
-                        .map(|path| path.join(crate::brand::canonical().display_name))
+                        .map(|path| path.join(product_display_name()))
                 })
                 .ok_or_else(|| {
                     "CONVERSATION_ROOT_INVALID: no document or home directory is available"
@@ -4311,7 +4319,7 @@ pub fn run() {
                 let profiles = Arc::new(DesktopProfiles(ssh_manager));
                 let credentials = Arc::new(HostCredentials::new(
                     Some(crate::credentials::backend()),
-                    crate::brand::canonical().keychain_ssh_service.into(),
+                    ssh_credential_service().into(),
                     crate::brand::LEGACY.keychain_ssh_service.into(),
                 ));
                 match HostPolicyStore::open(app_data_dir.join("mcp-host-policy.json")) {

@@ -3367,8 +3367,9 @@ mod tests {
 
         let profile = tempfile::tempdir().unwrap();
         let server_profile = profile.path().to_path_buf();
+        let program = crate::terminal_program();
         let server = tokio::spawn(async move {
-            crate::core::run_terminal_core(server_profile, crate::terminal_program()).await
+            crate::core::run_terminal_core(server_profile, program).await
         });
         let endpoint = CoreEndpoint::for_profile(profile.path(), CoreRole::TerminalCore);
         let client = {
@@ -3517,8 +3518,9 @@ mod tests {
 
         let profile = tempfile::tempdir().unwrap();
         let server_profile = profile.path().to_path_buf();
+        let program = crate::terminal_program();
         let server = tokio::spawn(async move {
-            crate::core::run_terminal_core(server_profile, crate::terminal_program()).await
+            crate::core::run_terminal_core(server_profile, program).await
         });
         let endpoint = CoreEndpoint::for_profile(profile.path(), CoreRole::TerminalCore);
         let client = {

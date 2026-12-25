@@ -34,7 +34,11 @@ pub(super) fn update_allowed(
     authority: &RemoteAccessAuthority,
     principal: Option<&RemotePrincipal>,
 ) -> bool {
-    principal.is_some_and(|principal| authority.require_scope(principal, "view").is_ok())
+    principal.is_some_and(|principal| {
+        authority
+            .authorize(principal, RemoteCapability::Scope("view"))
+            .is_ok()
+    })
 }
 
 /// Same stable codes as the Tauri command: clients branch on `code`, so an
