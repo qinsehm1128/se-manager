@@ -198,7 +198,9 @@
     "description": "Set the default shell for new terminals.",
     "label": "Shell",
     "systemDefault": "System Default",
-    "overrideHint": "This can be overridden per-project in project settings."
+    "overrideHint": "This can be overridden per-project in project settings.",
+    "shellIntegration": "Shell integration",
+    "shellIntegrationHint": "Mark command boundaries in zsh, bash and fish so Se can tell commands from output. Your rc files are not modified. Applies to new terminals."
   },
   "behavior": {
     "description": "Configure terminal cleanup and editor auto-save behavior.",

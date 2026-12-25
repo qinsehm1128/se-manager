@@ -5,6 +5,7 @@ import {
   quickTerminalIds
 } from '@shared/types/quick-terminal.types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
@@ -33,6 +34,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('quick terminal v2 contracts', () => {
+  it('passes only a boolean opt-out through both transports', async () => {
+    const { settings } = useAppSettingsStore.getState()
+    useAppSettingsStore.setState({ settings: { ...settings, shellIntegration: false } })
+    try {
+      invokeMock.mockResolvedValue({ success: true, data: opened })
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true, data: opened })))
+      await createTauriQuickTerminalApi().open(record.id, 90, 24)
+      await createWebQuickTerminalApi().createTerminal(record.id, 90, 24)
+      const payload = { id: record.id, cols: 90, rows: 24, shellIntegration: false }
+      expect(invokeMock).toHaveBeenLastCalledWith('quick_terminal_open', { payload })
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(payload)
+    } finally {
+      useAppSettingsStore.setState({ settings })
+    }
+  })
+
   it('upgrades legacy records without losing their existing shell', () => {
     expect(parseQuickTerminalRecord(legacy)).toEqual({
       ...legacy,

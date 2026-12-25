@@ -106,6 +106,7 @@ import {
   useOrphanDetectionEnabled,
   useOrphanDetectionTimeout,
   useResumeAgentSessionsOnRestore,
+  useShellIntegration,
   useSidebarFontSize,
   useTerminalBufferSize,
   useTerminalFileOpenTarget,
@@ -344,6 +345,22 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'categories.shell',
     descriptionKey: 'shell.description',
     keywords: ['bash', 'zsh', 'powershell', 'fish']
+  },
+  {
+    categoryId: 'shell',
+    anchorId: 'shell-integration-switch',
+    labelKey: 'shell.shellIntegration',
+    descriptionKey: 'shell.shellIntegrationHint',
+    keywords: [
+      'osc 133',
+      'prompt mark',
+      'command boundary',
+      'integration',
+      'rc',
+      'zshrc',
+      'bashrc',
+      '集成'
+    ]
   },
   {
     categoryId: 'open-in-links',
@@ -1071,6 +1088,7 @@ export default function AppPreferences(): React.JSX.Element {
   const terminalRenderer = useTerminalRenderer()
   const terminalScreenReaderMode = useTerminalScreenReaderMode()
   const terminalImages = useTerminalImages()
+  const shellIntegration = useShellIntegration()
   const defaultShell = useDefaultShell()
   const defaultProjectColor = useDefaultProjectColor() as ProjectColor
   const maxTerminals = useMaxTerminalsPerProject()
@@ -1253,6 +1271,10 @@ export default function AppPreferences(): React.JSX.Element {
 
   const handleTerminalImagesToggle = (enabled: boolean) => {
     updateSetting('terminalImages', enabled)
+  }
+
+  const handleShellIntegrationToggle = (enabled: boolean) => {
+    updateSetting('shellIntegration', enabled)
   }
 
   const handleDefaultShellChange = (value: string) => {
@@ -1838,6 +1860,23 @@ export default function AppPreferences(): React.JSX.Element {
                       </option>
                     ))}
                   </select>
+                </SettingsRow>
+
+                <SettingsRow
+                  label={tSettings('shell.shellIntegration')}
+                  onReset={resetTo(
+                    shellIntegration,
+                    DEFAULT_APP_SETTINGS.shellIntegration,
+                    handleShellIntegrationToggle
+                  )}
+                  htmlFor="shell-integration-switch"
+                >
+                  <Switch
+                    id="shell-integration-switch"
+                    checked={shellIntegration}
+                    aria-label={tSettings('shell.shellIntegration')}
+                    onCheckedChange={(checked) => handleShellIntegrationToggle(checked)}
+                  />
                 </SettingsRow>
               </SettingsGroup>
             </div>

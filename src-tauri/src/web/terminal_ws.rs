@@ -915,15 +915,23 @@ async fn handle(
         }
         "authenticate" => Ok(json!({})),
         "spawn" => {
-            let has_conversation = request
-                .payload
+            let mut payload = request.payload;
+            let integrate = match payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("shellIntegration"))
+            {
+                None => true,
+                Some(Value::Bool(enabled)) => enabled,
+                _ => return Err(("VALIDATION_ERROR", "invalid shellIntegration".into())),
+            };
+            let has_conversation = payload
                 .get("conversationId")
                 .and_then(Value::as_str)
                 .is_some_and(|value| !value.is_empty());
             if !has_conversation {
-                return spawn_project_terminal(request.payload, state, ctx).await;
+                return spawn_project_terminal(payload, state, ctx, integrate).await;
             }
-            let intent: TerminalSpawnIntentV1 = serde_json::from_value(request.payload)
+            let intent: TerminalSpawnIntentV1 = serde_json::from_value(payload)
                 .map_err(|error| ("VALIDATION_ERROR", error.to_string()))?;
             let conversation_id = intent.conversation_id;
             let cwd_source = match intent.cwd_source {
@@ -942,6 +950,7 @@ async fn handle(
             let result = if let Some(client) = core_terminal(state) {
                 crate::commands::terminal_spawn_intent_via_core(
                     intent,
+                    integrate,
                     &record,
                     &client,
                     workspace.as_ref(),
@@ -953,7 +962,7 @@ async fn handle(
                     "Conversation application service is unavailable".to_string(),
                 ))?;
                 crate::commands::terminal_spawn_intent_resource(
-                    intent, &record, &state.pty, &workspace,
+                    intent, integrate, &record, &state.pty, &workspace,
                 )
                 .await
             };
@@ -2052,6 +2061,7 @@ async fn spawn_project_terminal(
     payload: Value,
     state: &AppState,
     ctx: &mut ConnectionContext,
+    integrate: bool,
 ) -> Result<Value, (&'static str, String)> {
     let intent: TerminalProjectSpawnIntent =
         serde_json::from_value(payload).map_err(|error| ("VALIDATION_ERROR", error.to_string()))?;
@@ -2083,7 +2093,8 @@ async fn spawn_project_terminal(
         intent.cols,
         intent.rows,
         project.terminal_screen_engine,
-    );
+    )
+    .with_shell_integration(integrate);
     let project_claim_scope = options.conversation_id;
     let spawned = if let Some(client) = state.terminal.core_client() {
         let result = crate::commands::terminal_spawn_project_via_core(options, &client).await;
@@ -2612,6 +2623,7 @@ mod tests {
             }),
             &state,
             &mut ctx,
+            true,
         )
         .await
         .expect("project spawn");

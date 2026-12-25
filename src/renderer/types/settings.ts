@@ -116,6 +116,12 @@ export interface AppSettings {
   terminalScreenReaderMode: boolean
   /** Show Sixel and iTerm2 inline images in terminals. */
   terminalImages: boolean
+  /**
+   * Let Se inject its shell integration (OSC 133 command boundaries) into new
+   * zsh / bash / fish terminals. Off keeps the shell exactly as the user
+   * configured it; the terminal still opens, only without command boundaries.
+   */
+  shellIntegration: boolean
   defaultShell: string
   defaultProjectColor: string // Default color for new projects (from PROJECT_COLORS)
   /**
@@ -432,6 +438,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   terminalRenderer: 'webgl',
   terminalScreenReaderMode: false,
   terminalImages: true,
+  shellIntegration: true,
   defaultShell: '',
   defaultProjectColor: 'blue',
   projectSortMode: 'name',

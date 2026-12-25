@@ -41,6 +41,7 @@ import {
 import { getRemoteAccessCredential } from '@/lib/acp-transport'
 import { logFrontendError } from '@/lib/log-api'
 import { useScreenObservationStore } from '@/stores/screen-observation-store'
+import { withShellIntegrationFlag } from './shell-integration-intent'
 
 const REQUEST_TIMEOUT_MS = 15_000
 const RECONNECT_BASE_MS = 500
@@ -933,13 +934,25 @@ function syncHostDisplayMode(ptyId: string, mode: TerminalDisplayMode | undefine
 
 const client = new WebTerminalClient()
 
+export function webShellIntent(options: TerminalSpawnOptions): Record<string, unknown> {
+  if (options.program || options.kind === 'ssh' || options.kind === 'agent') return options
+  return withShellIntegrationFlag({
+    projectId: options.projectId,
+    ...(options.conversationId
+      ? {
+          conversationId: options.conversationId,
+          cwdSource: options.cwdSource ?? 'executionTarget'
+        }
+      : {}),
+    cols: options.cols ?? 80,
+    rows: options.rows ?? 24
+  })
+}
+
 export function createWebTerminalApi(): TerminalApi {
   return {
     async spawn(options: TerminalSpawnOptions = {}): Promise<IpcResult<SpawnedTerminal>> {
-      const result = await client.request<SpawnedTerminal>(
-        'spawn',
-        options as Record<string, unknown>
-      )
+      const result = await client.request<SpawnedTerminal>('spawn', webShellIntent(options))
       if (result.success) {
         if (result.data.claim) {
           // Adopt the issued credential, then prime the output stream without

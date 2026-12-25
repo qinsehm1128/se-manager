@@ -7,7 +7,7 @@
 //! blocked on a permission prompt and an agent that finished both produce zero
 //! bytes.
 //!
-//! Unlike `ExitCodeTracker`, this parses raw bytes instead of a per-chunk
+//! Like `ExitCodeTracker`, this parses raw bytes instead of a per-chunk
 //! `String::from_utf8_lossy`, for two reasons:
 //!
 //! - A title sequence can straddle a PTY read boundary, so a per-chunk pattern
@@ -63,9 +63,14 @@ fn is_string_intro(byte: u8) -> bool {
 pub struct OscTitleTracker {
     terminal_id: String,
     events: TerminalEventHub,
+    scanner: OscScanner,
+    last_title: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct OscScanner {
     state: OscScanState,
     body: Vec<u8>,
-    last_title: Option<String>,
 }
 
 impl OscTitleTracker {
@@ -73,8 +78,7 @@ impl OscTitleTracker {
         Self {
             terminal_id,
             events,
-            state: OscScanState::default(),
-            body: Vec::new(),
+            scanner: OscScanner::default(),
             last_title: None,
         }
     }
@@ -82,6 +86,29 @@ impl OscTitleTracker {
     /// Feeds one raw PTY chunk. Parse state carries across calls, so a sequence
     /// split over several reads is still recognized.
     pub fn observe(&mut self, bytes: &[u8]) {
+        self.scanner.observe(bytes, |body| {
+            if let Some(payload) = window_title_payload(body) {
+                let title = sanitize_title(payload);
+                let title = (!title.is_empty()).then_some(title);
+                if self.last_title != title {
+                    self.last_title.clone_from(&title);
+                    self.events.emit(TerminalEvent::OscTitleChanged {
+                        terminal_id: self.terminal_id.clone(),
+                        title,
+                    });
+                }
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn current_title(&self) -> Option<&str> {
+        self.last_title.as_deref()
+    }
+}
+
+impl OscScanner {
+    pub(super) fn observe(&mut self, bytes: &[u8], mut on_body: impl FnMut(&[u8])) {
         for &byte in bytes {
             match self.state {
                 OscScanState::Ground => {
@@ -100,14 +127,14 @@ impl OscTitleTracker {
                     _ => self.state = OscScanState::Ground,
                 },
                 OscScanState::Body => match byte {
-                    BEL => self.finish_body(),
+                    BEL => self.finish_body(&mut on_body),
                     ESC => self.state = OscScanState::BodyEscape,
                     _ => self.push_body(byte),
                 },
                 // `push_body` can overflow into `Discarding`, so every arm here
                 // re-checks the state before writing more payload.
                 OscScanState::BodyEscape => match byte {
-                    b'\\' => self.finish_body(),
+                    b'\\' => self.finish_body(&mut on_body),
                     ESC => {
                         self.push_body(ESC);
                         if self.state == OscScanState::Body {
@@ -117,7 +144,7 @@ impl OscTitleTracker {
                     BEL => {
                         self.push_body(ESC);
                         if self.state == OscScanState::Body {
-                            self.finish_body();
+                            self.finish_body(&mut on_body);
                         } else {
                             self.state = OscScanState::Ground;
                         }
@@ -165,17 +192,6 @@ impl OscTitleTracker {
         }
     }
 
-    /// The title retained for this terminal, or `None` if none has been seen or
-    /// the child cleared it.
-    ///
-    /// The reader thread emits every change through the event hub rather than
-    /// polling, so this exists for the tests that assert what a byte sequence
-    /// left behind.
-    #[cfg(test)]
-    pub fn current_title(&self) -> Option<&str> {
-        self.last_title.as_deref()
-    }
-
     fn push_body(&mut self, byte: u8) {
         self.body.push(byte);
         if self.body.len() > MAX_BODY_BYTES {
@@ -186,23 +202,9 @@ impl OscTitleTracker {
         }
     }
 
-    fn finish_body(&mut self) {
+    fn finish_body(&mut self, on_body: &mut impl FnMut(&[u8])) {
         self.state = OscScanState::Ground;
-        // Taken so the parsed payload can be read while `self` is mutably
-        // borrowed to emit; the allocation is handed back for reuse.
-        let body = std::mem::take(&mut self.body);
-        if let Some(payload) = window_title_payload(&body) {
-            let title = sanitize_title(payload);
-            let title = (!title.is_empty()).then_some(title);
-            if self.last_title != title {
-                self.last_title.clone_from(&title);
-                self.events.emit(TerminalEvent::OscTitleChanged {
-                    terminal_id: self.terminal_id.clone(),
-                    title,
-                });
-            }
-        }
-        self.body = body;
+        on_body(&self.body);
         self.body.clear();
     }
 }

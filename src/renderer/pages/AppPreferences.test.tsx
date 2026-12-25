@@ -370,6 +370,28 @@ describe('AppPreferences settings controls', () => {
     })
   })
 
+  it('turns shell integration off and back on, and offers a reset only while changed', async () => {
+    renderPage()
+
+    const toggle = await screen.findByRole('switch', { name: 'Shell integration' })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    const row = toggle.closest('[data-settings-row]') as HTMLElement
+    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.shellIntegration).toBe(false)
+    })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(mockWriteDebounced).toHaveBeenCalled()
+
+    fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.shellIntegration).toBe(true)
+    })
+    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
   it('keeps logs for the chosen days and tells the host at once', async () => {
     const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: unknown }
     tauriWindow.__TAURI_INTERNALS__ = {}

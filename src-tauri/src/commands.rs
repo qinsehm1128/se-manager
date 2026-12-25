@@ -983,12 +983,13 @@ async fn terminal_spawn_via_core(
 /// keep the PTY tracked by `SpawnOptions.conversation_id` inside Terminal Core.
 pub(crate) async fn terminal_spawn_intent_via_core(
     intent: TerminalSpawnIntentV1,
+    integrate: bool,
     conversation: &crate::conversation::ConversationRecordV2,
     client: &crate::core::TerminalCoreClient,
     workspace: Option<&Arc<crate::conversation::SessionWorkspaceService>>,
 ) -> IpcResult<SpawnedTerminal> {
     let options = match intent.into_trusted_options(conversation) {
-        Ok(options) => options,
+        Ok(options) => options.with_shell_integration(integrate),
         Err(error) if error.ends_with("scope is unauthorized") => {
             return IpcResult::error("Unauthorized", "UNAUTHORIZED")
         }
@@ -1010,6 +1011,7 @@ pub(crate) async fn terminal_spawn_resource_via_core(
 /// value is derived from the host-owned Conversation record.
 pub(crate) async fn terminal_spawn_intent_resource(
     intent: TerminalSpawnIntentV1,
+    integrate: bool,
     conversation: &crate::conversation::ConversationRecordV2,
     pty_manager: &Arc<PtyManager>,
     workspace: &Arc<crate::conversation::SessionWorkspaceService>,
@@ -1027,7 +1029,9 @@ pub(crate) async fn terminal_spawn_intent_resource(
     let spawned = match intent.into_trusted_options(conversation) {
         Ok(mut options) => {
             inject_receiver_environment(&mut options);
-            pty_manager.spawn(options, None).await
+            pty_manager
+                .spawn(options.with_shell_integration(integrate), None)
+                .await
         }
         Err(error) => Err(error),
     };

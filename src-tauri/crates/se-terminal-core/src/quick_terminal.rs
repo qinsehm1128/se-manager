@@ -98,6 +98,8 @@ pub struct QuickTerminalIdParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenQuickTerminal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_integration: Option<bool>,
     pub id: QuickTerminalId,
     pub cols: u16,
     pub rows: u16,
@@ -108,6 +110,8 @@ pub struct OpenQuickTerminal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateQuickTerminalTerminal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_integration: Option<bool>,
     pub id: QuickTerminalId,
     pub cols: u16,
     pub rows: u16,
@@ -176,12 +180,15 @@ pub async fn dispatch(
         METHOD_OPEN => match params::<OpenQuickTerminal>(value) {
             Ok(request) => QuickTerminalReply::from_result(
                 service
-                    .open(se_quick_terminal::OpenQuickTerminal {
-                        id: request.id,
-                        cols: request.cols,
-                        rows: request.rows,
-                        terminal_id: request.terminal_id,
-                    })
+                    .open_with_integration(
+                        se_quick_terminal::OpenQuickTerminal {
+                            id: request.id,
+                            cols: request.cols,
+                            rows: request.rows,
+                            terminal_id: request.terminal_id,
+                        },
+                        request.shell_integration.unwrap_or(true),
+                    )
                     .await,
             ),
             Err(reply) => reply,
@@ -189,7 +196,12 @@ pub async fn dispatch(
         METHOD_CREATE_TERMINAL => match params::<CreateQuickTerminalTerminal>(value) {
             Ok(request) => QuickTerminalReply::from_result(
                 service
-                    .create_terminal(request.id, request.cols, request.rows)
+                    .create_terminal_with_integration(
+                        request.id,
+                        request.cols,
+                        request.rows,
+                        request.shell_integration.unwrap_or(true),
+                    )
                     .await,
             ),
             Err(reply) => reply,

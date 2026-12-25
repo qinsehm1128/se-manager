@@ -557,6 +557,7 @@ pub async fn mcp_open_quick_terminal(
             terminal,
             crate::quick_terminal::METHOD_OPEN,
             &crate::quick_terminal::OpenQuickTerminal {
+                shell_integration: None,
                 id: record.id,
                 cols: 120,
                 rows: 32,

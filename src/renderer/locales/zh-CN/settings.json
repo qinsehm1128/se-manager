@@ -198,7 +198,9 @@
     "description": "设置新终端使用的默认 Shell。",
     "label": "Shell",
     "systemDefault": "系统默认",
-    "overrideHint": "可在项目设置中为各项目单独覆盖。"
+    "overrideHint": "可在项目设置中为各项目单独覆盖。",
+    "shellIntegration": "Shell 集成",
+    "shellIntegrationHint": "为 zsh、bash、fish 标记命令边界，让 Se 区分命令与输出。不修改你的 rc 文件。对新开的终端生效。"
   },
   "behavior": {
     "description": "配置终端清理和编辑器自动保存行为。",

@@ -7,6 +7,7 @@ import {
 } from '@shared/types/quick-terminal.types'
 import { requestHttpIpcResult } from '@/lib/http-ipc-result'
 import { remoteAccessHeaders } from '@/lib/remote-access-credential'
+import { withShellIntegrationFlag } from '@/lib/shell-integration-intent'
 
 function request<T>(
   path: string,
@@ -42,11 +43,20 @@ export function createWebQuickTerminalApi(): QuickTerminalApi {
     open: (id, cols, rows, terminalId) =>
       post(
         '/quick-terminals/open',
-        { id, cols, rows, ...(terminalId !== undefined ? { terminalId } : {}) },
+        withShellIntegrationFlag({
+          id,
+          cols,
+          rows,
+          ...(terminalId !== undefined ? { terminalId } : {})
+        }),
         parseQuickTerminalOpened
       ),
     createTerminal: (id, cols, rows) =>
-      post('/quick-terminals/create-terminal', { id, cols, rows }, parseQuickTerminalOpened),
+      post(
+        '/quick-terminals/create-terminal',
+        withShellIntegrationFlag({ id, cols, rows }),
+        parseQuickTerminalOpened
+      ),
     closeTerminal: (id, terminalId) =>
       post('/quick-terminals/close-terminal', { id, terminalId }, parseQuickTerminalRecord),
     rename: (id, title) => post('/quick-terminals/rename', { id, title }, parseQuickTerminalRecord),
