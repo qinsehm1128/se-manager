@@ -69,111 +69,6 @@ pub(crate) fn offline() -> Vec<DoctorCheck> {
     rows
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use DoctorStatus::{Fail, Pass, Skip};
-
-    #[tokio::test]
-    async fn timeout_has_a_fix() {
-        let row = step(0, 0, std::future::pending()).await;
-        assert_eq!(row.status, Fail);
-        assert!(row.remediation.is_some());
-    }
-
-    #[tokio::test]
-    async fn lan_and_login_do_not_require_a_tunnel() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        for ok in [true, false] {
-            let listener = Listener {
-                address: socket.local_addr().unwrap(),
-                mode: PublishMode::Lan,
-                origin: None,
-            };
-            let rows = diagnose(dir.path().into(), Some(listener), Some(ok)).await;
-            assert_eq!(rows[1].status, Pass);
-            assert!(rows[2..6].iter().all(|r| r.status == Skip));
-            assert_eq!(rows[6].status, if ok { Pass } else { Fail });
-        }
-    }
-
-    #[tokio::test]
-    async fn relay_probe_checks_identity_without_mutating_config() {
-        let dir = tempfile::tempdir().unwrap();
-        let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let cfg = TunnelConfig {
-            provider: Provider::SeRelay,
-            se_relay_spki_sha256: Some("sentinel-pin".into()),
-            se_relay_public_hostname: Some("127.0.0.1".into()),
-            se_relay_port: Some(relay.local_addr().unwrap().port()),
-            ..Default::default()
-        };
-        tokio::fs::create_dir_all(dir.path().join("remote-tunnel"))
-            .await
-            .unwrap();
-        let path = dir.path().join("remote-tunnel/config.json");
-        let original = serde_json::to_vec(&cfg).unwrap();
-        tokio::fs::write(&path, &original).await.unwrap();
-        let task = tokio::spawn(async move {
-            let (mut stream, _) = relay.accept().await.unwrap();
-            let mut bytes = [0; 17];
-            stream.read_exact(&mut bytes).await.unwrap();
-            assert_eq!(&bytes, b"GET /relay-status");
-            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
-        });
-        let listener = Listener {
-            address: local.local_addr().unwrap(),
-            mode: PublishMode::Tunnel,
-            origin: None,
-        };
-        let rows = diagnose(dir.path().into(), Some(listener), Some(true)).await;
-        assert_eq!(
-            rows.iter().map(|r| r.status).collect::<Vec<_>>(),
-            vec![Pass, Pass, Pass, Pass, Skip, Fail, Skip]
-        );
-        task.await.unwrap();
-        assert!(!serde_json::to_string(&rows).unwrap().contains("sentinel"));
-        assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
-    }
-
-    #[tokio::test]
-    async fn invalid_address_skips_every_dependent_check() {
-        let dir = tempfile::tempdir().unwrap();
-        let tunnel = dir.path().join("remote-tunnel");
-        tokio::fs::create_dir_all(&tunnel).await.unwrap();
-        tokio::fs::write(
-            tunnel.join("remote-access.json"),
-            br#"{"wanted":true,"publishMode":"tunnel"}"#,
-        )
-        .await
-        .unwrap();
-        tokio::fs::write(
-            tunnel.join("config.json"),
-            br#"{"provider":"seRelay","seRelayPublicHostname":"sentinel@localhost"}"#,
-        )
-        .await
-        .unwrap();
-        let rows = diagnose(dir.path().into(), None, None).await;
-        assert_eq!(rows[0].status, Fail);
-        assert!(rows[1..]
-            .iter()
-            .all(|r| r.status == Skip && r.remediation.is_none()));
-        assert!(!serde_json::to_string(&rows).unwrap().contains("sentinel"));
-    }
-
-    #[test]
-    fn standalone_uses_authenticated_request_not_client_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let rows = checks(dir.path(), Some(true));
-        assert_eq!(rows.len(), 7);
-        assert_eq!(rows[1].status, Pass);
-        assert_eq!(rows[6].status, Pass);
-        assert!(checks(dir.path(), None).iter().all(|r| r.status == Skip));
-    }
-}
 fn skipped(reason: &str) -> Vec<DoctorCheck> {
     (0..STEPS.len())
         .map(|i| row(i, DoctorStatus::Skip, reason))
@@ -443,4 +338,110 @@ async fn diagnose(
     })
     .await;
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use DoctorStatus::{Fail, Pass, Skip};
+
+    #[tokio::test]
+    async fn timeout_has_a_fix() {
+        let row = step(0, 0, std::future::pending()).await;
+        assert_eq!(row.status, Fail);
+        assert!(row.remediation.is_some());
+    }
+
+    #[tokio::test]
+    async fn lan_and_login_do_not_require_a_tunnel() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for ok in [true, false] {
+            let listener = Listener {
+                address: socket.local_addr().unwrap(),
+                mode: PublishMode::Lan,
+                origin: None,
+            };
+            let rows = diagnose(dir.path().into(), Some(listener), Some(ok)).await;
+            assert_eq!(rows[1].status, Pass);
+            assert!(rows[2..6].iter().all(|r| r.status == Skip));
+            assert_eq!(rows[6].status, if ok { Pass } else { Fail });
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_probe_checks_identity_without_mutating_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = TunnelConfig {
+            provider: Provider::SeRelay,
+            se_relay_spki_sha256: Some("sentinel-pin".into()),
+            se_relay_public_hostname: Some("127.0.0.1".into()),
+            se_relay_port: Some(relay.local_addr().unwrap().port()),
+            ..Default::default()
+        };
+        tokio::fs::create_dir_all(dir.path().join("remote-tunnel"))
+            .await
+            .unwrap();
+        let path = dir.path().join("remote-tunnel/config.json");
+        let original = serde_json::to_vec(&cfg).unwrap();
+        tokio::fs::write(&path, &original).await.unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = relay.accept().await.unwrap();
+            let mut bytes = [0; 17];
+            stream.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"GET /relay-status");
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        });
+        let listener = Listener {
+            address: local.local_addr().unwrap(),
+            mode: PublishMode::Tunnel,
+            origin: None,
+        };
+        let rows = diagnose(dir.path().into(), Some(listener), Some(true)).await;
+        assert_eq!(
+            rows.iter().map(|r| r.status).collect::<Vec<_>>(),
+            vec![Pass, Pass, Pass, Pass, Skip, Fail, Skip]
+        );
+        task.await.unwrap();
+        assert!(!serde_json::to_string(&rows).unwrap().contains("sentinel"));
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn invalid_address_skips_every_dependent_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let tunnel = dir.path().join("remote-tunnel");
+        tokio::fs::create_dir_all(&tunnel).await.unwrap();
+        tokio::fs::write(
+            tunnel.join("remote-access.json"),
+            br#"{"wanted":true,"publishMode":"tunnel"}"#,
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            tunnel.join("config.json"),
+            br#"{"provider":"seRelay","seRelayPublicHostname":"sentinel@localhost"}"#,
+        )
+        .await
+        .unwrap();
+        let rows = diagnose(dir.path().into(), None, None).await;
+        assert_eq!(rows[0].status, Fail);
+        assert!(rows[1..]
+            .iter()
+            .all(|r| r.status == Skip && r.remediation.is_none()));
+        assert!(!serde_json::to_string(&rows).unwrap().contains("sentinel"));
+    }
+
+    #[test]
+    fn standalone_uses_authenticated_request_not_client_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = checks(dir.path(), Some(true));
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[1].status, Pass);
+        assert_eq!(rows[6].status, Pass);
+        assert!(checks(dir.path(), None).iter().all(|r| r.status == Skip));
+    }
 }

@@ -501,7 +501,7 @@ pub fn update_tray_status(
     let check_project = |pid: &str| {
         allowed_projects
             .as_ref()
-            .map_or(true, |known| known.contains(pid))
+            .is_none_or(|known| known.contains(pid))
     };
     let normalized = normalize_snapshot(
         snapshot,
@@ -667,7 +667,7 @@ mod tests {
                 project_id: Some("proj-1".to_string()),
             })
         );
-        assert!(plan.jump_targets.get("tray-jump:needs:8").is_none());
+        assert!(!plan.jump_targets.contains_key("tray-jump:needs:8"));
 
         let labels: Vec<(&str, &str, bool)> = plan
             .items
