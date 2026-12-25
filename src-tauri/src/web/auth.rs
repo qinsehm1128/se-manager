@@ -289,6 +289,7 @@ impl RemoteRouteClass {
             if matches!(
                 path,
                 "/plugins/install"
+                    | "/plugins/install-git"
                     | "/plugins/enabled"
                     | "/plugins/reload"
                     | "/plugins/uninstall"
@@ -2938,6 +2939,7 @@ mod tests {
         }
         for path in [
             "/plugins/install",
+            "/plugins/install-git",
             "/plugins/enabled",
             "/plugins/reload",
             "/plugins/uninstall",

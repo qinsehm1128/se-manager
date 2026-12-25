@@ -849,6 +849,7 @@ mod tests {
         let token = paired(&authority, GRANTABLE_SCOPES.to_vec());
         for (method, uri) in [
             ("POST", "/plugins/install"),
+            ("POST", "/plugins/install-git"),
             ("POST", "/plugins/enabled"),
             ("POST", "/plugins/reload"),
             ("POST", "/plugins/uninstall"),
