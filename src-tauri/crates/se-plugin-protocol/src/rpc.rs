@@ -4,6 +4,7 @@ use serde_json::Value;
 
 pub const METHOD_LIST: &str = "plugins.list";
 pub const METHOD_INSTALL: &str = "plugins.install";
+pub const METHOD_INSTALL_GIT: &str = "plugins.install_git";
 pub const METHOD_SET_ENABLED: &str = "plugins.set_enabled";
 pub const METHOD_RELOAD: &str = "plugins.reload";
 pub const METHOD_UNINSTALL: &str = "plugins.uninstall";
@@ -50,6 +51,11 @@ dto!(ListRequest {});
 dto!(HealthRequest {});
 dto!(ShutdownRequest {});
 dto!(InstallRequest { path: String });
+dto!(GitInstallRequest {
+    url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_ref: Option<String>
+});
 dto!(SetEnabledRequest {
     id: String,
     enabled: bool

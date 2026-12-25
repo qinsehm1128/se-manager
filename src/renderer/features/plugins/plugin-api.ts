@@ -120,6 +120,7 @@ export function createTauriPluginApi(deps: PluginApiDependencies = {}): PluginRu
     controlProcess: (request) => call('plugin_process_control', parseHostProcessStatus, request),
     list: () => call('plugin_list', parsePluginSnapshot),
     install: (request) => call('plugin_install', parsePluginInfo, request),
+    installGit: (request) => call('plugin_install_git', parsePluginInfo, request),
     setEnabled: (request) => call('plugin_set_enabled', parsePluginInfo, request),
     reload: (request) => call('plugin_reload', parsePluginInfo, request),
     uninstall: (request) => call('plugin_uninstall', parseUninstallResult, request),

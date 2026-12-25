@@ -304,9 +304,9 @@ export function CodeEditor({
   }, [initialCursorPosition, initialScrollTop, isVisible, restoreViewState, view])
 
   useEffect(() => {
-    const reveal = ({ lineNumber, searchTerm, character }: EditorRevealLineDetail) => {
-      if (character === undefined) scrollToLine(lineNumber, searchTerm)
-      else scrollToLine(lineNumber, undefined, character)
+    const reveal = ({ lineNumber, searchTerm, column }: EditorRevealLineDetail) => {
+      if (column) scrollToLine(lineNumber, searchTerm, column)
+      else scrollToLine(lineNumber, searchTerm)
     }
     const pending = (window as unknown as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL]
 
@@ -330,7 +330,7 @@ export function CodeEditor({
       }
 
       reveal(customEvent.detail)
-      if (customEvent.detail === pending || customEvent.detail.character !== undefined) {
+      if (customEvent.detail === pending || customEvent.detail.column !== undefined) {
         ;(window as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL] = undefined
       }
       lastAppliedLineRef.current = customEvent.detail.lineNumber

@@ -18,7 +18,7 @@ interface ShortcutRecorderProps {
   allShortcuts: KeyboardShortcutsConfig
   onUpdate: (id: string, customKey: string) => void
   onReset: (id: string) => void
-  variant?: 'default' | 'compact'
+  variant?: 'default' | 'compact' | 'inline'
   /** Conflicts of the saved key, from `detectShortcutConflicts`. */
   conflicts?: ShortcutConflict[]
 }
@@ -165,7 +165,9 @@ export function ShortcutRecorder({
   const shortcutDescription = t(`shortcuts.items.${shortcut.id}.description`, {
     defaultValue: shortcut.description
   })
-  const keyLabel = displayKey ? formatKeyForDisplay(displayKey) : t('shortcuts.unbound')
+  const keyLabel = displayKey
+    ? formatKeyForDisplay(displayKey, variant === 'inline')
+    : t('shortcuts.unbound')
   const conflictMessage = (item: ShortcutConflict) =>
     item.kind === 'duplicate'
       ? t('shortcuts.conflict', {
@@ -303,23 +305,33 @@ export function ShortcutRecorder({
   }, [isRecording, handleKeyDown])
 
   const isCompact = variant === 'compact'
+  const isInline = variant === 'inline'
 
   return (
-    <div className={isCompact ? 'rounded-md px-2 py-1.5 hover:bg-secondary/40' : 'px-4 py-2.5'}>
+    <div
+      className={cn(
+        isCompact && 'rounded-md px-2 py-1.5 hover:bg-secondary/40',
+        variant === 'default' && 'px-4 py-2.5'
+      )}
+    >
       <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <div
-            className={cn(
-              'truncate font-medium',
-              isCompact ? 'text-xs text-secondary-foreground' : 'text-sm text-foreground'
-            )}
-          >
-            {shortcutLabel}
+        {!isInline && (
+          <div className="min-w-0 flex-1">
+            <div
+              className={cn(
+                'truncate font-medium',
+                isCompact ? 'text-xs text-secondary-foreground' : 'text-sm text-foreground'
+              )}
+            >
+              {shortcutLabel}
+            </div>
+            <div
+              className={cn('truncate text-muted-foreground', isCompact ? 'text-2xs' : 'text-xs')}
+            >
+              {shortcutDescription}
+            </div>
           </div>
-          <div className={cn('truncate text-muted-foreground', isCompact ? 'text-2xs' : 'text-xs')}>
-            {shortcutDescription}
-          </div>
-        </div>
+        )}
 
         {isCustomized && (
           <button
@@ -333,7 +345,7 @@ export function ShortcutRecorder({
           </button>
         )}
 
-        {activeKey.length > 0 && (
+        {!isInline && activeKey.length > 0 && (
           <button
             type="button"
             onClick={handleUnbind}

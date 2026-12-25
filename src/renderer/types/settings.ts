@@ -236,6 +236,9 @@ export interface AppSettings {
   /** Collapse consecutive tool calls and thoughts into a single summary row
    * once a turn finishes (never collapses active, awaiting-approval, or failed steps). */
   acpCollapseWorkProcess: boolean
+  /** Desktop-only preference; the OS assertion is held only while an agent turn is active. */
+  desktopPreventSleep: boolean
+  desktopQuickTerminalHotkey: string
 }
 
 /** Whole-UI zoom bounds â€” match the native View menu semantics (0.5xâ€“3.0x, 10% steps). */
@@ -503,7 +506,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   acpFirstPromptWarmupSecs: null,
   acpPreferLocalNpmInstall: true,
   acpPrewarm: false,
-  acpCollapseWorkProcess: true
+  acpCollapseWorkProcess: true,
+  desktopPreventSleep: false,
+  desktopQuickTerminalHotkey: ''
 }
 
 // Persistence key for app settings

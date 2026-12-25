@@ -271,6 +271,7 @@ chrono-tz = "0.10.4"
 
 # Remote desktop codecs (MIT OR Apache-2.0); native engines are target-gated below.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+tauri-plugin-autostart = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 # Native app setup only; 2.4 raises MSRV above this crate's Rust 1.89.

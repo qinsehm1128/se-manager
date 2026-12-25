@@ -3,14 +3,15 @@ use crate::{
     adapter::{AdapterInput, CAbiPlugin, Leases},
     broker::PluginBroker,
     config, loader,
-    registry::{Journal, Quarantine, Registry, RegistryEntry, Store},
+    registry::{GitSource, Journal, Quarantine, Registry, RegistryEntry, Store},
     validation::{encode, error, io},
 };
+use crate::git;
 use cordis_core::{Context, FiberHandle, Plugin, PreparedPlugin};
 use se_plugin_protocol::*;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -115,6 +116,7 @@ pub struct PluginHost {
     commands: AtomicUsize,
     ready: AtomicBool,
     safe_mode: bool,
+    watcher_stop: Arc<AtomicBool>,
 }
 
 impl PluginHost {
@@ -173,6 +175,7 @@ impl PluginHost {
         })?;
         let (events, _) = broadcast::channel(256);
         let (restart, _) = watch::channel(None);
+        let watcher_stop = Arc::new(AtomicBool::new(false));
         let host = Arc::new(Self {
             self_ref: std::sync::OnceLock::new(),
             root,
@@ -198,6 +201,7 @@ impl PluginHost {
             commands: AtomicUsize::new(0),
             ready: AtomicBool::new(false),
             safe_mode: recovery.safe_mode,
+            watcher_stop: watcher_stop.clone(),
         });
         let _ = host.self_ref.set(Arc::downgrade(&host));
         {
@@ -207,6 +211,43 @@ impl PluginHost {
             }
         }
         host.ready.store(true, Ordering::Release);
+        let weak_watcher = Arc::downgrade(&host);
+        tokio::spawn(async move {
+            let mut fingerprints = HashMap::<String, u64>::new();
+            let mut pending = HashMap::<String, u64>::new();
+            let mut tick = tokio::time::interval(Duration::from_millis(250));
+            loop {
+                tick.tick().await;
+                let Some(host) = weak_watcher.upgrade() else { break };
+                if host.watcher_stop.load(Ordering::Acquire) { break; }
+                let sources: Vec<(String, PathBuf)> = {
+                    let state = host.state.lock().await;
+                    state.registry.plugins.iter().filter(|entry| entry.git_source.is_none()).map(|entry| (entry.id.clone(), entry.source_path.clone())).collect()
+                };
+                for (id, source) in sources {
+                    let source_for_scan = source.clone();
+                    let fingerprint = tokio::task::spawn_blocking(move || git::directory_fingerprint(&source_for_scan)).await;
+                    let Ok(Ok(fingerprint)) = fingerprint else { continue };
+                    let changed = fingerprints.get(&id).is_some_and(|old| *old != fingerprint);
+                    fingerprints.insert(id.clone(), fingerprint);
+                    let stable = pending.get(&id).is_some_and(|old| *old == fingerprint);
+                    if changed && !stable {
+                        pending.insert(id.clone(), fingerprint);
+                        continue;
+                    }
+                    pending.remove(&id);
+                    if changed || stable {
+                        log::info!(target: "se_manager::plugin", "operation=plugin_hot_reload_detected plugin_id={id}");
+                        if let Err(error) = host.reload(ReloadRequest { id: id.clone(), path: Some(source.to_string_lossy().into_owned()) }).await {
+                            log::warn!(target: "se_manager::plugin", "operation=plugin_hot_reload_failed plugin_id={id} code={}", error.code);
+                            let mut state = host.state.lock().await;
+                            state.errors.insert(id.clone(), error);
+                            host.emit(&mut state, PluginEventType::StateChanged, Some(&id), None, None);
+                        }
+                    }
+                }
+            }
+        });
         // Timeout withdrawal is independent of the caller continuing to poll its RPC.
         let weak_delivery = Arc::downgrade(&host);
         tokio::spawn(async move {
@@ -402,7 +443,41 @@ impl PluginHost {
         .map_err(io)?
     }
 
+    pub async fn install_git(&self, request: GitInstallRequest) -> Result<PluginInfo, PluginError> {
+        let host = self
+            .self_ref
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| error(PLUGIN_DISABLED, "plugin host is closed"))?;
+        let deadline = std::time::Instant::now() + self.options.control_timeout;
+        tokio::spawn(async move {
+            crate::validation::CONTROL_DEADLINE
+                .scope(deadline, async move {
+                    validate_git_install_request(&request)?;
+                    let (source, commit) = git::clone(&host.root, &request.url, request.git_ref.as_deref()).await?;
+                    let result = host.install_inner_with_source(
+                        InstallRequest { path: source.to_string_lossy().into_owned() },
+                        Some(GitSource { url: request.url, commit, git_ref: request.git_ref }),
+                    )
+                    .await;
+                    git::cleanup_repository(&source).await;
+                    result
+                })
+                .await
+        })
+        .await
+        .map_err(io)?
+    }
+
     async fn install_inner(&self, request: InstallRequest) -> Result<PluginInfo, PluginError> {
+        self.install_inner_with_source(request, None).await
+    }
+
+    async fn install_inner_with_source(
+        &self,
+        request: InstallRequest,
+        git_source: Option<GitSource>,
+    ) -> Result<PluginInfo, PluginError> {
         validate_install_request(&request)?;
         let mut state = self.control_lock().await?;
         self.ensure_open(&state)?;
@@ -420,6 +495,14 @@ impl PluginHost {
             ));
         }
         let artifact_path = loader::package(&self.root, &artifact, &manifest)?;
+        let source_path = if git_source.is_some() {
+            git::repository_root(Path::new(&request.path))
+        } else {
+            Path::new(&request.path)
+                .canonicalize()
+                .map_err(io)
+                .unwrap_or_else(|_| artifact.source.clone())
+        };
         let mut registry = state.registry.clone();
         let config_revision = registry.allocate_config_revision()?;
         let entry = RegistryEntry {
@@ -429,13 +512,17 @@ impl PluginHost {
                 .map(|archive| archive.metadata(&self.root)),
             id: manifest.id.clone(),
             manifest,
-            source_path: artifact.source,
+            source_path,
             artifact_path,
             sha256: artifact.sha256,
             desired_enabled: false,
             config_revision,
             config_overrides: ConfigValues::new(),
             quarantine: None,
+            git_source: git_source.map(|mut source| {
+                source.url = git::sanitize_source_url(&source.url);
+                source
+            }),
         };
         registry.plugins.push(entry.clone());
         self.store.write(&registry)?;
@@ -521,11 +608,20 @@ impl PluginHost {
         let index = index(&state, &request.id)?;
         let old_registry = state.registry.clone();
         let old = old_registry.plugins[index].clone();
-        let source = request
-            .path
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| old.source_path.clone());
+        let mut git_source = old.git_source.clone();
+        let source = if request.path.is_none() {
+            if let Some(origin) = &old.git_source {
+                let (artifact, commit) = git::clone(&self.root, &origin.url, origin.git_ref.as_deref()).await?;
+                if let Some(origin) = &mut git_source {
+                    origin.commit = commit;
+                }
+                artifact
+            } else {
+                old.source_path.clone()
+            }
+        } else {
+            request.path.as_ref().map(PathBuf::from).unwrap_or_else(|| old.source_path.clone())
+        };
         let (artifact, worker, manifest) = self.candidate(&source, &old.id).await?;
         drop(worker);
         if manifest.id != old.id {
@@ -553,10 +649,15 @@ impl PluginHost {
             .archive
             .as_ref()
             .map(|archive| archive.metadata(&self.root));
-        candidate.source_path = artifact.source;
+        candidate.source_path = if source.is_dir() {
+            source
+        } else {
+            artifact.source
+        };
         candidate.sha256 = artifact.sha256;
         candidate.manifest = manifest;
         candidate.quarantine = None;
+        candidate.git_source = git_source;
         registry.plugins[index] = candidate;
         state.registry = registry;
         self.order(&state.registry).inspect_err(|_| {
@@ -660,9 +761,7 @@ impl PluginHost {
         &self,
         path: impl AsRef<Path>,
     ) -> Result<PluginInfo, PluginError> {
-        self.install(InstallRequest {
-            path: path.as_ref().to_string_lossy().into_owned(),
-        })
+        self.install(InstallRequest { path: path.as_ref().to_string_lossy().into_owned() })
         .await
     }
     pub async fn web_open(
@@ -1430,6 +1529,7 @@ impl PluginHost {
             return Ok(());
         }
         self.ready.store(false, Ordering::Release);
+        self.watcher_stop.store(true, Ordering::Release);
         let ids = state.active.keys().cloned().collect();
         self.stop_set(&mut state, &ids).await;
         state.closed = true;
@@ -1538,7 +1638,12 @@ impl PluginHost {
         source: &Path,
         id: &str,
     ) -> Result<(loader::Artifact, Arc<AbiWorker>, Manifest), PluginError> {
-        let artifact = loader::stage(&self.root, &self.boot_id, source)?;
+        let source = if source.is_dir() {
+            git::plugin_source(source)?
+        } else {
+            source.to_path_buf()
+        };
+        let artifact = loader::stage(&self.root, &self.boot_id, &source)?;
         let (worker, manifest) = AbiWorker::start(
             artifact.clone(),
             id.into(),
@@ -3128,7 +3233,7 @@ mod tests {
             .join("packages/test.gc/1.0.0")
             .join("c".repeat(64));
         let mut registry = Registry::default();
-        registry.plugins.push(RegistryEntry {
+            registry.plugins.push(RegistryEntry {
             package: None,
             id: "test.gc".to_owned(),
             manifest: manifest("test.gc", &[], &[]),
@@ -3139,6 +3244,7 @@ mod tests {
             config_revision: 1,
             config_overrides: BTreeMap::new(),
             quarantine: None,
+            git_source: None,
         });
         for path in preserved
             .iter()

@@ -258,6 +258,13 @@ async fn install(
     respond_typed::<InstallRequest, PluginInfo>(&plugins, METHOD_INSTALL, body).await
 }
 
+async fn install_git(
+    Extension(plugins): Extension<PluginService>,
+    Json(body): Json<Value>,
+) -> Response {
+    respond_typed::<GitInstallRequest, PluginInfo>(&plugins, METHOD_INSTALL_GIT, body).await
+}
+
 async fn set_enabled(
     Extension(plugins): Extension<PluginService>,
     Json(body): Json<Value>,
@@ -682,6 +689,7 @@ pub fn routes() -> Router<AppState> {
     let manage = classified_routes(
         Router::<AppState>::new()
             .route("/plugins/install", post(install))
+            .route("/plugins/install-git", post(install_git))
             .route("/plugins/enabled", post(set_enabled))
             .route("/plugins/reload", post(reload))
             .route("/plugins/uninstall", post(uninstall))

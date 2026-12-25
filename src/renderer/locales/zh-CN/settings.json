@@ -273,6 +273,16 @@
     "shellIntegration": "Shell 集成",
     "shellIntegrationHint": "为 zsh、bash、fish 标记命令边界，让 Se 区分命令与输出。不修改你的 rc 文件。对新开的终端生效。"
   },
+  "termulCli": {
+    "label": "termul 命令行工具",
+    "install": "安装到 PATH",
+    "installing": "安装中…",
+    "installed": "已安装到 {{path}}",
+    "addToPath": "已安装。请将 {{directory}} 加入用户 PATH。",
+    "conflict": "{{path}} 已存在，未覆盖。",
+    "missingBundle": "未找到可用的内置 termul 命令行工具。",
+    "unavailable": "安装失败，请检查用户目录权限。"
+  },
   "behavior": {
     "clipboard": "终端剪贴板",
     "confirmMultilinePaste": "多行粘贴前确认",
@@ -384,6 +394,14 @@
     "terminalFirstHint": "终端聚焦时，冲突快捷键透传给终端 PTY（如 vim、tmux、fzf）",
     "systemHotkeyConflictsTitle": "macOS 系统快捷键冲突（{{count}}）",
     "systemHotkeyConflictsHint": "macOS 调度中心快捷键会在 Se 收到之前拦截这些组合键。请前往「系统设置 → 键盘 → 键盘快捷键 → 调度中心」将其关闭。"
+  },
+  "desktop": {
+    "title": "桌面",
+    "startAtLogin": "登录时启动",
+    "preventSleep": "Agent 工作时防休眠",
+    "quickTerminalHotkey": "快捷终端全局热键",
+    "unsupported": "当前平台不支持",
+    "quickTerminalHotkeyModifierRequired": "至少使用一个修饰键"
   },
   "updates": {
     "description": "管理应用更新和版本信息。",
@@ -826,6 +844,41 @@
       "statusWarn": "警告",
       "statusFail": "失败",
       "statusSkip": "跳过",
+      "remote": {
+        "address": { "label": "地址解析", "fix": "检查远程访问中的公网主机名及 DNS 设置。" },
+        "service": { "label": "本机远程服务", "fix": "开启远程访问，检查本机端口是否被占用。" },
+        "tunnel": {
+          "label": "隧道程序",
+          "fix": "安装所选程序（cloudflared、frpc 或 OpenSSH）并检查 PATH。"
+        },
+        "relay": { "label": "中继可达性", "fix": "核对公网地址，放行中继端口的 TCP 入站流量。" },
+        "quic": { "label": "UDP / QUIC", "fix": "在防火墙与云安全组中放行中继端口的 UDP 流量。" },
+        "hostKey": {
+          "label": "主机密钥",
+          "fix": "向管理员核对指纹后，再更新受信任主机密钥或中继指纹。"
+        },
+        "login": { "label": "登录鉴权", "fix": "使用当前访问链接重新配对，或检查服务端令牌文件。" }
+      },
+      "details": {
+        "Verified": "已验证",
+        "Check failed": "检查失败",
+        "Check timed out": "检查超时",
+        "Cannot read remote settings": "无法读取远程设置",
+        "Remote Access is disabled": "未开启远程访问",
+        "Skipped after an earlier failure": "上游检查未通过",
+        "No public hostname required": "无需公网主机名",
+        "No public tunnel selected": "未选择公网隧道",
+        "No se-relay transport selected": "未选择 se-relay",
+        "No pinned host selected": "无需绑定主机指纹",
+        "No desktop tunnel on standalone server": "独立服务器不使用桌面隧道",
+        "Server accepted this request": "服务已响应本次请求",
+        "Host accepted the current credential": "主机已验证当前凭据",
+        "No valid login credential": "没有有效的登录凭据",
+        "Built-in se-relay connector": "内置 se-relay 连接器",
+        "A trusted host key is required for QUIC": "QUIC 需要受信任的主机密钥",
+        "Missing or invalid relay pin": "中继指纹缺失或格式无效",
+        "OpenSSH known_hosts lookup": "检查 OpenSSH 已知主机列表"
+      },
       "empty": "检查 Git、Shell、CLI 代理、Hooks 与本地端口工具状态。"
     },
     "cleanup": {

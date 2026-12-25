@@ -5,10 +5,10 @@
 //! `agent-context`) produces a stable `CliOutput` envelope with deterministic
 //! exit codes and optional `--json` formatting.
 //!
-//! Wave 1.5 wiring note: register `pub mod cli;` in `src-tauri/src/lib.rs` and
-//! expose a thin `[[bin]]` entry point (e.g. `src/termul_cli_main.rs`) in
-//! `src-tauri/Cargo.toml` that forwards `std::env::args().skip(1)` to
-//! [`parse_args`] + [`dispatch`].
+//! Desktop-only actions use a private, authenticated loopback descriptor.
+
+pub(crate) mod desktop;
+pub(crate) mod install;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,12 +28,37 @@ pub struct GlobalOptions {
 pub enum CliCommand {
     Help,
     Version,
-    Worktree { action: WorktreeAction },
-    Terminal { action: TerminalAction },
-    File { action: FileAction },
-    Ports { action: PortsAction },
-    Doctor { verbose: bool },
-    AgentContext { terminal_id: Option<String> },
+    Open {
+        path: String,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    Run {
+        command: String,
+    },
+    Capture {
+        terminal_id: String,
+        scrollback: bool,
+        lines: Option<usize>,
+    },
+    Worktree {
+        action: WorktreeAction,
+    },
+    Terminal {
+        action: TerminalAction,
+    },
+    File {
+        action: FileAction,
+    },
+    Ports {
+        action: PortsAction,
+    },
+    Doctor {
+        verbose: bool,
+    },
+    AgentContext {
+        terminal_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +205,6 @@ impl CliOutput {
 }
 
 /// Backend boundary for executing parsed CLI invocations.
-/// Wave 1.5 binary wires an HTTP/IPC backend implementing this trait.
 pub trait CliBackend {
     fn call_workspace_tool(
         &self,
@@ -197,9 +221,7 @@ pub trait CliBackend {
     ) -> Result<Value, CliErrorBody>;
 }
 
-/// Local fallback backend that handles `doctor` and `agent-context` from the
-/// current environment and surfaces a clear `BACKEND_UNCONFIGURED` error for
-/// RPC-backed operations when no host endpoint is attached.
+/// Local desktop adapter. Never forward a private descriptor to a supplied URL.
 #[derive(Default)]
 pub struct LocalCliBackend;
 
@@ -208,23 +230,17 @@ impl CliBackend for LocalCliBackend {
         &self,
         global: &GlobalOptions,
         tool: &str,
-        _arguments: Value,
+        arguments: Value,
     ) -> Result<Value, CliErrorBody> {
-        let endpoint = global
-            .endpoint
-            .clone()
-            .or_else(|| std::env::var("TERMUL_API_ENDPOINT").ok());
-        Err(CliErrorBody {
-            code: "BACKEND_UNCONFIGURED".to_string(),
-            message: match endpoint {
-                Some(url) => format!(
-                    "RPC transport for '{tool}' to '{url}' requires the Wave 1.5 CLI binary host adapter"
-                ),
-                None => format!(
-                    "No Termul host endpoint configured for '{tool}'; pass --endpoint or set TERMUL_API_ENDPOINT"
-                ),
-            },
-        })
+        if global.endpoint.is_some()
+            || global.token.is_some()
+            || std::env::var_os("TERMUL_API_ENDPOINT").is_some()
+        {
+            return Err(invalid(
+                "Local desktop commands do not accept remote endpoints or tokens",
+            ));
+        }
+        desktop::request(tool, arguments)
     }
 
     fn kill_terminal(
@@ -242,8 +258,12 @@ impl CliBackend for LocalCliBackend {
 }
 
 pub fn usage_text() -> &'static str {
-    "Usage: termul [--json] [--endpoint <url>] [--project <id>] <command> [args]\n\n\
+    "Usage: termul [--json] [--project <id>] <command> [args]\n\n\
+Desktop: start Se Manager first. Use a registered project directory or --project.\n\
 Commands:\n  \
+open PATH[:LINE[:COLUMN]]\n  \
+run 'shell command'\n  \
+capture <terminal-id> [--scrollback] [--lines <n>]\n  \
 worktree list | create <branch> [--base <ref>] [--path <dir>] | remove <path>\n  \
 terminal list | open [--cwd <dir>] [--title <t>] [--cmd <c>] | read <id> [--lines <n>] [--no-scrollback] | send <id> <text> [--newline] [--request-id <id>] | wait <id> [--timeout-ms <n>] [--idle-ms <n>] [--no-exit] | kill <id> [--generation <n>]\n  \
 file diff <path> [--base <ref>] [--focus]\n  \
@@ -260,6 +280,81 @@ fn next_flag_value(args: &[String], index: &mut usize, flag: &str) -> Result<Str
     })
 }
 
+fn invalid(message: &str) -> CliErrorBody {
+    CliErrorBody {
+        code: "INVALID_ARGUMENTS".into(),
+        message: message.into(),
+    }
+}
+
+fn coordinate(path: &str) -> Result<(&str, Option<u32>), CliErrorBody> {
+    match path.rsplit_once(':') {
+        Some((head, tail)) if tail.bytes().all(|b| b.is_ascii_digit()) => {
+            let n = tail
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid("Expected a positive line or column"))?;
+            Ok((head, Some(n)))
+        }
+        _ => Ok((path, None)),
+    }
+}
+
+fn parse_open(args: &[String]) -> Result<CliCommand, CliErrorBody> {
+    let [path] = args else {
+        return Err(invalid("Expected PATH[:LINE[:COLUMN]]"));
+    };
+    let (path, last) = coordinate(path)?;
+    let (path, first) = coordinate(path)?;
+    if path.trim().is_empty() {
+        return Err(invalid("Missing file path"));
+    }
+    Ok(CliCommand::Open {
+        path: path.into(),
+        line: first.or(last),
+        column: first.and(last),
+    })
+}
+
+fn parse_capture(args: &[String]) -> Result<CliCommand, CliErrorBody> {
+    let mut id = None;
+    let mut scrollback = false;
+    let mut lines = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--scrollback" => scrollback = true,
+            "--lines" => {
+                lines = Some(
+                    next_flag_value(args, &mut i, "--lines")?
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=10000).contains(n))
+                        .ok_or_else(|| invalid("Expected 1-10000 lines"))?,
+                )
+            }
+            arg if !arg.starts_with('-') && !arg.trim().is_empty() && id.is_none() => {
+                id = Some(arg.to_string())
+            }
+            _ => {
+                return Err(invalid(
+                    "Expected capture <terminal-id> [--scrollback] [--lines <n>]",
+                ))
+            }
+        }
+        i += 1;
+    }
+    let terminal_id = id
+        .or_else(|| std::env::var("SE_TERMINAL_ID").ok())
+        .ok_or_else(|| invalid("Missing terminal id"))?;
+    Ok(CliCommand::Capture {
+        terminal_id,
+        scrollback,
+        lines,
+    })
+}
+
 /// Parse CLI arguments (excluding argv[0]) into a typed [`CliInvocation`].
 pub fn parse_args(args: &[String]) -> Result<CliInvocation, CliErrorBody> {
     let mut global = GlobalOptions::default();
@@ -268,6 +363,10 @@ pub fn parse_args(args: &[String]) -> Result<CliInvocation, CliErrorBody> {
 
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                rest.extend_from_slice(&args[i + 1..]);
+                break;
+            }
             "--json" => global.json = true,
             "--endpoint" => global.endpoint = Some(next_flag_value(args, &mut i, "--endpoint")?),
             "--token" => global.token = Some(next_flag_value(args, &mut i, "--token")?),
@@ -301,6 +400,20 @@ pub fn parse_args(args: &[String]) -> Result<CliInvocation, CliErrorBody> {
     let command = match head.as_str() {
         "help" => CliCommand::Help,
         "version" => CliCommand::Version,
+        "open" => parse_open(tail)?,
+        "capture" => parse_capture(tail)?,
+        "run" => {
+            let command = tail.join(" ");
+            if command.trim().is_empty()
+                || command.chars().any(char::is_control)
+                || command.len() > 8192
+            {
+                return Err(invalid(
+                    "Expected a single-line shell command (max 8192 bytes)",
+                ));
+            }
+            CliCommand::Run { command }
+        }
         "worktree" => CliCommand::Worktree {
             action: parse_worktree(tail)?,
         },
@@ -710,14 +823,16 @@ fn collect_agent_context_from_env(
     })
 }
 
-fn run_doctor(global: &GlobalOptions, verbose: bool) -> Value {
+fn run_doctor(global: &GlobalOptions, verbose: bool, backend: &dyn CliBackend) -> Value {
     let mut checks: BTreeMap<&str, Value> = BTreeMap::new();
     let has_terminal_env = std::env::var("SE_TERMINAL_ID").is_ok();
     let has_hook_env = std::env::var("SE_AGENT_HOOK_INSTANCE").is_ok();
-    let endpoint = global
-        .endpoint
-        .clone()
-        .or_else(|| std::env::var("TERMUL_API_ENDPOINT").ok());
+    let remote = backend
+        .call_workspace_tool(global, "doctor", json!({}))
+        .ok()
+        .and_then(|value| serde_json::from_value::<Vec<crate::doctor::DoctorCheck>>(value).ok());
+    let connected = remote.is_some();
+    let remote = remote.unwrap_or_else(crate::doctor::remote::offline);
     checks.insert(
         "terminalEnv",
         json!({ "ok": has_terminal_env, "detail": if has_terminal_env { "SE_TERMINAL_ID present" } else { "running outside managed PTY" } }),
@@ -726,12 +841,10 @@ fn run_doctor(global: &GlobalOptions, verbose: bool) -> Value {
         "agentHooksEnv",
         json!({ "ok": has_hook_env, "detail": if has_hook_env { "SE_AGENT_HOOK_INSTANCE present" } else { "hook instance env not set" } }),
     );
-    checks.insert(
-        "hostEndpoint",
-        json!({ "ok": endpoint.is_some(), "endpoint": endpoint }),
-    );
+    checks.insert("hostEndpoint", json!({ "ok": connected }));
     json!({
-        "healthy": has_terminal_env || endpoint.is_some(),
+        "healthy": crate::doctor::summarize_checks(&remote).healthy,
+        "remote": remote,
         "verbose": verbose,
         "checks": checks,
     })
@@ -741,6 +854,41 @@ fn run_doctor(global: &GlobalOptions, verbose: bool) -> Value {
 pub fn dispatch(invocation: &CliInvocation, backend: &dyn CliBackend) -> CliOutput {
     let g = &invocation.global;
     match &invocation.command {
+        CliCommand::Open { path, line, column } => wrap(
+            "open",
+            backend.call_workspace_tool(
+                g,
+                "file_open",
+                json!({
+                    "filePath": path, "line": line, "column": column, "projectId": g.project_id
+                }),
+            ),
+        ),
+        CliCommand::Run { command } => wrap(
+            "run",
+            backend.call_workspace_tool(
+                g,
+                "terminal_open",
+                json!({
+                    "initialCommand": command, "projectId": g.project_id
+                }),
+            ),
+        ),
+        CliCommand::Capture {
+            terminal_id,
+            scrollback,
+            lines,
+        } => wrap(
+            "capture",
+            backend.call_workspace_tool(
+                g,
+                "terminal_read",
+                json!({
+                    "terminalId": terminal_id, "includeScrollback": scrollback,
+                    "maxLines": lines, "projectId": g.project_id
+                }),
+            ),
+        ),
         CliCommand::Help => CliOutput::ok("help", json!({ "usage": usage_text() })),
         CliCommand::Version => CliOutput::ok(
             "version",
@@ -749,7 +897,7 @@ pub fn dispatch(invocation: &CliInvocation, backend: &dyn CliBackend) -> CliOutp
                 "version": option_env!("CARGO_PKG_VERSION").unwrap_or("0.0.0"),
             }),
         ),
-        CliCommand::Doctor { verbose } => CliOutput::ok("doctor", run_doctor(g, *verbose)),
+        CliCommand::Doctor { verbose } => CliOutput::ok("doctor", run_doctor(g, *verbose, backend)),
         CliCommand::AgentContext { terminal_id } => CliOutput::ok(
             "agent-context",
             collect_agent_context_from_env(g, terminal_id.as_deref()),
@@ -1063,6 +1211,60 @@ mod tests {
         assert!(out.ok);
         assert_eq!(out.data.as_ref().unwrap()["terminalId"], "term-ctx");
         assert_eq!(out.data.as_ref().unwrap()["osc7501Supported"], true);
+    }
+
+    #[test]
+    fn doctor_never_echoes_endpoint_or_token() {
+        let inv = parse_args(&argv(&[
+            "--endpoint",
+            "https://user:sentinel@localhost",
+            "--token",
+            "sentinel",
+            "doctor",
+        ]))
+        .unwrap();
+        let out = dispatch(&inv, &LocalCliBackend);
+        assert!(!out.format(true).contains("sentinel"));
+        assert_eq!(out.data.unwrap()["remote"].as_array().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn desktop_shortcuts_preserve_coordinates_flags_and_json() {
+        let backend = RecordingBackend::new();
+        for (args, key, value) in [
+            (
+                vec!["--json", "open", r"C:\src\file:12:34"],
+                "column",
+                json!(34),
+            ),
+            (vec!["--json", "open", "src/file:19"], "line", json!(19)),
+            (
+                vec!["--json", "run", "--", "cargo", "test", "-p", "app"],
+                "initialCommand",
+                json!("cargo test -p app"),
+            ),
+            (
+                vec!["--json", "capture", "id", "--scrollback", "--lines", "50"],
+                "includeScrollback",
+                json!(true),
+            ),
+        ] {
+            let inv = parse_args(&argv(&args)).unwrap();
+            let out = dispatch(&inv, &backend);
+            let parsed: Value = serde_json::from_str(&out.format(inv.global.json)).unwrap();
+            assert_eq!(parsed["command"], args[1]);
+            assert_eq!(parsed["data"]["args"][key], value);
+        }
+        for args in [
+            vec!["open", "file:0"],
+            vec!["run", "a\nb"],
+            vec!["capture", "id", "--lines", "0"],
+        ] {
+            assert_eq!(
+                parse_args(&argv(&args)).unwrap_err().code,
+                "INVALID_ARGUMENTS"
+            );
+        }
     }
 
     #[test]

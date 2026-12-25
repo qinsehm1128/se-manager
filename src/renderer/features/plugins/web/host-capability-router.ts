@@ -59,6 +59,7 @@ import {
   type SpatialCanvasSnapshot
 } from './spatial-canvas-adapter'
 import { collectTheme } from './theme'
+import { executeWorkbench, WORKBENCH_OPS } from './workbench-capability'
 
 export type HostGatewayMethod =
   | 'host.capabilities'
@@ -384,6 +385,33 @@ export const RENDERER_GROUP_C_CATALOG: readonly HostCapabilityDescriptor[] = [
     scope: 'global',
     confirm: 'per-call',
     exposure: 'OPEN',
+    backend: 'renderer'
+  },
+  {
+    op: 'se.editor.quoteSelection',
+    group: 'C',
+    class: 'W',
+    scope: 'project',
+    confirm: 'per-call',
+    exposure: 'OPEN',
+    backend: 'renderer'
+  },
+  {
+    op: 'se.settings.terminalClipboard',
+    group: 'C',
+    class: 'W',
+    scope: 'profile',
+    confirm: 'grant',
+    exposure: 'OPEN',
+    backend: 'renderer'
+  },
+  {
+    op: 'se.settings.terminalBackground',
+    group: 'C',
+    class: 'W',
+    scope: 'profile',
+    confirm: 'grant',
+    exposure: 'OPEN-REDACTED',
     backend: 'renderer'
   },
   {
@@ -751,7 +779,10 @@ const ALLOWED_SETTINGS_KEYS = new Set<keyof AppSettings>([
   'terminalUrlOpenMode',
   'externalFileDefaultProjectId',
   'externalFileOpenTarget',
-  'terminalFileOpenTarget'
+  'terminalFileOpenTarget',
+  'shellIntegration',
+  'tabBarPosition',
+  'vimMode'
 ])
 
 const ALLOWED_CONTEXT_BAR_KEYS = new Set<keyof ContextBarSettings>([
@@ -2317,6 +2348,28 @@ export async function handleHostGatewayRequest(
       }
 
       const opParams = asRecord(input.params)
+      // Desktop-only preference: a plugin may not acquire an assertion itself.
+      if (desktop && canonicalOp === 'se.system.setAgentSleepPrevention') {
+        if (typeof opParams.active !== 'boolean') {
+          return {
+            success: false,
+            code: 'CAPABILITY_INVALID_PARAMS',
+            error: 'Expected active boolean'
+          }
+        }
+        const auth = await invokeCommand<JsonValue>('plugin_host_authorize_renderer_op', {
+          payload: { pluginId: session.pluginId, op: canonicalOp }
+        })
+        if (!auth.success) return auth
+        if (asRecord(auth.data).authorized !== true) {
+          return { success: false, code: 'CAPABILITY_FORBIDDEN', error: 'Not authorized' }
+        }
+        useAppSettingsStore.getState().updateSetting('desktopPreventSleep', opParams.active)
+        return {
+          success: true,
+          data: { op: canonicalOp, exposure: 'OPEN', data: { active: opParams.active } }
+        }
+      }
       const rendererDescriptor = RENDERER_GROUP_C_BY_OP.get(canonicalOp)
 
       // Route Group C renderer-owned capabilities through authorization + store execution.
@@ -2324,8 +2377,9 @@ export async function handleHostGatewayRequest(
         // Bind implicit project scope before an asynchronous authorization/confirmation.
         const canvasOp = canonicalOp.startsWith('se.workspace.layout.')
         const lspOp = canonicalOp.startsWith('se.lsp.')
+        const workbenchOp = WORKBENCH_OPS.has(canonicalOp)
         const activeProject =
-          canvasOp || lspOp ? useProjectStore.getState().activeProjectId : undefined
+          canvasOp || lspOp || workbenchOp ? useProjectStore.getState().activeProjectId : undefined
         const spatial = canvasOp ? getSpatialCanvasAdapter() : undefined
         let confirmationToken: string | undefined
         if (desktop) {
@@ -2355,7 +2409,7 @@ export async function handleHostGatewayRequest(
             })
           }
           if (!auth.success) return auth
-          if ((canvasOp || lspOp) && asRecord(auth.data).authorized !== true) {
+          if ((canvasOp || lspOp || workbenchOp) && asRecord(auth.data).authorized !== true) {
             return {
               success: false,
               code: 'CAPABILITY_FORBIDDEN',
@@ -2387,7 +2441,9 @@ export async function handleHostGatewayRequest(
         }
         const result = lspOp
           ? await executeLsp(canonicalOp, opParams, activeProject)
-          : executeRendererCapability(canonicalOp, opParams)
+          : workbenchOp
+            ? await executeWorkbench(canonicalOp, opParams, activeProject)
+            : executeRendererCapability(canonicalOp, opParams)
         if (!result.success) return result
         return {
           success: true,

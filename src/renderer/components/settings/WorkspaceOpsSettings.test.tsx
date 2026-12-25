@@ -305,6 +305,38 @@ describe('WorkspaceOpsSettings', () => {
     await waitFor(() => expect(mocks.addAgentAccount).toHaveBeenCalled())
   })
 
+  it('shows a remote fix only for the failed stage', async () => {
+    mocks.runDoctor.mockResolvedValueOnce({
+      success: true,
+      data: {
+        checks: [
+          {
+            id: 'remote.quic',
+            category: 'remote',
+            status: 'fail',
+            label: 'QUIC',
+            detail: 'Check timed out',
+            remediation: 'Allow UDP'
+          },
+          {
+            id: 'remote.login',
+            category: 'remote',
+            status: 'skip',
+            label: 'Login',
+            detail: 'Skipped after an earlier failure'
+          }
+        ],
+        summary: { total: 2, passed: 0, failed: 1, warnings: 0, skipped: 1, healthy: false }
+      }
+    })
+    render(<WorkspaceOpsSettings />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run Doctor' }))
+    expect(await screen.findByText('UDP / QUIC')).toBeInTheDocument()
+    expect(screen.getByText(/Allow UDP/)).toBeInTheDocument()
+    expect(screen.getByText('Skipped after an earlier failure')).toBeInTheDocument()
+    expect(screen.queryByText(/Pair again/)).not.toBeInTheDocument()
+  })
+
   it('runs Environment Doctor and shows remediation hints', async () => {
     render(<WorkspaceOpsSettings />)
 

@@ -136,6 +136,16 @@ describe('CodeEditor', () => {
     expect(mockScrollToLine).not.toHaveBeenCalled()
   })
 
+  it('uses the requested CLI column even when the editor is already mounted', () => {
+    render(<CodeEditor {...defaultProps} />)
+    window.dispatchEvent(
+      new CustomEvent(EDITOR_REVEAL_LINE_EVENT, {
+        detail: { filePath: '/project/src/example.ts', lineNumber: 12, column: 5 }
+      })
+    )
+    expect(mockScrollToLine).toHaveBeenCalledWith(12, undefined, 5)
+  })
+
   it('still reveals lines for explicit reveal events', () => {
     render(
       <CodeEditor

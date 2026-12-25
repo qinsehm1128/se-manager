@@ -21,7 +21,7 @@ async function reveal({ path, line, character }: Definition) {
     showOpenedFile(path)
     store.setViewMode(path, 'code')
     store.updateCursorPosition(path, line + 1, character + 1)
-    const detail = { filePath: path, lineNumber: line + 1, character }
+    const detail = { filePath: path, lineNumber: line + 1, column: character + 1 }
     ;(window as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL] = detail
     window.dispatchEvent(new CustomEvent(EDITOR_REVEAL_LINE_EVENT, { detail }))
   } catch {

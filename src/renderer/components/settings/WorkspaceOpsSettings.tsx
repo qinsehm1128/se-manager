@@ -835,7 +835,9 @@ export function WorkspaceOpsSettings(): React.JSX.Element {
                   <div className="flex min-w-0 items-center gap-2">
                     <DoctorStatusIcon status={check.status} />
                     <span className="truncate text-xs font-medium text-foreground">
-                      {check.label}
+                      {check.category === 'remote'
+                        ? tSettings(`workspaceOps.doctor.${check.id}.label`, check.label)
+                        : check.label}
                     </span>
                   </div>
                   <span className="shrink-0 font-mono text-3xs uppercase text-muted-foreground">
@@ -848,9 +850,17 @@ export function WorkspaceOpsSettings(): React.JSX.Element {
                           : tSettings('workspaceOps.doctor.statusSkip')}
                   </span>
                 </div>
-                <p className="pl-5 text-2xs text-muted-foreground">{check.detail}</p>
+                <p className="pl-5 text-2xs text-muted-foreground">
+                  {check.category === 'remote'
+                    ? tSettings(`workspaceOps.doctor.details.${check.detail}`, check.detail)
+                    : check.detail}
+                </p>
                 {check.remediation ? (
-                  <p className="pl-5 text-2xs text-warning">{check.remediation}</p>
+                  <p className="pl-5 text-2xs text-warning">
+                    {check.category === 'remote'
+                      ? tSettings(`workspaceOps.doctor.${check.id}.fix`, check.remediation)
+                      : check.remediation}
+                  </p>
                 ) : null}
               </div>
             ))}

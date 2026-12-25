@@ -290,6 +290,38 @@ jobs:
       - name: Verify production Ghostty passive linkage
         run: python3 scripts/release/verify-ghostty-passive-link.py --cargo-target-dir src-tauri/target
 
+      - name: Verify Windows installer contains termul.exe
+        if: startsWith(matrix.platform, 'windows-')
+        shell: pwsh
+        run: |
+          $dir = 'src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis'
+          $setup = @(Get-ChildItem "$dir/*.exe")
+          if ($setup.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $listing = & 7z l -slt $setup[0].FullName
+          if ($LASTEXITCODE -ne 0 -or !($listing -match '^Path = (.*[\\/])?termul\.exe$')) {
+            throw 'Missing termul.exe in the NSIS installer'
+          }
+
+      - name: Verify termul CLI is bundled
+        if: startsWith(matrix.platform, 'macos-')
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=("src-tauri/target/$RUST_TARGET/release/bundle/macos"/*.app)
+          if [[ "${#apps[@]}" -ne 1 ]]; then
+            echo "Expected exactly one macOS app bundle." >&2
+            exit 1
+          fi
+          termul="${apps[0]}/Contents/MacOS/termul"
+          if [[ ! -f "$termul" || ! -x "$termul" ]]; then
+            echo "termul CLI is missing from ${apps[0]}: $termul" >&2
+            exit 1
+          fi
+          file "$termul"
+
       - name: Persist Tauri artifact paths
         shell: bash
         env:

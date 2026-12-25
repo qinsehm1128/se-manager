@@ -29,7 +29,7 @@ use tokio::task::spawn_blocking;
 use crate::agent_accounts::{
     AccountListSnapshot, AccountManager, AddAccountInput, AgentAccountProfile, AgentProvider,
 };
-use crate::doctor::{run_doctor, DoctorOptions, DoctorReport};
+use crate::doctor::{run_for_host, DoctorOptions, DoctorReport};
 use crate::github::{
     check_gh_availability, fetch_work_item_metadata, get_branch_pr_status, parse_work_item_url,
     toggle_pr_auto_merge, AutoMergeResult, BranchPrStatus, GhAvailability, GhBridgeResponse,
@@ -696,6 +696,7 @@ pub async fn accounts_rotate(
 
 pub async fn doctor_run(
     State(state): State<AppState>,
+    principal: Option<Extension<crate::web::auth::RemotePrincipal>>,
     Json(mut options): Json<DoctorOptions>,
 ) -> impl IntoResponse {
     if let Some(ref raw_path) = options.project_path {
@@ -704,19 +705,11 @@ pub async fn doctor_run(
             Err(resp) => return resp,
         }
     }
-    // Resolve app_data_dir on the request thread so `brand::canonical()` stays thread-local safe.
-    if options.app_data_dir.is_none() {
-        let workspace_dir = crate::brand::canonical().workspace_dir;
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            options.app_data_dir = Some(
-                PathBuf::from(home)
-                    .join(workspace_dir)
-                    .to_string_lossy()
-                    .to_string(),
-            );
-        }
-    }
-    let body = match spawn_blocking(move || run_doctor(&options)).await {
+    // Never use a client-supplied directory for relay discovery.
+    options.app_data_dir = None;
+    let authenticated = principal.is_some();
+    tracing::info!(authenticated, "running host diagnostics");
+    let body = match spawn_blocking(move || run_for_host(&options, Some(authenticated))).await {
         Ok(report) => IpcBody::ok(report),
         Err(e) => IpcBody::<DoctorReport>::err(e.to_string(), "DOCTOR_FAILED"),
     };

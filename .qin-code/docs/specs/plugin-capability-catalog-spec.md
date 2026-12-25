@@ -29,14 +29,14 @@ artifact: {"work_id":null,"created_by_session":"session_lizard_1794024668506_6ff
 
 ### 统计
 
-当前目录修订 `2026-12-15.canvas.v2`（桌面 Rust 与共享画布渲染端；未安装空间适配器的旧渲染端回退仍报告 `2026-12-15.canvas.v1`）。下表按 `src-tauri/src/plugin_capability_registry.rs` 的规范 op 统计，不重复计算别名。共 514 项可调用；Group A / B / C 分别登记 261 / 150 / 140 项，含 4 项 Group C 画布能力。本次原位扩展容器几何、移动和整理，无新增规范 op。
+当前目录修订 `2026-12-26.workbench.v1`（桌面 Rust 注册表）；渲染端回退目录仍报告画布契约修订 `2026-12-15.canvas.v2`，未安装空间适配器时为 `2026-12-15.canvas.v1`。下表按 `src-tauri/src/plugin_capability_registry.rs` 的规范 op 统计，不重复计算别名。共 540 项可调用；Group A / B / C 分别登记 263 / 161 / 155 项。
 
 | 来源 | 总数 | OPEN | OPEN-REDACTED | SECRET-EXCLUDED | INTERNAL |
 |---|---|---|---|---|---|
-| Rust 注册表（含 renderer 与事件） | 551 | 495 | 19 | 17 | 20 |
-| 其中：渲染端回退目录 `RENDERER_GROUP_C_CATALOG` | 55 | 55 | 0 | 0 | 0 |
+| Rust 注册表（含 renderer 与事件） | 579 | 519 | 21 | 17 | 22 |
+| 其中：渲染端回退目录 `RENDERER_GROUP_C_CATALOG` | 62 | 61 | 1 | 0 | 0 |
 
-Tauri 命令覆盖单独核对：`check_catalog.py` 对 `generate_handler!` 去重后统计到 403 条命令，未分类 0 条。命令、规范 op 与分域表行不是一一对应关系，不相加。
+Tauri 命令覆盖单独核对：`check_catalog.py` 对 `generate_handler!` 去重后统计到 422 条命令，未分类 0 条。命令、规范 op 与分域表行不是一一对应关系，不相加。
 
 各部分的范围：
 - A：Agent、会话、对话、记忆、Skills、定时任务、AI 渠道、MCP、远程访问、插件；
@@ -92,6 +92,7 @@ Conventions: `confirm=none` (read or harmless), `grant` (install-time grant is e
 | se.plugins.processControl | plugin_process_control `plugin_commands.rs:327`; POST /plugins/processes/control (`web/plugins_api.rs`) | D | pluginSelf | per-call | OPEN | in `{processId, action}`; stops/starts a plugin host process |
 | se.plugins.list | plugin_list `plugin_commands.rs:33`; GET /plugins (`web/plugins_api.rs`) | R | global | none | OPEN | out `PluginSnapshot` (plugins, enabled, Core connection) |
 | se.plugins.install | plugin_install `plugin_commands.rs:51`; POST /plugins/install (`web/plugins_api.rs`) | W | global | per-call | OPEN | in `InstallRequest{source}`; loads third-party native code; network + disk |
+| se.plugins.installGit | plugin_install_git `plugin_commands.rs:60`; POST /plugins/install-git (`web/plugins_api.rs`) | W | global | per-call | OPEN | in `{url, gitRef?}`; accepts only https/ssh, shallow-clones with timeout/size limits, records commit; never executes repository build scripts |
 | se.plugins.setEnabled | plugin_set_enabled `plugin_commands.rs:52`; POST /plugins/enabled (`web/plugins_api.rs`) | W | global | grant | OPEN | in `{pluginId, enabled}`; out `PluginInfo` |
 | se.plugins.reload | plugin_reload `plugin_commands.rs:58`; POST /plugins/reload (`web/plugins_api.rs`) | W | global | grant | OPEN | in `{pluginId}`; restarts the plugin, out `PluginInfo` |
 | se.plugins.uninstall | plugin_uninstall `plugin_commands.rs:59`; POST /plugins/uninstall (`web/plugins_api.rs`) | D | global | per-call | OPEN | in `{pluginId}`; out `UninstallResult`; deletes installed files |
@@ -537,14 +538,14 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 
 | op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
 |---|---|---|---|---|---|---|
-| se.fs.writeChecked | fs_write_checked — fs_checked_write.rs; HTTP `POST /fs/write` — web/fs_api.rs | D | global | per-call | OPEN | `(path, expectedContent, content)` → `()` or FILE_CHANGED. Main window FS scope or loopback-only HTTP (`{path,checked:{expectedContent,content}}`); no plugin project fence. Editor pauses auto-save on conflict until manual resolution. |
+| se.fs.writeChecked | fs_write_checked — fs_checked_write.rs; HTTP `POST /fs/write` — web/fs_api.rs | D | global | per-call | OPEN | `(path, expectedContent, content)` → `()` or FILE_CHANGED. Main window FS scope or loopback-only HTTP (`{path,checked:{expectedContent,content}}`). Plugin gateway: authorized project roots only, content ≤2 MiB. Editor pauses auto-save on conflict until manual resolution. |
 | se.fs.copyEntries | fs_copy_entries — fs_copy.rs:117 | W | global | none | OPEN | `(sources[], targetDir)` → created paths. Never overwrites (adds " copy", " copy 2"). Arbitrary paths, blocking copy. |
 | se.fs.watch | fs_watcher_set_roots — fs_watcher.rs:617 | W | project | none | OPEN | `(roots[])` → `()`; restarts the watcher. Excludes node_modules/target/dist/__pycache__/`.git/{objects,refs,…}`. |
 | se.fs.watch (covered) | fs_watcher_subscribe — fs_watcher.rs:608 | W | project | none | INTERNAL | `Channel<Vec<FileChangeEvent>>` install — single process-wide sink (last subscriber wins). |
 | se.fs.readAttachmentBytes | read_attachment_bytes — commands.rs:391 | R | global | none | OPEN | `(path)` → raw `ArrayBuffer`. Absolute path, must exist, image extension, ≤10 MB. No project fence. |
 | se.fs.readImagePreview | read_image_preview — file_preview.rs; HTTP `GET /api/fs/image` — web/fs_api.rs, web/router.rs | R | global (desktop); project (remote HTTP) | none | OPEN | `{path}` → raw `ArrayBuffer` (Tauri) / image bytes (HTTP), ≤20 MiB with bounded read, canonical regular files only; extension + signature allowlist, accurate raster MIME and HTTP `nosniff`/`no-store`. No HTML/SVG, no system conversion; TIFF/HEIC/HEIF return `UNSUPPORTED_IMAGE_FORMAT` (never text fallback), JFIF uses JPEG and APNG uses PNG MIME/signature validation. Remote HTTP uses provenance + canonical `check_project_boundary`, including symlink escapes; loopback preserves `/fs/read` trusted-local parity. Desktop direct IPC preserves existing arbitrary-file read parity (no project/plugin grant enforcement); **not** a granted-scope confinement guarantee. No events or persistent state; no asset-scope or CSP expansion. Renderer uses bounded MIME-specific `data:` image sources on desktop (existing `img-src` policy) and owned, abort/dispose-revoked `blob:` sources on web. HTTP `/api/fs/info` shares `/fs/read` read-only provenance/boundary policy rather than unconditional loopback-only denial. |
 | se.fs.readDataPage | read_data_page — db_browser.rs; HTTP `GET /fs/data` (`GET /api/fs/data`) — web/fs_api.rs, web/router.rs | R | global (desktop); project (remote HTTP) | none | OPEN | `{path, table?, offset?, limit?, sort?, descending?, filter?}` → one page (≤500 rows, about 4 MiB) of a SQLite (`.db/.db3/.sqlite/.sqlite3`), CSV/TSV or JSON Lines file. Read-only connection with `query_only` and untrusted schema; no caller SQL; queries stop after 10 s. CSV/JSON Lines load at most 64 MiB (`partial` says so). Remote HTTP uses provenance + canonical `check_project_boundary`, including symlink escapes. No events or persistent state. |
-| se.fs.readPdfPreview | read_pdf_preview — document_preview.rs; HTTP `GET /fs/pdf` — web/fs_api.rs, web/router.rs | R | global (desktop); project (remote HTTP) | none | OPEN | `{path}` → raw `ArrayBuffer` (Tauri) / `application/pdf` bytes (HTTP), ≤50 MiB bounded read, canonical regular `.pdf` only with `%PDF-` signature validation and sensitive-path denylist; remote HTTP enforces `check_project_boundary`. |
+| se.fs.readPdfPreview | read_pdf_preview — document_preview.rs; HTTP `GET /fs/pdf` — web/fs_api.rs, web/router.rs | R | global (desktop); project (remote HTTP) | none | OPEN | `{path}` → raw `ArrayBuffer` (Tauri) / `application/pdf` bytes (HTTP), ≤50 MiB bounded read, canonical regular `.pdf` only with `%PDF-` signature validation and sensitive-path denylist; remote HTTP enforces `check_project_boundary`. No plugin gateway adapter yet: plugins get `CAPABILITY_UNAVAILABLE`. |
 | se.fs.listArchiveEntries | list_archive_entries — document_preview.rs; HTTP `GET /fs/archive/entries` — web/fs_api.rs, web/router.rs | R | global (desktop); project (remote HTTP) | none | OPEN | `{path}` → `ArchiveListing` (`zip`/`tar`/`tar.gz`/`tgz`) read strictly in memory (never extracts to disk); enforces file/entry-count/single-entry/total/gzip-stream anti-bomb limits and `check_project_boundary` on remote HTTP; entry paths with `..` are marked and returned as plain text only. |
 | se.fs.readArchiveEntry | read_archive_entry — document_preview.rs; HTTP `GET /fs/archive/entry` — web/fs_api.rs, web/router.rs | R | global (desktop); project (remote HTTP) | none | OPEN | `{path, entryPath}` → `ArchiveEntryPreview` (≤512 KiB UTF-8 text entry read strictly in memory; rejects binary/directory/encrypted/oversized entries); enforces anti-bomb limits and `check_project_boundary` on remote HTTP. |
 | se.fs.readAssetPreview | HTTP `GET /fs/asset` (`GET /api/fs/asset`) — web/fs_api.rs, web/router.rs | R | project (remote HTTP); global (loopback) | none | OPEN | `{path}` → raw file bytes up to 16 MiB with accurate extension-inferred `Content-Type` (`text/html`, `text/css`, `application/javascript`, images, fonts, etc.), `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. Registered under `RemoteRouteClass::Fs` (`view` scope) and enforces canonical `check_project_boundary` (rejecting traversal and symlink escapes) for remote HTML preview & sibling relative assets on iOS/Web. |
@@ -601,6 +602,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 
 | event id | source emit (file:line) | payload summary | rate | scope |
 |---|---|---|---|---|
+| se.events.quickTerminalGlobalHotkey | desktop_capabilities/hotkey.rs (`quick-terminal:global-hotkey`) | main window only; desktop plugin topic `shortcuts.quickTerminal`, empty payload, no key data | once per press | global |
 | se.events.terminalOutput | Channel, not app-emit: commands.rs:444 (spawn), 973 (resume), 1114 (attach), 1247 (watch) | raw PTY bytes (`ArrayBuffer`), seq-ordered with ring replay | **very high** (unbounded bytes) — needs explicit subscribe + backpressure/throttle | terminal |
 | se.events.terminalExit | terminal_events.rs:195 (`"terminal-exit"`) | `{id, exitCode, signal}` | low (once per PTY) | terminal |
 | se.events.terminalLongCommandFinished | terminal_events.rs (`"terminal-long-command-finished"`, Web `long_command_finished`) | `{terminalId, exitCode, durationMs}`; live only, no command or output | low (>10s) | terminal |
@@ -635,6 +637,14 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 | **total** | **116** |
 
 Class totals: R 38 · W 68 · D 8 · SEC 2. Confirm: per-call 16 · grant 9 · none 91.
+
+#### Desktop capabilities added by platform settings
+
+| op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
+|---|---|---|---|---|---|---|
+| se.system.desktopCapabilitiesState | desktop_capabilities_state `desktop_capabilities.rs:18` | R | global | none | OPEN-REDACTED | Returns agentSleepSupported, agentSleepPrevention (held), quickTerminalGlobalHotkey. Desktop only, web unavailable. Login startup uses the OS autostart plugin, not a persisted setting. |
+| se.system.setAgentSleepPrevention | renderer desktopPreventSleep; internal lease set_agent_sleep_prevention `desktop_capabilities.rs:30` | W | global | grant | OPEN | `{active:boolean}` sets desktop preference only. Guard renews a 120s idle-system lease during ACP/terminal agent work; macOS/Windows only. Linux reports AGENT_SLEEP_UNSUPPORTED, web unavailable. |
+| se.system.setQuickTerminalGlobalHotkey | set_quick_terminal_global_hotkey `desktop_capabilities.rs:38` | W | global | grant | OPEN | `{shortcut:string|null}` replaces live registration or clears; conflicts preserve old key. Settings save desktopQuickTerminalHotkey for startup. Desktop only, web unavailable. |
 
 #### Could not locate / negative results
 
@@ -811,10 +821,10 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | settings.get | app-settings-store.ts:14 (+ `settings` :6) | R | settings/app doc | none | OPEN | renderer | Single settings blob. |
 | settings.set | app-settings-store.ts:25 (`updateSettings`) / :20 (`updateSetting`) | W | settings/app doc | none | OPEN | renderer | Field-whitelisted patch (includes `tabBarPosition`: `'top' \| 'left'`, default `'top'`). |
 | settings.reset | app-settings-store.ts:30 | W | settings/app doc | per-call | OPEN | renderer | Whole-blob revert to defaults. |
-| se.settings.terminalClipboard | types/settings.ts `confirmMultilinePaste`, `copyOnSelect`, `allowOsc52` | R/W | profile | grant | OPEN | renderer | Boolean preferences only, defaults true/false/false. OSC 52 is write-only, focused terminal, ≤64 KiB; clipboard contents never exposed. |
+| se.settings.terminalClipboard | types/settings.ts `confirmMultilinePaste`, `copyOnSelect`, `allowOsc52` | R/W | profile | grant | OPEN | renderer | Any subset of the three keys, `{}` reads; returns all three. Boolean preferences only, defaults true/false/false. OSC 52 is write-only, focused terminal, ≤64 KiB; clipboard contents never exposed. |
 | theme.set | theme-picker-store.ts:15-58 (`applyColorTheme` :47, :53) + hooks/use-color-theme.ts:19-44 | W | theme selection | none | OPEN | renderer | Resolves light/dark effective id. |
 | theme.list | theme-picker-store.ts:4-14 (state) | R | theme catalog | none | OPEN | renderer | Built-ins plus custom list. |
-| se.settings.terminalBackground | types/settings.ts `terminalBackground`, `terminalBackgroundOpacity`; terminal-background.ts `themes/terminal-background` | R/W | profile | grant | OPEN-REDACTED | renderer | Revision/null and opacity 0–25%; bounded static JPEG stored separately via persistenceApi on desktop and web. Project configured state only, no image data or file path. Uses DOM while active. |
+| se.settings.terminalBackground | types/settings.ts `terminalBackground`, `terminalBackgroundOpacity`; terminal-background.ts `themes/terminal-background` | R/W | profile | grant | OPEN-REDACTED | renderer | Revision/null and opacity 0–25%; bounded static JPEG stored separately via persistenceApi on desktop and web. `{opacity?,clear?:true}` → `{configured,opacity}`; plugins cannot set an image. Project configured state only, no image data, revision or file path. Uses DOM while active. |
 | theme.custom.write | lib/persistence-api.ts:26 (`themes/custom`) | W | themes/custom doc | per-call | OPEN | renderer | Import/delete a user theme rewrites the list; validate the token schema before writing. `dark.terminal` optionally holds the 16 exact ANSI colors plus `cursor`. The app also imports Ghostty and Alacritty schemes. |
 | shortcuts.set | keyboard-shortcuts-store.ts:45 (`updateShortcut`) | W | shortcuts doc | none | OPEN | renderer | Single binding override or unbind (`""`) across all 61 categorized built-in actions (`ShortcutCategory`) and plugin shortcuts. |
 | shortcuts.reset | keyboard-shortcuts-store.ts:46 / :47 | W | shortcuts doc | none | OPEN | renderer | One or all. |
@@ -848,7 +858,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | op id | source | class | scope | confirm | exposure | provider | notes |
 |---|---|---|---|---|---|---|---|
 | se.lsp.configure | LanguageServers.tsx + types/settings.ts + lsp-capability.ts | W | global | per-call | OPEN | renderer | `{enabled}` toggles `languageServers`, default off. `se.lsp.request` projects only diagnostics/hover/completion/definition on active-project bound editors; no arbitrary command, flags or buffer substitution. |
-| se.editor.quoteSelection | SelectionDraftMenu.tsx + DiffSelectionDraft.tsx + SendToAgentMenu.tsx | W | project | per-call | OPEN | renderer | Selected editor text or Git rows → relative path, line range and fenced code in an existing same-project chat draft or tracked agent terminal with bracketed paste. Reuses draft append/terminal write; no submit. |
+| se.editor.quoteSelection | workbench-capability.ts + SelectionDraftMenu.tsx + DiffSelectionDraft.tsx + SendToAgentMenu.tsx | W | project | per-call | OPEN | renderer | Plugins pass `{targetId,path,start,end}`: whole lines of a file open in the active project. Selected editor text or Git rows → relative path, line range and fenced code in an existing same-project chat draft or tracked agent terminal with bracketed paste. Reuses draft append/terminal write; no submit. |
 | editor.open_file | editor-store.ts:118 (sig :97, action :488) | R/W | one file in editor | none | OPEN | renderer | Reads via fs_* (A/B) and opens a tab; path checks belong to fs.read. |
 | workspace.open_processes | workspace-store.ts (`addProcessesTab`) | W | one tab per window | none | OPEN | renderer | Opens or focuses the task manager tab; persisted with the pane layout. |
 | editor.open_board | task-board.ts (`openBoardFile` / `openTaskBoard`), workspace-store.ts (`addBoardTab`) | R/W | one Markdown file in editor | none | OPEN | renderer | Shows a Markdown task file as a board tab over the same editor buffer; `openTaskBoard` creates `TODO.md` only when the folder listing proves it absent. Path checks belong to fs.read / fs.write. |
@@ -1077,7 +1087,9 @@ bridge 的独立 token 不是外部 MCP bearer，也不是插件授权令牌。H
 | se.agentAccounts.setActive | agent_accounts_set_active — worktree_ops_commands.rs; POST /agent-accounts/active | W | profile | grant | OPEN | Local operator only; switches active account profile for provider and returns updated snapshot. |
 | se.agentAccounts.markRateLimited | agent_accounts_mark_rate_limited — worktree_ops_commands.rs; POST /agent-accounts/rate-limit | W | profile | grant | OPEN | Local operator only; marks cooldown window on a rate-limited profile. |
 | se.agentAccounts.rotate | agent_accounts_rotate — worktree_ops_commands.rs; POST /agent-accounts/rotate | W | profile | grant | OPEN | Local operator only; rotates active provider profile to the next non-rate-limited account. |
-| se.doctor.run | doctor_run — worktree_ops_commands.rs; POST /doctor/run | R | profile | none | OPEN | Bounded non-blocking workspace environment diagnostics (git, toolchains, CLI readiness, disk space, hooks, remote config). Never returns credentials. |
+| se.system.installTermulCli | install_termul_cli — cli/install.rs:33 | W | profile | per-call | OPEN | Desktop only: no arguments; install bundled CLI to a fixed user bin without replacement, return path, directory and PATH membership. No remote install (web host unavailable). |
+| se.terminal.completeCliCapture | cli_complete_capture — cli/desktop.rs | R | terminal | none | INTERNAL | Main window replies to a one-shot `se:cli-capture` request for a live registered project PTY (se.terminal.screenRead); no broadcast of terminal text. Desktop `se:cli-open-file` requests editor navigation within a registered project. Private CLI bridge credentials excluded. |
+| se.doctor.run | doctor_run — worktree_ops_commands.rs; POST /doctor/run | R | profile | none | OPEN | Bounded diagnostics: git, toolchains, CLI readiness, disk, hooks, remote address/service/tunnel/relay/QUIC/host identity/login. Remote targets host-owned; dependent checks skip, failures include remediation. No credentials, pins or raw errors. |
 | se.github.status | github_status — worktree_ops_commands.rs; GET /github/status | R | profile | none | OPEN | Checks local `gh` CLI availability and auth boolean; never returns OAuth tokens. |
 | se.github.parseUrl | github_parse_url — worktree_ops_commands.rs; POST /github/parse-url | R | global | none | OPEN | Pure string parser turning GitHub/GitLab/Linear/Jira URLs into sanitized branch/worktree suggestions. |
 | se.github.workItem | github_work_item — worktree_ops_commands.rs; POST /github/work-item | R | project | none | OPEN | Fetches Issue/PR metadata via local `gh` CLI (graceful unavailable state if `gh` absent). |

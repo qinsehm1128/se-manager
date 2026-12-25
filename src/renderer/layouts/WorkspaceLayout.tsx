@@ -81,6 +81,7 @@ import {
   waitForPendingAppSettingsPersistence
 } from '@/hooks/use-app-settings'
 import { useAttentionBridge } from '@/hooks/use-attention-bridge'
+import { useCliOpenFile } from '@/hooks/use-cli-open-file'
 import {
   useAllCommandHistory,
   useCommandHistory,
@@ -1957,6 +1958,9 @@ export default function WorkspaceLayout(): React.JSX.Element {
       unlisten?.()
     }
   }, [navigate, activateProject])
+
+  // Desktop host: `termul open PATH[:LINE[:COLUMN]]` asks the workspace to show a file.
+  useCliOpenFile({ activateProject, navigate, pathRef: locationPathRef })
 
   // Entering a project (sidebar click or startup with a restored active project)
   // always lands in the regular project workspace: leave the independent

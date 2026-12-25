@@ -336,9 +336,15 @@ pub fn focus_main_window(app: &AppHandle) {
         );
         return;
     };
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
+    for (step, result) in [
+        ("show", window.show()),
+        ("unminimize", window.unminimize()),
+        ("focus", window.set_focus()),
+    ] {
+        if let Err(error) = result {
+            log::warn!("operation=focus_main_window step={step} error={error}");
+        }
+    }
 }
 
 #[cfg(test)]

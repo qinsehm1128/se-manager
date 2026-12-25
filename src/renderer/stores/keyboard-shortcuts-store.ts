@@ -516,13 +516,14 @@ export function normalizeKeyEvent(e: KeyboardEvent): string {
 }
 
 // Helper: Format a key combination for display
-export function formatKeyForDisplay(key: string): string {
+export function formatKeyForDisplay(key: string, physicalModifiers = false): string {
   if (!key) return ''
 
   const parts = key.split('+')
   // On macOS a lone ctrl modifier is matched as ⌘ (⌃ stays with the shell),
   // so show the key that actually fires the shortcut.
-  const primaryIsCmd = isMac && parts.includes('ctrl') && !parts.includes('cmd')
+  const primaryIsCmd =
+    !physicalModifiers && isMac && parts.includes('ctrl') && !parts.includes('cmd')
 
   return parts
     .map((part) => {

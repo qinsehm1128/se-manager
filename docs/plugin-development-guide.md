@@ -2,9 +2,9 @@
 
 | 元信息 | 当前值 |
 |---|---|
-| **文档版本** | **`v1.6.0`** |
+| **文档版本** | **`v1.10.0`** |
 | **适用宿主版本** | `Se Manager v0.19.5+`（插件 ABI `v1`） |
-| **能力目录修订** | `2026-12-15.canvas.v2`（Rust 注册表与共享画布 Group C 目录） |
+| **能力目录修订** | `2026-12-26.workbench.v1`（Rust 注册表；渲染端回退目录为 `2026-12-15.canvas.v2`） |
 | **最后更新** | `2026-12-26` |
 
 > **适用读者**：从零设计、编写、打包、测试并上线 Se Manager 插件的 AI Agent 与开发者。  
@@ -16,6 +16,10 @@
 
 | 文档版本 | 日期 | 对应宿主版本 | 变更摘要 |
 |---|---|---|---|
+| `v1.10.0` | 2026-12-26 | `v0.20.0` | 新增可调用能力：`se.git.blame`、`se.fs.writeChecked`（`per-call`，内容与 `expectedContent` 不符时返回 `FILE_CHANGED`）、`se.fs.readDataPage`、`se.fs.listArchiveEntries`、`se.fs.readArchiveEntry`、`se.process.list`、`se.process.end`（`per-call`）、`se.editor.quoteSelection`（`per-call`，只写入草稿）、`se.settings.terminalClipboard`、`se.settings.terminalBackground`（只返回是否已设置与不透明度）。文件类能力限已授权项目根目录。`se.fs.readPdfPreview` 已登记，但插件网关尚未接通，调用返回 `CAPABILITY_UNAVAILABLE`。`se.settings.set` 增加 `shellIntegration`、`tabBarPosition`、`vimMode`。同步能力计数（579 项注册 / 540 项可调用）。 |
+| `v1.9.0` | 2026-12-26 | `v0.20.0` | 仅桌面：`se.system.desktopCapabilitiesState` 查询支持性、断言和热键；`se.system.setAgentSleepPrevention({active})` 更改偏好，实际断言由主界面按工作状态管理；`se.system.setQuickTerminalGlobalHotkey({shortcut})` 切换本次运行热键，`null` 清除。按下推送 `shortcuts.quickTerminal`，不含键值。 |
+| `v1.8.0` | 2026-12-26 | `v0.20.0` | 桌面端 `se.system.installTermulCli` 须逐次确认；无需参数，固定安装随包 CLI，不覆盖已有文件，返回 `path`、`directory`、`onPath`。远程不可用。 |
+| `v1.7.0` | 2026-12-26 | `v0.20.0` | 新增插件管理器从 `https://` / `ssh://` Git 地址浅克隆安装（可选分支/标签、超时与体积限制、提交号记录，不执行仓库脚本），以及本地开发目录插件的去抖热重载与损坏清单回退行为。 |
 | `v1.6.0` | 2026-12-26 | `v0.20.0` | 新增 `se.lsp.status`（本机安装状态）、`se.lsp.configure`（`{enabled}`）和 `se.lsp.request`。后两项逐次确认。查询仅接受当前项目已启用的编辑器文件 `{path,language,action,line,character}`，操作为 `diagnostics`（无需位置）、`hover`、`completion` 或 `definition`；行和 UTF-16 列从 0 起。不接受命令、参数或替代正文。 |
 | `v1.5.0` | 2026-12-26 | `v0.20.0` | 新增项目内替换 `se.search.replacePreview`（只读预览）与 `se.search.replaceApply`（`per-call`，按预览摘要写入）；`se.search.content` 支持 `options`（大小写、全字、正则、包含与排除路径）并返回匹配位置 `ranges`。新增 `se.editor.recentFiles`（只读最近文件）。同步能力计数（554 项注册 / 517 项可调用）。 |
 | `v1.4.0` | 2026-12-15 | `v0.19.12` | 共享画布限定活动项目，扩展 `canvas.get` 的 `container` 和 `frames.update` 的 `move` / `arrange`；`reset` 所有目标校验项目，新增裸别名。目录 `2026-12-15.canvas.v2`，规范操作数不变（§6.2.1）。 |
@@ -915,7 +919,7 @@ async function openContextMenu(e: React.MouseEvent, openDomFallback: () => void)
 
 ## 6. 全量非密钥宿主能力网关（`se.host`）与安全红线
 
-Se Manager 对插件奉行 **“除凭据与密钥外全部开放”** 的政策。单一权威注册表位于 `src-tauri/src/plugin_capability_registry.rs`（当前目录修订号 `CAPABILITY_CATALOG_REVISION = "2026-12-15.canvas.v2"`，共登记 **551** 条能力描述符，其中 **514** 条插件可调用：`495 OPEN` + `19 OPEN-REDACTED`；另有 `17 SECRET-EXCLUDED` 与 `20 INTERNAL` 永久拒绝）。Web / 离线回退只返回 `host-capability-router.ts` 中的 `RENDERER_GROUP_C_CATALOG` 子集，包含 §6.2.1 的终端画布能力。
+Se Manager 对插件奉行 **“除凭据与密钥外全部开放”** 的政策。单一权威注册表位于 `src-tauri/src/plugin_capability_registry.rs`（当前目录修订号 `CAPABILITY_CATALOG_REVISION = "2026-12-26.workbench.v1"`，共登记 **579** 条能力描述符，其中 **540** 条插件可调用：`519 OPEN` + `21 OPEN-REDACTED`；另有 `17 SECRET-EXCLUDED` 与 `22 INTERNAL` 永久拒绝）。Web / 离线回退只返回 `host-capability-router.ts` 中的 `RENDERER_GROUP_C_CATALOG` 子集，包含 §6.2.1 的终端画布能力。
 
 ### 6.1 三大核心 API：动态发现、调用与事件订阅
 
@@ -964,16 +968,16 @@ await sub.unsubscribe()
 ### 6.2 三组划分与按域代表性 `op` 速查表
 
 在 `plugin_capability_registry.rs` 中，能力按职责划分为三组：
-- **Group A（261 项）**：Agent / ACP / 对话 / 会话 / 记忆 / Skills / 定时任务 / AI 渠道 / MCP / 远控 / 插件自身 / 系统浏览器打开（如 `se.system.openFileInBrowser`）。
-- **Group B（152 项）**：终端 / 快捷终端 / Git / Worktree / 端口 / 文件系统与静态预览（含 `se.fs.previewFile`）/ 搜索 / 剪贴板 / SSH / SFTP / Tunnel。
-- **Group C（141 项）**：项目列表与分组 / 应用设置 / 主题 / 快捷键 / 布局与侧栏 / 浏览器标签 / Attention 通知中心 / 日志与系统（包含 67 条 `renderer` 后端的 Zustand 状态能力）。
+- **Group A（263 项）**：Agent / ACP / 对话 / 会话 / 记忆 / Skills / 定时任务 / AI 渠道 / MCP / 远控 / 插件自身 / 系统浏览器打开（如 `se.system.openFileInBrowser`）。
+- **Group B（161 项）**：终端 / 快捷终端 / Git / Worktree / 端口 / 文件系统与静态预览（含 `se.fs.previewFile`）/ 搜索 / 剪贴板 / SSH / SFTP / Tunnel。
+- **Group C（155 项）**：项目列表与分组 / 应用设置 / 主题 / 快捷键 / 布局与侧栏 / 浏览器标签 / Attention 通知中心 / 日志与系统（包含 75 条 `renderer` 后端的 Zustand 状态能力）。
 
 | 能力域 | 所属组 | 代表性 `op`（均已从注册表逐条核验） | 确认级别提示 |
 |---|---|---|---|
 | **项目与分组** | C | `se.projects.list`, `se.projects.active`, `se.projects.select`, `se.projects.create`, `se.projects.update`, `se.projects.archive`, `se.projects.delete` | 查询/切换 `none`；`delete` 为 `per-call` |
 | **终端与快捷终端** | B / C | `se.terminal.spawn`, `se.terminal.list`, `se.terminal.attach`, `se.terminal.resume`, `se.terminal.getCwd`, `se.terminal.getGitStatus`, `se.terminal.write`, `se.terminal.terminate`, `se.terminal.ui.select`, `se.quick.list`, `se.quick.create`, `se.quick.open` | 常规创建/读取 `none`；`write` / `terminate` / `quick.delete` 为 `per-call` |
-| **Git 与 Worktree** | B | `se.git.status`, `se.git.diff`, `se.git.stage`, `se.git.unstage`, `se.git.stageHunk`, `se.worktree.list`, `se.worktree.create`, `se.worktree.branches`, `se.worktree.checkDirty`, `se.worktree.remove` | 读写常规 `none`；`worktree.remove` / `removeAllManaged` 为 `per-call` |
-| **文件系统与搜索** | B / C | `se.fs.ls`, `se.fs.read`, `se.fs.info`, `se.fs.write`, `se.fs.delete`, `se.fs.watch`, `se.fs.copyEntries`, `se.search.content`, `se.search.fileNames`, `se.search.replacePreview`, `se.search.replaceApply`, `se.editor.openFile`, `se.editor.recentFiles`, `se.editor.floatingPreview`, `se.explorer.roots` | 读写单次上限 `2 MiB`；删除类与 `replaceApply` 为 `per-call` |
+| **Git 与 Worktree** | B | `se.git.status`, `se.git.diff`, `se.git.blame`, `se.git.stage`, `se.git.unstage`, `se.git.stageHunk`, `se.worktree.list`, `se.worktree.create`, `se.worktree.branches`, `se.worktree.checkDirty`, `se.worktree.remove` | 读写常规 `none`；`worktree.remove` / `removeAllManaged` 为 `per-call` |
+| **文件系统与搜索** | B / C | `se.fs.ls`, `se.fs.read`, `se.fs.info`, `se.fs.write`, `se.fs.writeChecked`, `se.fs.readDataPage`, `se.fs.listArchiveEntries`, `se.fs.readArchiveEntry`, `se.fs.delete`, `se.fs.watch`, `se.fs.copyEntries`, `se.search.content`, `se.search.fileNames`, `se.search.replacePreview`, `se.search.replaceApply`, `se.editor.openFile`, `se.editor.recentFiles`, `se.editor.floatingPreview`, `se.editor.quoteSelection`, `se.explorer.roots` | 读写单次上限 `2 MiB`；删除类、`replaceApply`、`writeChecked` 与 `quoteSelection` 为 `per-call` |
 | **ACP / 对话 / 会话** | A | `se.agents.list`, `se.agents.spawn`, `se.agents.kill`, `se.sessions.list`, `se.sessions.create`, `se.sessions.resume`, `se.conversations.list`, `se.conversations.get`, `se.agentChat.snapshot`, `se.agentChat.send`, `se.agentHooks.status` | 读 `none`；写/发送 `grant`；`agents.kill` / `agentHooks.confirm` 为 `per-call` |
 | **记忆 / Skills / 定时任务** | A | `se.memory.search`, `se.memory.globalSearch`, `se.skills.status`, `se.skills.sync`, `se.scheduled.list`, `se.scheduled.createDraft`, `se.scheduled.activate`, `se.usage.scan` | 读 `none`；写 `grant`；`scheduled.activate` 为 `per-call` |
 | **浏览器标签** | C | `se.browser.create`, `se.browser.navigate`, `se.browser.show`, `se.browser.hide`, `se.browser.resize`, `se.browser.destroy` | `none` |
@@ -1051,19 +1055,19 @@ await window.se.host.invoke('se.workspace.layout.reset', { target: 'canvas' })
 
 | 暴露级别 | 是否对插件可见 | 运行时行为 |
 |---|---|---|
-| `OPEN` | 是（498 项） | 正常开放，按 `confirm` 门控执行 |
-| `OPEN-REDACTED` | 是（19 项） | 返回前强制经过 `redact_capability_value` 递归脱敏：所有匹配 `token`/`secret`/`password`/`apiKey`/`privateKey`/`passphrase`/`authorization`/`bearer`/`cookie`/`credential`/`askpass`/`pairingCode`/`claim` 的字段被剥离并替换为布尔标记（如 `hasApiKey`、`hasToken`、`hasPrivateKey`）；`headers` / `env` 映射仅保留 `hasHeaders`/`headerKeys` 与 `hasEnv`/`envKeys`；URL 查询参数中敏感键替换为 `[REDACTED]` |
+| `OPEN` | 是（519 项） | 正常开放，按 `confirm` 门控执行 |
+| `OPEN-REDACTED` | 是（21 项） | 返回前强制经过 `redact_capability_value` 递归脱敏：所有匹配 `token`/`secret`/`password`/`apiKey`/`privateKey`/`passphrase`/`authorization`/`bearer`/`cookie`/`credential`/`askpass`/`pairingCode`/`claim` 的字段被剥离并替换为布尔标记（如 `hasApiKey`、`hasToken`、`hasPrivateKey`）；`headers` / `env` 映射仅保留 `hasHeaders`/`headerKeys` 与 `hasEnv`/`envKeys`；URL 查询参数中敏感键替换为 `[REDACTED]` |
 | `SECRET-EXCLUDED` | **否**（17 项登记 + 模式兜底） | **永久硬拦截**，无论是否传入确认令牌均 fail-closed 返回 **`CAPABILITY_SECRET_EXCLUDED`** |
-| `INTERNAL` | **否**（20 项） | 仅宿主内部 UI 通信使用，调用返回 **`CAPABILITY_FORBIDDEN`** |
+| `INTERNAL` | **否**（22 项） | 仅宿主内部 UI 通信使用，调用返回 **`CAPABILITY_FORBIDDEN`** |
 
 其他网关标准错误码（`src-tauri/src/plugin_capability_gateway.rs`）：
 `CAPABILITY_UNKNOWN`（未注册 op）、`CAPABILITY_CONFIRMATION_REQUIRED`（`per-call` 未获确认）、`CAPABILITY_INVALID_PARAMS`（参数非法）、`CAPABILITY_UNAVAILABLE`（依赖服务未就绪）、`CAPABILITY_EXECUTION_FAILED`（执行失败）、`CAPABILITY_RENDERER_REQUIRED`（Group C 能力需经渲染端路由）。
 
 #### 三级确认模型（`ConfirmLevel`，面向可调用能力）
 
-- **`none`（368 项）**：只读或低风险 UI 操作，直接执行。
-- **`grant`（71 项）**：常规变更（如发送对话、启动服务、同步配置），插件安装授权即允许。
-- **`per-call`（78 项）**：高危/破坏性操作（删除、终止终端、向终端写原始输入、强推、修改 MCP 配置、杀端口等），每次调用由主窗口弹出 `requestConfirm` 弹窗，经用户确认后由主窗口签发 60 秒单次有效 `confirmationToken` 方可执行。
+- **`none`（380 项）**：只读或低风险 UI 操作，直接执行。
+- **`grant`（75 项）**：常规变更（如发送对话、启动服务、同步配置），插件安装授权即允许。
+- **`per-call`（85 项）**：高危/破坏性操作（删除、终止终端、向终端写原始输入、强推、修改 MCP 配置、杀端口等），每次调用由主窗口弹出 `requestConfirm` 弹窗，经用户确认后由主窗口签发 60 秒单次有效 `confirmationToken` 方可执行。
 
 #### 永久硬拦截 `SECRET-EXCLUDED` 清单（9 大密钥域 / 17 条登记 op）
 

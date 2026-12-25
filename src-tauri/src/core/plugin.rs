@@ -653,6 +653,7 @@ async fn dispatch(
             encode(host.list().await?)
         }
         METHOD_INSTALL => encode(host.install(decode(params)?).await?),
+        METHOD_INSTALL_GIT => encode(host.install_git(decode(params)?).await?),
         METHOD_SET_ENABLED => encode(host.set_enabled(decode(params)?).await?),
         METHOD_RELOAD => encode(host.reload(decode(params)?).await?),
         METHOD_UNINSTALL => encode(host.uninstall(decode(params)?).await?),

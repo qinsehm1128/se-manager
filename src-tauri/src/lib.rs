@@ -15,6 +15,7 @@ pub mod cli;
 mod cli_session;
 mod commands;
 pub mod doctor;
+mod desktop_capabilities;
 pub mod github;
 pub mod plugin_capability_gateway;
 pub mod plugin_capability_registry;
@@ -3566,6 +3567,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
 
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_autostart::MacosLauncher;
+        builder = builder.plugin(
+            tauri_plugin_autostart::Builder::new()
+                .macos_launcher(MacosLauncher::LaunchAgent)
+                .build(),
+        );
+    }
+
     // MCP Bridge in all builds
     builder = builder.plugin(tauri_plugin_mcp_bridge::init());
 
@@ -4383,6 +4394,8 @@ pub fn run() {
                 RemoteServerState::with_desktop_authority(remote_authority)
                     .with_pairing_store(Arc::clone(&tunnel_store)),
             );
+            doctor::remote::register(&remote_state, app_data_dir.clone());
+            cli::desktop::start(handle.clone(), project_registry.clone());
             app.manage(remote_state);
             app.manage(tunnel_store);
             app.manage(Arc::new(remote::RemoteAccessIntentStore::new(app_data_dir)));
@@ -4499,6 +4512,9 @@ pub fn run() {
             remote::desktop::get_remote_desktop_settings,
             remote::desktop::set_remote_desktop_settings,
             remote::desktop::remote_desktop_emergency_stop,
+            desktop_capabilities::desktop_capabilities_state,
+            desktop_capabilities::set_agent_sleep_prevention,
+            desktop_capabilities::set_quick_terminal_global_hotkey,
             // Quit mode for "Quit and End All Terminals"
             set_quit_ends_core_sessions,
             // Graceful GUI restart (update install, "Restart GUI")
@@ -4542,6 +4558,7 @@ pub fn run() {
             plugin_commands::plugin_process_control,
             plugin_commands::plugin_list,
             plugin_commands::plugin_install,
+            plugin_commands::plugin_install_git,
             plugin_commands::plugin_set_enabled,
             plugin_commands::plugin_reload,
             plugin_commands::plugin_uninstall,
@@ -4947,6 +4964,8 @@ pub fn run() {
             worktree_ops_commands::agent_accounts_mark_rate_limited,
             worktree_ops_commands::agent_accounts_rotate,
             worktree_ops_commands::doctor_run,
+            cli::install::install_termul_cli,
+            cli::desktop::cli_complete_capture,
             worktree_ops_commands::github_status,
             worktree_ops_commands::github_parse_url,
             worktree_ops_commands::github_work_item,

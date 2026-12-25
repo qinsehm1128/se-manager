@@ -227,7 +227,7 @@ pub async fn deploy_se_relay(
     })
 }
 
-fn relay_public_host(config: &TunnelConfig, fallback: &str) -> Result<String, String> {
+pub(crate) fn relay_public_host(config: &TunnelConfig, fallback: &str) -> Result<String, String> {
     if let Some(host) = config
         .se_relay_public_hostname
         .as_deref()
@@ -1338,8 +1338,8 @@ async fn probe_public_endpoints(host: &str, port: u16, spki_sha256: &str) -> Pro
     }
 }
 
-async fn probe_tcp(host: &str, port: u16) -> bool {
-    let Ok(mut resolved) = tokio::net::lookup_host(format!("{host}:{port}")).await else {
+pub(crate) async fn probe_tcp(host: &str, port: u16) -> bool {
+    let Ok(mut resolved) = tokio::net::lookup_host((host, port)).await else {
         return false;
     };
     let Some(addr) = resolved.next() else {
@@ -1367,11 +1367,22 @@ async fn probe_tcp(host: &str, port: u16) -> bool {
 }
 
 async fn probe_quic(host: &str, port: u16, spki_sha256: &str) -> bool {
-    let Ok(mut resolved) = tokio::net::lookup_host(format!("{host}:{port}")).await else {
-        return false;
+    probe_pinned_quic(host, port, spki_sha256).await == QuicProbe::Verified
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuicProbe {
+    Verified,
+    IdentityRejected,
+    Unreachable,
+}
+
+pub(crate) async fn probe_pinned_quic(host: &str, port: u16, spki_sha256: &str) -> QuicProbe {
+    let Ok(mut resolved) = tokio::net::lookup_host((host, port)).await else {
+        return QuicProbe::Unreachable;
     };
     let Some(addr) = resolved.next() else {
-        return false;
+        return QuicProbe::Unreachable;
     };
     let connect = tokio::time::timeout(
         Duration::from_secs(4),
@@ -1382,9 +1393,14 @@ async fn probe_quic(host: &str, port: u16, spki_sha256: &str) -> bool {
         Ok(Ok((endpoint, conn))) => {
             conn.close(quinn::VarInt::from_u32(0), b"probe");
             endpoint.close(quinn::VarInt::from_u32(0), b"probe");
-            true
+            QuicProbe::Verified
         }
-        _ => false,
+        // se-transport wraps Quinn connection errors as strings. Never expose
+        // them, and never retry with certificate verification disabled.
+        Ok(Err(err)) if err.to_string().to_ascii_lowercase().contains("certificate") => {
+            QuicProbe::IdentityRejected
+        }
+        _ => QuicProbe::Unreachable,
     }
 }
 

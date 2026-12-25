@@ -829,6 +829,7 @@ mod tests {
             config_revision: 1,
             config_overrides: ConfigValues::new(),
             quarantine: None,
+            git_source: None,
         });
         let old = serde_json::to_value(&registry).unwrap();
         assert!(

@@ -216,6 +216,7 @@ export function createWebPluginApi(deps: WebPluginApiDependencies = {}): PluginR
       ),
     list: () => get('list', '/plugins', parsePluginSnapshot),
     install: (request) => post('install', '/plugins/install', request, parsePluginInfo),
+    installGit: (request) => post('installGit', '/plugins/install-git', request, parsePluginInfo),
     setEnabled: (request) => post('setEnabled', '/plugins/enabled', request, parsePluginInfo),
     reload: (request) => post('reload', '/plugins/reload', request, parsePluginInfo),
     uninstall: (request) => post('uninstall', '/plugins/uninstall', request, parseUninstallResult),

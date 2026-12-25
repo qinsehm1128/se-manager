@@ -41,6 +41,7 @@ import { AttentionNotificationsSettings } from '@/components/settings/AttentionN
 import { CliResumeDefaultsSettings } from '@/components/settings/CliResumeDefaultsSettings'
 import { CoreRuntimeSettings } from '@/components/settings/CoreRuntimeSettings'
 import { DataMigrationSettings } from '@/components/settings/DataMigrationSettings'
+import { DesktopCapabilitiesSettings } from '@/components/settings/DesktopCapabilitiesSettings'
 import { LanguageServers } from '@/components/settings/LanguageServers'
 import { MacosPermissionsSettings } from '@/components/settings/MacosPermissionsSettings'
 import { OpenInAndLinksSettings } from '@/components/settings/OpenInAndLinksSettings'
@@ -52,6 +53,7 @@ import {
   SettingsSection
 } from '@/components/settings/SettingsLayout'
 import { TerminalBackgroundSettings } from '@/components/settings/TerminalBackgroundSettings'
+import { TermulCliInstall } from '@/components/settings/TermulCliInstall'
 import { ThemeLibrary } from '@/components/settings/ThemeLibrary'
 import { UpdateComponentDiff } from '@/components/settings/UpdateComponentDiff'
 import { WorkspaceOpsSettings } from '@/components/settings/WorkspaceOpsSettings'
@@ -409,6 +411,13 @@ const APP_PREF_SEARCH_DEFS = [
     ]
   },
   {
+    categoryId: 'shell',
+    desktopOnly: true,
+    labelKey: 'termulCli.label',
+    descriptionKey: 'termulCli.install',
+    keywords: ['termul', 'cli', 'path', 'command line', '命令行']
+  },
+  {
     categoryId: 'open-in-links',
     anchorId: 'terminal-link-behavior',
     labelKey: 'behavior.openLinks',
@@ -529,6 +538,27 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'behavior.dockBadge',
     descriptionKey: 'behavior.notifications',
     keywords: ['dock', 'badge', 'unread', 'count', '角标', '未读']
+  },
+  {
+    categoryId: 'behavior',
+    desktopOnly: true,
+    labelKey: 'desktop.startAtLogin',
+    descriptionKey: 'desktop.startAtLogin',
+    keywords: ['login', 'startup', 'autostart', 'launch', '开机', '登录']
+  },
+  {
+    categoryId: 'behavior',
+    desktopOnly: true,
+    labelKey: 'desktop.preventSleep',
+    descriptionKey: 'desktop.preventSleep',
+    keywords: ['sleep', 'idle', 'agent', '休眠', '防休眠']
+  },
+  {
+    categoryId: 'behavior',
+    desktopOnly: true,
+    labelKey: 'desktop.quickTerminalHotkey',
+    descriptionKey: 'desktop.quickTerminalHotkey',
+    keywords: ['global', 'hotkey', 'quick terminal', '快捷终端', '全局热键']
   },
   {
     categoryId: 'project-defaults',
@@ -1175,8 +1205,10 @@ export default function AppPreferences(): React.JSX.Element {
   )
   const searchIndex = useMemo<SettingsSearchEntry[]>(
     () =>
-      APP_PREF_SEARCH_DEFS.filter((entry) =>
-        isSettingsCategoryAvailable(entry.categoryId, HOST)
+      APP_PREF_SEARCH_DEFS.filter(
+        (entry) =>
+          (!('desktopOnly' in entry) || HOST.isDesktop) &&
+          isSettingsCategoryAvailable(entry.categoryId, HOST)
       ).map((entry) => ({
         categoryId: entry.categoryId,
         ...('anchorId' in entry ? { anchorId: entry.anchorId } : {}),
@@ -2047,6 +2079,8 @@ export default function AppPreferences(): React.JSX.Element {
                     onCheckedChange={(checked) => handleShellIntegrationToggle(checked)}
                   />
                 </SettingsRow>
+
+                <TermulCliInstall />
               </SettingsGroup>
             </div>
           </SettingsSection>
@@ -2187,6 +2221,8 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
               </SettingsGroup>
+
+              <DesktopCapabilitiesSettings />
 
               <SettingsGroup title={tSettings('behavior.autoSave')}>
                 <SettingsRow

@@ -1283,6 +1283,62 @@ fn exec_fs_write(params: &Value, authorized_roots: &[PathBuf]) -> Result<Value, 
     }))
 }
 
+fn coded_failure(code: &str, error: &str) -> GatewayError {
+    GatewayError::execution_failed(format!("{code}: {error}"))
+}
+
+/// Editor and preview file operations, held to the authorized project roots.
+/// Blocking: SQLite pages and archives can take seconds.
+fn exec_project_file(
+    op: &str,
+    mut params: Value,
+    authorized_roots: &[PathBuf],
+) -> Result<Value, GatewayError> {
+    let target = resolve_authorized_path(require_str(&params, &["path"])?, authorized_roots, true)?;
+    match op {
+        "se.fs.writeChecked" => {
+            let text = |key: &str| {
+                param_str(&params, &[key]).ok_or_else(|| {
+                    GatewayError::invalid_params(format!("Missing required `{key}` parameter"))
+                })
+            };
+            let (expected, content) = (text("expectedContent")?, text("content")?);
+            if content.len() > MAX_FS_WRITE_BYTES {
+                return Err(GatewayError::invalid_params(format!(
+                    "Content exceeds maximum write size ({MAX_FS_WRITE_BYTES} bytes)"
+                )));
+            }
+            crate::fs_checked_write::checked_write(&target, expected, content)
+                .map_err(|code| coded_failure(code, "Checked write rejected"))?;
+            Ok(Value::Null)
+        }
+        "se.fs.readDataPage" => {
+            params["path"] = json!(target.to_string_lossy());
+            let request: crate::web::db_browser::DataPageRequest =
+                serde_json::from_value(params)
+                    .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
+            let page = crate::web::db_browser::data_format(&target)
+                .and_then(|format| {
+                    crate::web::db_browser::load_data_page(&target, format, &request)
+                })
+                .map_err(|e| coded_failure(e.code, &e.error))?;
+            to_json(page)
+        }
+        "se.fs.listArchiveEntries" => {
+            let listing = crate::web::document_preview::list_archive_entries_sync(&target)
+                .map_err(|e| coded_failure(e.code, &e.error))?;
+            to_json(listing)
+        }
+        "se.fs.readArchiveEntry" => {
+            let entry = require_str(&params, &["entryPath"])?;
+            let preview = crate::web::document_preview::read_archive_entry_sync(&target, entry)
+                .map_err(|e| coded_failure(e.code, &e.error))?;
+            to_json(preview)
+        }
+        _ => Err(GatewayError::unknown(op)),
+    }
+}
+
 fn exec_fs_delete(params: &Value, authorized_roots: &[PathBuf]) -> Result<Value, GatewayError> {
     let raw = require_str(params, &["path", "filePath"])?;
     let target = resolve_authorized_path(raw, authorized_roots, true)?;
@@ -1349,6 +1405,29 @@ async fn dispatch_app_capability(
     authorized_roots: &[PathBuf],
 ) -> Result<Value, GatewayError> {
     match op {
+        "se.system.desktopCapabilitiesState" => {
+            to_json(crate::desktop_capabilities::desktop_capabilities_state())
+        }
+        "se.system.setQuickTerminalGlobalHotkey" => {
+            let shortcut = match params.get("shortcut") {
+                Some(Value::Null) => None,
+                Some(Value::String(key)) => Some(key.clone()),
+                _ => return Err(GatewayError::invalid_params("expected shortcut string or null")),
+            };
+            let state = crate::desktop_capabilities::set_quick_terminal_global_hotkey(
+                app.clone(),
+                shortcut,
+            )
+            .await
+            .map_err(GatewayError::execution_failed)?;
+            to_json(state)
+        }
+        "se.system.installTermulCli" => {
+            let result = crate::cli::install::install_termul_cli()
+                .await
+                .map_err(|e| GatewayError::execution_failed(format!("CLI install failed: {e:?}")))?;
+            to_json(result)
+        }
         // --------------------------------------------------------------------
         // Group A: Memory Index (read-only)
         // --------------------------------------------------------------------
@@ -2062,6 +2141,44 @@ async fn dispatch_app_capability(
                 .await
                 .map_err(GatewayError::execution_failed)?;
             to_json(diff)
+        }
+        "se.git.blame" => {
+            let cwd = resolve_authorized_path(
+                require_str(&params, &["cwd", "projectPath"])?,
+                authorized_roots,
+                true,
+            )?
+            .to_string_lossy()
+            .into_owned();
+            let path = require_str(&params, &["path"])?.to_string();
+            let lines = crate::commands::git_blame(cwd, path)
+                .await
+                .map_err(GatewayError::execution_failed)?;
+            to_json(lines)
+        }
+        "se.fs.writeChecked"
+        | "se.fs.readDataPage"
+        | "se.fs.listArchiveEntries"
+        | "se.fs.readArchiveEntry" => {
+            let op = op.to_string();
+            let roots = authorized_roots.to_vec();
+            tokio::task::spawn_blocking(move || exec_project_file(&op, params, &roots))
+                .await
+                .map_err(|e| GatewayError::execution_failed(e.to_string()))?
+        }
+        "se.process.list" => {
+            let processes = crate::web::procs::list_processes()
+                .await
+                .map_err(|e| coded_failure(e.code, &e.error))?;
+            to_json(processes)
+        }
+        "se.process.end" => {
+            let request = serde_json::from_value(params)
+                .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
+            let ended = crate::web::procs::end_process(request)
+                .await
+                .map_err(|e| coded_failure(e.code, &e.error))?;
+            to_json(ended)
         }
         "se.git.log" => {
             let cwd = resolve_authorized_path(
@@ -2795,6 +2912,23 @@ mod tests {
     }
 
     #[test]
+    fn desktop_commands_do_not_dispatch_on_web_and_install_requires_confirmation() {
+        for op in [
+            "se.system.installTermulCli",
+            "se.system.desktopCapabilitiesState",
+            "se.system.setAgentSleepPrevention",
+            "se.system.setQuickTerminalGlobalHotkey",
+        ] {
+            assert!(dispatch_pure_capability(op, &json!({}), &[]).is_none());
+        }
+        let gateway = PluginHostGatewayState::default();
+        let op = "se.system.installTermulCli";
+        let error = evaluate_capability_gate(&gateway.confirmations, "test.plugin", op, None)
+            .expect_err("must not install without user confirmation");
+        assert_eq!(error.code, CODE_CONFIRMATION_REQUIRED);
+    }
+
+    #[test]
     fn representative_group_a_b_c_capabilities_work() {
         let gateway = PluginHostGatewayState::default();
 
@@ -2907,5 +3041,49 @@ mod tests {
         )
         .expect("Group C per-call op authorized after confirmation");
         assert!(auth_delete.authorized);
+    }
+
+    #[test]
+    fn project_file_operations_stay_inside_authorized_roots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let roots = [dir.path().to_path_buf()];
+        let file = dir.path().join("rows.csv");
+        std::fs::write(&file, "name\nada\n").expect("seed");
+        let stray = outside.path().join("rows.csv");
+        std::fs::write(&stray, "name\nbob\n").expect("seed");
+
+        let page = exec_project_file("se.fs.readDataPage", json!({ "path": file }), &roots)
+            .expect("data page");
+        assert!(page.to_string().contains("ada"));
+
+        let write = |path: &Path, expected: &str| {
+            exec_project_file(
+                "se.fs.writeChecked",
+                json!({ "path": path, "expectedContent": expected, "content": "new" }),
+                &roots,
+            )
+        };
+        let stale = write(&file, "old").expect_err("the file differs from what the plugin read");
+        assert!(stale.message.starts_with("FILE_CHANGED"));
+        write(&file, "name\nada\n").expect("checked write");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "new");
+
+        for op in [
+            "se.fs.readDataPage",
+            "se.fs.writeChecked",
+            "se.fs.listArchiveEntries",
+            "se.fs.readArchiveEntry",
+        ] {
+            let params = json!({
+                "path": stray, "entryPath": "a", "expectedContent": "name\nbob\n", "content": "x"
+            });
+            let denied = exec_project_file(op, params, &roots).expect_err("outside the project");
+            assert_eq!(denied.code, CODE_FORBIDDEN);
+        }
+        assert_eq!(
+            std::fs::read_to_string(&stray).expect("read"),
+            "name\nbob\n"
+        );
     }
 }
