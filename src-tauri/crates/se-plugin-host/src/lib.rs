@@ -5,6 +5,7 @@ mod adapter;
 mod archive;
 mod broker;
 mod config;
+mod git;
 mod host_context;
 mod host_feedback;
 mod host_services;

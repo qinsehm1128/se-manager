@@ -17,9 +17,9 @@ static REQUEST: AtomicU64 = AtomicU64::new(0);
 const ID: &str = "org.termul.example";
 const OWNER: &str = "web-e2e-owner";
 fn archive(variant: &str) -> PathBuf {
-    let root = PathBuf::from(
-        std::env::var_os("SE_PLUGIN_TEST_ARTIFACTS").expect("run scripts/test-plugins.sh"),
-    );
+    let root = std::env::var_os("SE_PLUGIN_TEST_ARTIFACTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-test-artifacts"));
     let path = root.join(variant).join("activity-studio.seplugin");
     assert!(path.is_file(), "missing archive {}", path.display());
     path

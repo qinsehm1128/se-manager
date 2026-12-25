@@ -15,6 +15,7 @@ interface PluginsState {
   load: () => Promise<void>
   subscribe: () => () => void
   install: (path: string) => Promise<void>
+  installGit: (url: string, gitRef?: string) => Promise<void>
   setEnabled: (id: string, enabled: boolean) => Promise<void>
   reload: (id: string, path?: string) => Promise<void>
   uninstall: (id: string) => Promise<void>
@@ -203,6 +204,12 @@ export const usePluginsStore = create<PluginsState>((set, get) => {
       }
     },
     install: (path) => mutate('install', () => pluginApi.install({ path }), upsert),
+    installGit: (url, gitRef) =>
+      mutate(
+        'installGit',
+        () => pluginApi.installGit({ url, ...(gitRef ? { gitRef } : {}) }),
+        upsert
+      ),
     setEnabled: (id, enabled) =>
       mutate('setEnabled', () => pluginApi.setEnabled({ id, enabled }), upsert),
     reload: (id, path) =>

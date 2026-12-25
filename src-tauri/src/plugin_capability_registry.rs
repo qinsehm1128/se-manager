@@ -220,6 +220,15 @@ pub const CAPABILITY_CATALOG: &[CapabilityDescriptor] = &[
         CapabilityBackend::Rust,
     ),
     cap(
+        "se.plugins.installGit",
+        CapabilityGroup::A,
+        CapabilityClass::Write,
+        "global",
+        ConfirmLevel::PerCall,
+        CapabilityExposure::Open,
+        CapabilityBackend::Rust,
+    ),
+    cap(
         "se.plugins.setEnabled",
         CapabilityGroup::A,
         CapabilityClass::Write,

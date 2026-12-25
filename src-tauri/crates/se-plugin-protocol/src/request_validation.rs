@@ -4,6 +4,17 @@ use crate::*;
 pub fn validate_install_request(request: &InstallRequest) -> Result<(), PluginError> {
     text(&request.path, 1, 8192, PLUGIN_INVALID_REQUEST)
 }
+pub fn validate_git_install_request(request: &GitInstallRequest) -> Result<(), PluginError> {
+    text(&request.url, 1, 8192, PLUGIN_INVALID_REQUEST)?;
+    if request
+        .git_ref
+        .as_ref()
+        .is_some_and(|reference| reference.is_empty() || reference.len() > 256)
+    {
+        return Err(PluginError::new(PLUGIN_INVALID_REQUEST, "invalid git ref"));
+    }
+    Ok(())
+}
 pub fn validate_set_enabled_request(request: &SetEnabledRequest) -> Result<(), PluginError> {
     require(
         is_plugin_id(&request.id),

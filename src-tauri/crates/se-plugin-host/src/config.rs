@@ -126,6 +126,7 @@ mod tests {
             config_revision: 1,
             config_overrides: ConfigValues::new(),
             quarantine: None,
+            git_source: None,
         }
     }
 

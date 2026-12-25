@@ -234,6 +234,10 @@ export interface ConfigSnapshot {
 export interface InstallRequest {
   path: string
 }
+export interface GitInstallRequest {
+  url: string
+  gitRef?: string
+}
 export interface SetEnabledRequest {
   id: string
   enabled: boolean
@@ -299,6 +303,7 @@ export interface PluginHealth {
 export interface PluginApi {
   list(): Promise<IpcResult<PluginSnapshot>>
   install(request: InstallRequest): Promise<IpcResult<PluginInfo>>
+  installGit(request: GitInstallRequest): Promise<IpcResult<PluginInfo>>
   setEnabled(request: SetEnabledRequest): Promise<IpcResult<PluginInfo>>
   reload(request: ReloadRequest): Promise<IpcResult<PluginInfo>>
   uninstall(request: UninstallRequest): Promise<IpcResult<UninstallResult>>

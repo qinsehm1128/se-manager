@@ -57,6 +57,7 @@ macro_rules! command {
     };
 }
 command!(plugin_install, METHOD_INSTALL, InstallRequest, PluginInfo);
+command!(plugin_install_git, METHOD_INSTALL_GIT, GitInstallRequest, PluginInfo);
 fn teardown_floating_owner(app: &tauri::AppHandle, plugin_id: &str) {
     if let Some(state) = app.try_state::<PluginFloatingWindowState>() {
         if close_floating_for_plugin(app, state.inner(), plugin_id) > 0 {

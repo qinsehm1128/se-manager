@@ -24,6 +24,7 @@ import { usePluginsStore } from '@/stores/plugins-store'
 
 type Confirmation =
   | { type: 'install'; path: string }
+  | { type: 'installGit'; url: string; gitRef?: string }
   | { type: 'upgrade'; id: string; path: string }
   | { type: 'uninstall'; id: string }
 type StatusFilter = 'all' | 'running' | 'disabled' | 'error'
@@ -31,13 +32,27 @@ type StatusFilter = 'all' | 'running' | 'disabled' | 'error'
 export default function PluginsPage(): React.JSX.Element {
   const { t } = useTranslation('plugins')
   const desktop = isTauriContext()
-  const { plugins, connected, loading, busy, error, install, setEnabled, reload, uninstall, load } =
-    usePluginsStore()
+  const {
+    plugins,
+    connected,
+    loading,
+    busy,
+    error,
+    install,
+    installGit,
+    setEnabled,
+    reload,
+    uninstall,
+    load
+  } = usePluginsStore()
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [picking, setPicking] = useState(false)
   const [pickerFailed, setPickerFailed] = useState(false)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<StatusFilter>('all')
+  const [gitUrl, setGitUrl] = useState('')
+  const [gitRef, setGitRef] = useState('')
+  const [developmentPath, setDevelopmentPath] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const disabled = !!busy || loading || !connected || picking
   const search = query.trim().toLocaleLowerCase()
@@ -85,6 +100,8 @@ export default function PluginsPage(): React.JSX.Element {
   function confirm(): void {
     if (!confirmation || disabled) return
     if (confirmation.type === 'install') void install(confirmation.path)
+    else if (confirmation.type === 'installGit')
+      void installGit(confirmation.url, confirmation.gitRef)
     else if (confirmation.type === 'upgrade') void reload(confirmation.id, confirmation.path)
     else void uninstall(confirmation.id)
     setConfirmation(null)
@@ -125,10 +142,32 @@ export default function PluginsPage(): React.JSX.Element {
             {t('manager.refresh')}
           </Button>
           {desktop && (
-            <Button disabled={disabled} onClick={() => void chooseFile()}>
-              <Download size={14} aria-hidden="true" />
-              {t('manager.install')}
-            </Button>
+            <>
+              <Button disabled={disabled} onClick={() => void chooseFile()}>
+                <Download size={14} aria-hidden="true" />
+                {t('manager.install')}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={disabled || !gitUrl.trim()}
+                onClick={() =>
+                  setConfirmation({
+                    type: 'installGit',
+                    url: gitUrl.trim(),
+                    ...(gitRef.trim() ? { gitRef: gitRef.trim() } : {})
+                  })
+                }
+              >
+                {t('manager.installFromGit')}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={disabled || !developmentPath.trim()}
+                onClick={() => setConfirmation({ type: 'install', path: developmentPath.trim() })}
+              >
+                {t('manager.loadDevelopmentDirectory')}
+              </Button>
+            </>
           )}
         </div>
       </header>
@@ -170,6 +209,28 @@ export default function PluginsPage(): React.JSX.Element {
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3">
+            {desktop && (
+              <div className="flex min-w-64 flex-1 gap-2">
+                <Input
+                  aria-label={t('manager.developmentPath')}
+                  placeholder={t('manager.developmentPath')}
+                  value={developmentPath}
+                  onChange={(event) => setDevelopmentPath(event.target.value)}
+                />
+                <Input
+                  aria-label={t('manager.gitUrl')}
+                  placeholder={t('manager.gitUrl')}
+                  value={gitUrl}
+                  onChange={(event) => setGitUrl(event.target.value)}
+                />
+                <Input
+                  aria-label={t('manager.gitRef')}
+                  placeholder={t('manager.gitRef')}
+                  value={gitRef}
+                  onChange={(event) => setGitRef(event.target.value)}
+                />
+              </div>
+            )}
             <div className="relative min-w-48 flex-1">
               <Search
                 size={15}

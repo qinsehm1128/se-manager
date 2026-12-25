@@ -4541,6 +4541,7 @@ pub fn run() {
             plugin_commands::plugin_process_control,
             plugin_commands::plugin_list,
             plugin_commands::plugin_install,
+            plugin_commands::plugin_install_git,
             plugin_commands::plugin_set_enabled,
             plugin_commands::plugin_reload,
             plugin_commands::plugin_uninstall,

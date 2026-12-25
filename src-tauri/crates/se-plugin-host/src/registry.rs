@@ -81,6 +81,17 @@ pub(crate) struct RegistryEntry {
     pub(crate) config_overrides: ConfigValues,
     #[serde(deserialize_with = "required_option")]
     pub(crate) quarantine: Option<Quarantine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) git_source: Option<GitSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GitSource {
+    pub(crate) url: String,
+    pub(crate) commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) git_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -883,7 +894,7 @@ mod tests {
             source_path: store.root.join("original.dylib"),
             artifact_path: store.root.join("packages/test.plugin/generation/artifact.dylib"),
             sha256: "a".repeat(64), package: None, desired_enabled: true,
-            config_revision: 1, config_overrides: ConfigValues::new(), quarantine: None,
+            config_revision: 1, config_overrides: ConfigValues::new(), quarantine: None, git_source: None,
         }
     }
 
