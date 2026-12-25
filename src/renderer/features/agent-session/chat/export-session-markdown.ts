@@ -311,13 +311,14 @@ export async function loadCompleteSessionForExport(
       persistedToolCalls = payload.toolCalls ?? []
       persistedTitle = payload.metadata?.title
     } else {
+      // Older messages are known to be missing from what is loaded.
+      const isPartlyLoaded = Boolean(backfill && !backfill.complete)
       const expectsPersistedHistory =
-        Boolean(backfill && !backfill.complete) ||
         (indexEntry != null &&
           ((indexEntry.messageCount ?? 0) > 0 || (indexEntry.lastSeq ?? 0) > 0)) ||
         (conversationSummary != null && (conversationSummary.lastSeq ?? 0) > 0)
 
-      if (expectsPersistedHistory && liveMessages.length === 0) {
+      if (isPartlyLoaded || (expectsPersistedHistory && liveMessages.length === 0)) {
         logExportFailure(`Durable history missing for session export (${sessionId})`)
         throw new SessionExportError(
           'HISTORY_LOAD_FAILED',

@@ -233,6 +233,18 @@ describe('exportSessionToMarkdown', () => {
     expect(mockLogFrontendError).toHaveBeenCalled()
   })
 
+  it('refuses to export only the loaded part when older messages cannot be found', async () => {
+    mockAcpState.messages = { 's-1': [msg('m-live', 'agent', 'Latest reply', 9)] }
+    mockAcpState.historyBackfill = { 's-1': { complete: false } }
+    mockLoadSessionPayload.mockResolvedValue(null)
+
+    await expect(exportSessionToMarkdown({ sessionId: 's-1' })).rejects.toMatchObject({
+      code: 'HISTORY_LOAD_FAILED'
+    })
+    expect(mockSaveDialog).not.toHaveBeenCalled()
+    expect(mockWriteTextFile).not.toHaveBeenCalled()
+  })
+
   it('triggers browser Blob download when not in Tauri desktop context', async () => {
     mockIsTauri.mockReturnValue(false)
     mockLoadSessionPayload.mockResolvedValue({
