@@ -55,6 +55,31 @@ describe('host-capability-router', () => {
     useKeyboardShortcutsStore.getState().resetAllShortcuts()
   })
 
+  it('limits desktop operations to the desktop and only updates the sleep preference after authorization', async () => {
+    const invokeCommand = vi.fn()
+    const invoke = (op: string, desktop: boolean) =>
+      handleHostGatewayRequest('host.invoke', { op, params: { active: true } }, TEST_SESSION, {
+        isDesktop: () => desktop,
+        invokeCommand
+      })
+    const sleep = 'se.system.setAgentSleepPrevention'
+    for (const op of [
+      sleep,
+      'se.system.installTermulCli',
+      'se.system.desktopCapabilitiesState',
+      'se.system.setQuickTerminalGlobalHotkey'
+    ]) {
+      expect((await invoke(op, false)).code).toBe('PLUGIN_NOT_SUPPORTED')
+    }
+    expect(invokeCommand).not.toHaveBeenCalled()
+    invokeCommand.mockResolvedValueOnce({ success: true, data: { authorized: false } })
+    expect((await invoke(sleep, true)).code).toBe('CAPABILITY_FORBIDDEN')
+    expect(useAppSettingsStore.getState().settings.desktopPreventSleep).toBe(false)
+    invokeCommand.mockResolvedValueOnce({ success: true, data: { authorized: true } })
+    expect((await invoke(sleep, true)).success).toBe(true)
+    expect(useAppSettingsStore.getState().settings.desktopPreventSleep).toBe(true)
+  })
+
   it('refuses every SECRET-EXCLUDED op with CAPABILITY_SECRET_EXCLUDED before any IPC', async () => {
     const invokeCommand = vi.fn()
     const secretOps = [

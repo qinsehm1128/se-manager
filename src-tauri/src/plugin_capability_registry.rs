@@ -3358,7 +3358,7 @@ pub const CAPABILITY_CATALOG: &[CapabilityDescriptor] = &[
         "global",
         ConfirmLevel::Grant,
         CapabilityExposure::Open,
-        CapabilityBackend::Rust,
+        CapabilityBackend::Renderer,
     ),
     cap(
         "se.system.setQuickTerminalGlobalHotkey",

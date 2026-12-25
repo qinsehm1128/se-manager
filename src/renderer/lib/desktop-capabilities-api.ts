@@ -5,6 +5,7 @@ import { isTauriContext } from './tauri-runtime'
 
 export interface DesktopCapabilityState {
   agentSleepPrevention: boolean
+  agentSleepSupported: boolean
   quickTerminalGlobalHotkey: string | null
 }
 

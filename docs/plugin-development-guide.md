@@ -2,7 +2,7 @@
 
 | 元信息 | 当前值 |
 |---|---|
-| **文档版本** | **`v1.6.0`** |
+| **文档版本** | **`v1.7.0`** |
 | **适用宿主版本** | `Se Manager v0.19.5+`（插件 ABI `v1`） |
 | **能力目录修订** | `2026-12-15.canvas.v2`（Rust 注册表与共享画布 Group C 目录） |
 | **最后更新** | `2026-12-26` |
@@ -16,6 +16,7 @@
 
 | 文档版本 | 日期 | 对应宿主版本 | 变更摘要 |
 |---|---|---|---|
+| `v1.7.0` | 2026-12-26 | `v0.19.24` | 仅桌面：`se.system.desktopCapabilitiesState` 查询支持性、断言和热键；`se.system.setAgentSleepPrevention({active})` 更改偏好，实际断言由主界面按工作状态管理；`se.system.setQuickTerminalGlobalHotkey({shortcut})` 切换本次运行热键，`null` 清除。按下推送 `shortcuts.quickTerminal`，不含键值。 |
 | `v1.6.0` | 2026-12-26 | `v0.19.24` | 桌面端 `se.system.installTermulCli` 须逐次确认；无需参数，固定安装随包 CLI，不覆盖已有文件，返回 `path`、`directory`、`onPath`。远程不可用。 |
 | `v1.5.0` | 2026-12-26 | `v0.19.24` | 新增插件管理器从 `https://` / `ssh://` Git 地址浅克隆安装（可选分支/标签、超时与体积限制、提交号记录，不执行仓库脚本），以及本地开发目录插件的去抖热重载与损坏清单回退行为。 |
 | `v1.4.0` | 2026-12-15 | `v0.19.12` | 共享画布限定活动项目，扩展 `canvas.get` 的 `container` 和 `frames.update` 的 `move` / `arrange`；`reset` 所有目标校验项目，新增裸别名。目录 `2026-12-15.canvas.v2`，规范操作数不变（§6.2.1）。 |

@@ -228,6 +228,22 @@ bool se_desktop_wake_display(bool dismiss_screensaver) {
     }
 }
 
+// Only the agent lease thread calls this. Never prevent idle display sleep.
+bool se_agent_set_prevent_idle_sleep(bool active) {
+    static IOPMAssertionID assertion = kIOPMNullAssertionID;
+    if (active) {
+        IOPMAssertionID created = kIOPMNullAssertionID;
+        if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep,
+                                       kIOPMAssertionLevelOn, CFSTR("Termul agent working"),
+                                       &created) != kIOReturnSuccess) return false;
+        assertion = created;
+    } else {
+        if (IOPMAssertionRelease(assertion) != kIOReturnSuccess) return false;
+        assertion = kIOPMNullAssertionID;
+    }
+    return true;
+}
+
 void se_desktop_set_prevent_display_sleep(bool active) {
     @autoreleasepool {
         static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;

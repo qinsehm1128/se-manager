@@ -593,6 +593,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 
 | event id | source emit (file:line) | payload summary | rate | scope |
 |---|---|---|---|---|
+| se.events.quickTerminalGlobalHotkey | desktop_capabilities/hotkey.rs (`quick-terminal:global-hotkey`) | main window only; desktop plugin topic `shortcuts.quickTerminal`, empty payload, no key data | once per press | global |
 | se.events.terminalOutput | Channel, not app-emit: commands.rs:444 (spawn), 973 (resume), 1114 (attach), 1247 (watch) | raw PTY bytes (`ArrayBuffer`), seq-ordered with ring replay | **very high** (unbounded bytes) — needs explicit subscribe + backpressure/throttle | terminal |
 | se.events.terminalExit | terminal_events.rs:195 (`"terminal-exit"`) | `{id, exitCode, signal}` | low (once per PTY) | terminal |
 | se.events.terminalCwdChanged | terminal_events.rs:199 | `{terminalId, cwd}` | medium (per prompt/cd) | terminal |
@@ -630,9 +631,9 @@ Class totals: R 38 · W 68 · D 8 · SEC 2. Confirm: per-call 16 · grant 9 · n
 
 | op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
 |---|---|---|---|---|---|---|
-| se.system.desktopCapabilitiesState | desktop_capabilities_state `desktop_capabilities.rs` | R | global | none | OPEN-REDACTED | Returns only current agent assertion and configured hotkey; desktop-only, browser/se-server returns unsupported. |
-| se.system.setAgentSleepPrevention | set_agent_sleep_prevention `desktop_capabilities.rs` | W | global | grant | OPEN | Toggles an independent host idle-sleep assertion; composes with remote desktop and is released on app teardown. Desktop-only. |
-| se.system.setQuickTerminalGlobalHotkey | set_quick_terminal_global_hotkey `desktop_capabilities.rs` | W | global | grant | OPEN | Registers new shortcut before unregistering old; conflict leaves old registration intact. Emits `quick-terminal:global-hotkey`; desktop-only. |
+| se.system.desktopCapabilitiesState | desktop_capabilities_state `desktop_capabilities.rs:18` | R | global | none | OPEN-REDACTED | Returns agentSleepSupported, agentSleepPrevention (held), quickTerminalGlobalHotkey. Desktop only, web unavailable. Login startup uses the OS autostart plugin, not a persisted setting. |
+| se.system.setAgentSleepPrevention | renderer desktopPreventSleep; internal lease set_agent_sleep_prevention `desktop_capabilities.rs:30` | W | global | grant | OPEN | `{active:boolean}` sets desktop preference only. Guard renews a 120s idle-system lease during ACP/terminal agent work; macOS/Windows only. Linux reports AGENT_SLEEP_UNSUPPORTED, web unavailable. |
+| se.system.setQuickTerminalGlobalHotkey | set_quick_terminal_global_hotkey `desktop_capabilities.rs:38` | W | global | grant | OPEN | `{shortcut:string|null}` replaces live registration or clears; conflicts preserve old key. Settings save desktopQuickTerminalHotkey for startup. Desktop only, web unavailable. |
 
 #### Could not locate / negative results
 

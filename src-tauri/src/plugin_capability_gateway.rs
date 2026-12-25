@@ -1349,6 +1349,23 @@ async fn dispatch_app_capability(
     authorized_roots: &[PathBuf],
 ) -> Result<Value, GatewayError> {
     match op {
+        "se.system.desktopCapabilitiesState" => {
+            to_json(crate::desktop_capabilities::desktop_capabilities_state())
+        }
+        "se.system.setQuickTerminalGlobalHotkey" => {
+            let shortcut = match params.get("shortcut") {
+                Some(Value::Null) => None,
+                Some(Value::String(key)) => Some(key.clone()),
+                _ => return Err(GatewayError::invalid_params("expected shortcut string or null")),
+            };
+            let state = crate::desktop_capabilities::set_quick_terminal_global_hotkey(
+                app.clone(),
+                shortcut,
+            )
+            .await
+            .map_err(GatewayError::execution_failed)?;
+            to_json(state)
+        }
         "se.system.installTermulCli" => {
             let result = crate::cli::install::install_termul_cli()
                 .await

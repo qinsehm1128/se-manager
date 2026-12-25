@@ -2274,6 +2274,28 @@ export async function handleHostGatewayRequest(
       }
 
       const opParams = asRecord(input.params)
+      // Desktop-only preference: a plugin may not acquire an assertion itself.
+      if (desktop && canonicalOp === 'se.system.setAgentSleepPrevention') {
+        if (typeof opParams.active !== 'boolean') {
+          return {
+            success: false,
+            code: 'CAPABILITY_INVALID_PARAMS',
+            error: 'Expected active boolean'
+          }
+        }
+        const auth = await invokeCommand<JsonValue>('plugin_host_authorize_renderer_op', {
+          payload: { pluginId: session.pluginId, op: canonicalOp }
+        })
+        if (!auth.success) return auth
+        if (asRecord(auth.data).authorized !== true) {
+          return { success: false, code: 'CAPABILITY_FORBIDDEN', error: 'Not authorized' }
+        }
+        useAppSettingsStore.getState().updateSetting('desktopPreventSleep', opParams.active)
+        return {
+          success: true,
+          data: { op: canonicalOp, exposure: 'OPEN', data: { active: opParams.active } }
+        }
+      }
       const rendererDescriptor = RENDERER_GROUP_C_BY_OP.get(canonicalOp)
 
       // Route Group C renderer-owned capabilities through authorization + store execution.
