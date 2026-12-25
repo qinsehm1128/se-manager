@@ -52,6 +52,9 @@ const INITIAL_READ_LIMIT: usize = 4096;
 /// connection alive long enough for the peer to read the error.
 const AUTH_FAIL_CLOSE_GRACE: Duration = Duration::from_millis(500);
 
+/// Tries at finding a port that is free for both TCP and UDP when the OS picks it.
+const EPHEMERAL_BIND_ATTEMPTS: usize = 16;
+
 /// The relay's own version, reported in `register_ok` and `/relay-status`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -321,6 +324,34 @@ pub fn persist_spki(config: &RelayConfig) -> Result<String, RelayError> {
     Ok(spki)
 }
 
+/// Bind TCP and QUIC to one port. TCP goes first, so a `:0` request tells us
+/// which port the OS chose. That port is only known to be free for TCP: another
+/// socket may hold it for UDP, and then the OS is asked for a different one. A
+/// configured port is never swapped for another.
+async fn bind_same_port(
+    listen_addr: SocketAddr,
+    identity: &CertIdentity,
+) -> Result<(TcpListener, Endpoint), RelayError> {
+    let mut attempts = match listen_addr.port() {
+        0 => EPHEMERAL_BIND_ATTEMPTS,
+        _ => 1,
+    };
+    loop {
+        attempts -= 1;
+        let tcp_listener = TcpListener::bind(listen_addr).await?;
+        let addr = tcp_listener.local_addr()?;
+        match se_transport::bind_server(addr, identity, &[ALPN_SE_RELAY, ALPN_SE_WIRE]) {
+            Ok(endpoint) => return Ok((tcp_listener, endpoint)),
+            Err(se_transport::QuicError::Io(error))
+                if attempts > 0 && error.kind() == io::ErrorKind::AddrInUse =>
+            {
+                debug!(%addr, "relay: port is taken for UDP; asking for another");
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 /// Start the relay: bind TCP first (so `:0` yields a concrete port), bind the
 /// QUIC/UDP endpoint on the exact same port, then spawn both accept loops.
 pub async fn start(config: RelayConfig) -> Result<RunningRelay, RelayError> {
@@ -329,13 +360,9 @@ pub async fn start(config: RelayConfig) -> Result<RunningRelay, RelayError> {
     let spki_path = config.cert_dir.join("spki.txt");
     std::fs::write(&spki_path, format!("{spki_sha256}\n"))?;
 
-    // Bind TCP before UDP so a `:0` request lets us learn the OS-assigned port
-    // and then reuse it for QUIC. The two protocols never collide on a port.
-    let tcp_listener = TcpListener::bind(config.listen_addr).await?;
+    let (tcp_listener, endpoint) = bind_same_port(config.listen_addr, &identity).await?;
     let addr = tcp_listener.local_addr()?;
     let quic_port = addr.port();
-
-    let endpoint = se_transport::bind_server(addr, &identity, &[ALPN_SE_RELAY, ALPN_SE_WIRE])?;
     let observe_port = config.observe_port;
 
     let state = Arc::new(RelayState {

@@ -769,12 +769,8 @@ async fn client_hello_delivers_punch_candidates_to_client_and_host() {
     );
 
     // The SAME punch_candidates is pushed to the host over its register stream.
-    let host_punch_frame = timeout(STEP, read_frame(&mut h_rx, 64 * 1024))
-        .await
-        .expect("host punch_candidates within timeout")
-        .expect("host punch_candidates frame");
-    let host_punch: serde_json::Value = serde_json::from_slice(&host_punch_frame.payload).unwrap();
-    assert_eq!(host_punch["type"], "punch_candidates");
+    // The client's datagram limit comes from another task and may arrive first.
+    let host_punch = next_host_message(&mut h_rx, "punch_candidates").await;
     assert_eq!(host_punch["clientId"], punch["clientId"]);
     assert_eq!(host_punch["clientObserved"], punch["clientObserved"]);
     assert_eq!(host_punch["clientLan"], punch["clientLan"]);
@@ -782,11 +778,30 @@ async fn client_hello_delivers_punch_candidates_to_client_and_host() {
     drop(host_endpoint);
 }
 
+#[tokio::test]
+async fn a_configured_port_taken_for_udp_is_reported_not_swapped() {
+    let taken = std::net::UdpSocket::bind("127.0.0.1:0").expect("occupy udp port");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let result = start(RelayConfig {
+        listen_addr: taken.local_addr().expect("taken addr"),
+        relay_secret: "s3cret".to_string(),
+        cert_dir: dir.path().to_path_buf(),
+        san_names: vec!["localhost".to_string()],
+        observe_port: None,
+    })
+    .await;
+    assert!(matches!(
+        result,
+        Err(crate::server::RelayError::Quic(se_transport::QuicError::Io(error)))
+            if error.kind() == std::io::ErrorKind::AddrInUse
+    ));
+}
+
 // ----------------------------------------------------------------------------
 // 9. Optional STUN-style observer echoes the peer's observed address
 // ----------------------------------------------------------------------------
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn observe_port_echoes_peer_address() {
+/// Start a relay with an observer and return what the observer answers, if it runs.
+async fn observer_reply() -> Option<Vec<u8>> {
     let dir = tempfile::tempdir().expect("temp dir");
     // Reserve an ephemeral UDP port, then hand it to the relay as observe_port.
     let reserve = std::net::UdpSocket::bind("127.0.0.1:0").expect("reserve udp port");
@@ -805,29 +820,40 @@ async fn observe_port_echoes_peer_address() {
     let probe = tokio::net::UdpSocket::bind("127.0.0.1:0")
         .await
         .expect("probe socket");
-    let target: SocketAddr = format!("127.0.0.1:{observe_port}").parse().unwrap();
+    let target = SocketAddr::from(([127, 0, 0, 1], observe_port));
     let mut buf = [0u8; 128];
-    let mut reply: Option<Vec<u8>> = None;
-    // The observer task binds just after start(); retry briefly.
-    for _ in 0..40 {
+    let mut reply = None;
+    for _ in 0..10 {
         let _ = probe.send_to(b"probe", target).await;
         if let Ok(Ok((len, _peer))) =
-            timeout(Duration::from_millis(100), probe.recv_from(&mut buf)).await
+            timeout(Duration::from_millis(200), probe.recv_from(&mut buf)).await
         {
             reply = Some(buf[..len].to_vec());
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let reply = reply.expect("observer echoes within retry window");
+    relay.shutdown();
+    reply
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observe_port_echoes_peer_address() {
+    // Another socket can take the reserved port before the relay binds it. The
+    // relay then runs without an observer, by design, so try a different port.
+    let mut reply = None;
+    for _ in 0..5 {
+        reply = observer_reply().await;
+        if reply.is_some() {
+            break;
+        }
+    }
+    let reply = reply.expect("observer echoes the probe");
     assert_eq!(&reply[..4], &[0x53, 0x54, 0x55, 0x4E], "STUN magic prefix");
     let addr = std::str::from_utf8(&reply[4..]).expect("observed addr is UTF-8");
     assert!(
         addr.parse::<SocketAddr>().is_ok(),
         "observer echoes a concrete ip:port, got {addr}"
     );
-
-    relay.shutdown();
 }
 
 // ----------------------------------------------------------------------------
