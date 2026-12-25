@@ -1,6 +1,6 @@
 import { brandCanonical } from '@shared/brand'
 import { useEffect } from 'react'
-import { playAttentionSound } from '@/hooks/use-attention-bridge'
+import { playAttentionSound, shouldPlayAttentionSound } from '@/hooks/use-attention-bridge'
 import { i18n } from '@/i18n'
 import { terminalApi } from '@/lib/api'
 import { sendDesktopNotification } from '@/lib/tauri-notification-api'
@@ -90,7 +90,7 @@ export function useTerminalExitNotification(): void {
       })
 
       if (!isMuted) {
-        if (!isViewingThisTerminal) {
+        if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
           playAttentionSound('done', attention.soundPrefs)
         }
         sendDesktopNotification(title, body)

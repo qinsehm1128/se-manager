@@ -231,7 +231,11 @@
     "terminalFileOpenTarget": "终端与对话文件打开方式",
     "terminalFileOpenTargetHint": "点击终端输出或对话中的文件链接时显示在哪里。",
     "documentOpenFloating": "悬浮预览窗",
-    "documentOpenEditorTab": "工作区标签页"
+    "documentOpenEditorTab": "工作区标签页",
+    "notifications": "通知",
+    "attentionSoundEnabled": "提示音",
+    "attentionSoundWhenViewing": "正在查看终端时播放提示音",
+    "dockBadge": "Dock 角标"
   },
   "projectDefaults": {
     "description": "设置新项目的默认选项。",

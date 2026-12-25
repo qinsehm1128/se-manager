@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { toast } from '@/hooks/use-toast'
+import { logFrontendError } from '@/lib/log-api'
 import { focusPaneSurface } from '@/lib/pane-navigation'
 import { sendDesktopNotification } from '@/lib/tauri-notification-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -127,6 +128,18 @@ export function playAttentionSound(
 }
 
 /**
+ * Decide whether an attention sound should play given whether the user is
+ * currently viewing the target terminal and their sound preferences.
+ * Silent by default while viewing the terminal unless `playWhenViewing` is on.
+ */
+export function shouldPlayAttentionSound(
+  isViewingThisTerminal: boolean,
+  prefs: Pick<AttentionSoundPrefs, 'playWhenViewing'>
+): boolean {
+  return !isViewingThisTerminal || prefs.playWhenViewing
+}
+
+/**
  * Sync the macOS/desktop Dock badge count via the Tauri window API.
  * Safe no-op on web or runtimes without `setBadgeCount`.
  */
@@ -136,8 +149,13 @@ export async function syncDockBadge(count: number, enabled: boolean): Promise<vo
     const win = getCurrentWindow() as { setBadgeCount?: (count?: number) => Promise<void> }
     if (typeof win.setBadgeCount !== 'function') return
     await win.setBadgeCount(enabled && count > 0 ? count : undefined)
-  } catch {
-    // Best-effort badge sync; unsupported platforms or window states are ignored.
+  } catch (error) {
+    // Best-effort badge sync; log failure without interrupting caller.
+    void logFrontendError({
+      level: 'warn',
+      source: 'attention-dock-badge',
+      message: `Dock badge sync failed: ${error instanceof Error ? error.message : String(error)}`
+    })
   }
 }
 
@@ -321,7 +339,9 @@ function startAttentionBridgeSingleton(): () => void {
           read: false
         })
         if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-          playAttentionSound('approval', attention.soundPrefs)
+          if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+            playAttentionSound('approval', attention.soundPrefs)
+          }
           if (!isViewingThisTerminal) {
             void notifyAttentionWithFallback(upserted)
           }
@@ -341,7 +361,9 @@ function startAttentionBridgeSingleton(): () => void {
           read: false
         })
         if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-          playAttentionSound('approval', attention.soundPrefs)
+          if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+            playAttentionSound('approval', attention.soundPrefs)
+          }
           if (!isViewingThisTerminal) {
             void notifyAttentionWithFallback(upserted)
           }
@@ -360,13 +382,23 @@ function startAttentionBridgeSingleton(): () => void {
           agentId: nextState.identity.adapter_id,
           read: isViewingThisTerminal
         })
-        if (!isViewingThisTerminal && !isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-          playAttentionSound('done', attention.soundPrefs)
-          void notifyAttentionWithFallback(upserted)
+        if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
+          if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+            playAttentionSound('done', attention.soundPrefs)
+          }
+          if (!isViewingThisTerminal) {
+            void notifyAttentionWithFallback(upserted)
+          }
         }
       } else if (nextState.state === 'busy') {
-        // Agent resumed work — clear any prior pending approvals/questions/done for this terminal.
-        attention.removeByTerminal(nextState.terminal_id, ['approval', 'question', 'done'])
+        // Agent resumed work — clear any prior pending approvals/questions/done/failures for this terminal.
+        attention.removeByTerminal(nextState.terminal_id, [
+          'approval',
+          'question',
+          'done',
+          'error',
+          'exited'
+        ])
       } else if (nextState.state === 'idle' && nextState.ready) {
         attention.removeByTerminal(nextState.terminal_id, ['approval', 'question'])
         if (prevState?.state === 'busy' || prevState?.state === 'needs_approval') {
@@ -382,9 +414,13 @@ function startAttentionBridgeSingleton(): () => void {
             agentId: nextState.identity.adapter_id,
             read: isViewingThisTerminal
           })
-          if (!isViewingThisTerminal && !isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-            playAttentionSound('done', attention.soundPrefs)
-            void notifyAttentionWithFallback(upserted)
+          if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
+            if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+              playAttentionSound('done', attention.soundPrefs)
+            }
+            if (!isViewingThisTerminal) {
+              void notifyAttentionWithFallback(upserted)
+            }
           }
         }
       } else if (nextState.state === 'ended') {

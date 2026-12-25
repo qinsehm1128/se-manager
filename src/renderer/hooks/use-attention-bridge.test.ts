@@ -2,13 +2,19 @@ import type { HookStateDto } from '@shared/types/agent-hooks.types'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockSendDesktopNotification, mockToast, mockIsTauriContext, mockSetBadgeCount } =
-  vi.hoisted(() => ({
-    mockSendDesktopNotification: vi.fn().mockResolvedValue(undefined),
-    mockToast: vi.fn(),
-    mockIsTauriContext: vi.fn(() => false),
-    mockSetBadgeCount: vi.fn().mockResolvedValue(undefined)
-  }))
+const {
+  mockSendDesktopNotification,
+  mockToast,
+  mockIsTauriContext,
+  mockSetBadgeCount,
+  mockLogFrontendError
+} = vi.hoisted(() => ({
+  mockSendDesktopNotification: vi.fn().mockResolvedValue(undefined),
+  mockToast: vi.fn(),
+  mockIsTauriContext: vi.fn(() => false),
+  mockSetBadgeCount: vi.fn().mockResolvedValue(undefined),
+  mockLogFrontendError: vi.fn().mockResolvedValue(undefined)
+}))
 
 vi.mock('@/lib/tauri-notification-api', () => ({
   sendDesktopNotification: mockSendDesktopNotification
@@ -16,6 +22,10 @@ vi.mock('@/lib/tauri-notification-api', () => ({
 
 vi.mock('@/hooks/use-toast', () => ({
   toast: mockToast
+}))
+
+vi.mock('@/lib/log-api', () => ({
+  logFrontendError: mockLogFrontendError
 }))
 
 vi.mock('@/lib/tauri-runtime', () => ({
@@ -29,7 +39,11 @@ vi.mock('@/lib/tauri-window', () => ({
 }))
 
 import { useAgentHookStateStore } from '@/stores/agent-hook-state-store'
-import { DEFAULT_ATTENTION_SOUND_PREFS, useAttentionStore } from '@/stores/attention-store'
+import {
+  DEFAULT_ATTENTION_SOUND_PREFS,
+  hasUnreadTerminalFailure,
+  useAttentionStore
+} from '@/stores/attention-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
@@ -279,5 +293,222 @@ describe('useAttentionBridge', () => {
     expect(target?.id).toBe('approval:term-2')
     expect(useProjectStore.getState().activeProjectId).toBe('proj-2')
     expect(useTerminalStore.getState().activeTerminalId).toBe('term-2')
+  })
+
+  it('suppresses approval and question sounds while viewing the target terminal by default, and plays when playWhenViewing is enabled', () => {
+    const startMock = vi.fn()
+    class FakeAudioContext {
+      currentTime = 0
+      state = 'running'
+      destination = {}
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: startMock,
+          stop: vi.fn()
+        }
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn()
+        }
+      }
+    }
+
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+
+    renderHook(() => useAttentionBridge())
+
+    // Viewing term-1 with playWhenViewing=false (default): approval and question stay silent
+    act(() => {
+      useAgentHookStateStore.getState().applySync({
+        kind: 'snapshot',
+        instance_id: 'inst-1',
+        current_revision: 1,
+        states: [
+          makeHookState({
+            terminal_id: 'term-1',
+            project_id: 'proj-1',
+            state: 'needs_approval',
+            revision: 1
+          })
+        ],
+        tombstones: []
+      })
+    })
+    expect(startMock).not.toHaveBeenCalled()
+
+    act(() => {
+      useAgentHookStateStore.getState().applySync({
+        kind: 'delta',
+        instance_id: 'inst-1',
+        current_revision: 2,
+        states: [
+          makeHookState({
+            terminal_id: 'term-1',
+            project_id: 'proj-1',
+            state: 'blocked',
+            revision: 2
+          })
+        ],
+        tombstones: []
+      })
+    })
+    expect(startMock).not.toHaveBeenCalled()
+
+    // Background terminal term-2 still plays sound when playWhenViewing=false
+    act(() => {
+      useAgentHookStateStore.getState().applySync({
+        kind: 'delta',
+        instance_id: 'inst-1',
+        current_revision: 3,
+        states: [
+          makeHookState({
+            terminal_id: 'term-2',
+            project_id: 'proj-2',
+            state: 'needs_approval',
+            revision: 3
+          })
+        ],
+        tombstones: []
+      })
+    })
+    expect(startMock).toHaveBeenCalledTimes(2)
+
+    // Turning playWhenViewing on plays approval & question sounds even while viewing term-1
+    startMock.mockClear()
+    useAttentionStore.getState().updateSoundPrefs({ playWhenViewing: true })
+    act(() => {
+      useAgentHookStateStore.getState().applySync({
+        kind: 'delta',
+        instance_id: 'inst-1',
+        current_revision: 4,
+        states: [
+          makeHookState({
+            terminal_id: 'term-1',
+            project_id: 'proj-1',
+            state: 'needs_approval',
+            tool_name: 'Bash',
+            revision: 4
+          })
+        ],
+        tombstones: []
+      })
+    })
+    expect(startMock).toHaveBeenCalledTimes(2)
+
+    startMock.mockClear()
+    act(() => {
+      useAgentHookStateStore.getState().applySync({
+        kind: 'delta',
+        instance_id: 'inst-1',
+        current_revision: 5,
+        states: [
+          makeHookState({
+            terminal_id: 'term-1',
+            project_id: 'proj-1',
+            state: 'blocked',
+            revision: 5
+          })
+        ],
+        tombstones: []
+      })
+    })
+    expect(startMock).toHaveBeenCalledTimes(2)
+
+    hasFocusSpy.mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  it('clears the Dock badge immediately when dockBadgeEnabled is disabled and logs errors without throwing', async () => {
+    mockIsTauriContext.mockReturnValue(true)
+    useAttentionStore.getState().upsertItem({
+      id: 'done:term-2',
+      kind: 'done',
+      projectId: 'proj-2',
+      terminalId: 'term-2',
+      title: 'Claude 2'
+    })
+
+    renderHook(() => useAttentionBridge())
+    expect(mockSetBadgeCount).toHaveBeenLastCalledWith(1)
+
+    act(() => {
+      useAttentionStore.getState().updateSoundPrefs({ dockBadgeEnabled: false })
+    })
+    expect(mockSetBadgeCount).toHaveBeenLastCalledWith(undefined)
+
+    // Failure path: setBadgeCount rejects -> logged via logFrontendError, does not throw
+    mockSetBadgeCount.mockRejectedValueOnce(new Error('unsupported window'))
+    await expect(syncDockBadge(2, true)).resolves.toBeUndefined()
+    expect(mockLogFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warn',
+        source: 'attention-dock-badge'
+      })
+    )
+  })
+
+  it('is a no-op for Dock badge outside Tauri context', async () => {
+    mockIsTauriContext.mockReturnValue(false)
+    await syncDockBadge(4, true)
+    expect(mockSetBadgeCount).not.toHaveBeenCalled()
+  })
+
+  it('records unread error for background terminal and clears it when the user views that terminal or agent resumes busy', () => {
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    renderHook(() => useAttentionBridge())
+
+    // Background terminal term-2 enters error
+    act(() => {
+      useAgentHookStateStore.getState().applySync({
+        kind: 'snapshot',
+        instance_id: 'inst-1',
+        current_revision: 1,
+        states: [
+          makeHookState({
+            terminal_id: 'term-2',
+            project_id: 'proj-2',
+            state: 'error',
+            revision: 1
+          })
+        ],
+        tombstones: []
+      })
+    })
+    expect(hasUnreadTerminalFailure(useAttentionStore.getState().items, 'term-2')).toBe(true)
+
+    // Switching active terminal to term-2 while window is focused marks it read
+    act(() => {
+      useTerminalStore.getState().selectTerminal('term-2')
+    })
+    expect(hasUnreadTerminalFailure(useAttentionStore.getState().items, 'term-2')).toBe(false)
+
+    // Switch back to term-1 and trigger another error on term-2, then resume busy
+    act(() => {
+      useTerminalStore.getState().selectTerminal('term-1')
+    })
+    act(() => {
+      useAgentHookStateStore.getState().applySync({
+        kind: 'delta',
+        instance_id: 'inst-1',
+        current_revision: 2,
+        states: [
+          makeHookState({
+            terminal_id: 'term-2',
+            project_id: 'proj-2',
+            state: 'busy',
+            revision: 2
+          })
+        ],
+        tombstones: []
+      })
+    })
+    expect(useAttentionStore.getState().items['error:term-2']).toBeUndefined()
+    hasFocusSpy.mockRestore()
   })
 })

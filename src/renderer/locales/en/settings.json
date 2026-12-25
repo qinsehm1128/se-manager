@@ -231,7 +231,11 @@
     "terminalFileOpenTarget": "Open terminal and chat files in",
     "terminalFileOpenTargetHint": "Where file links in terminal output or agent chats appear.",
     "documentOpenFloating": "Floating preview window",
-    "documentOpenEditorTab": "Workspace tab"
+    "documentOpenEditorTab": "Workspace tab",
+    "notifications": "Notifications",
+    "attentionSoundEnabled": "Notification sounds",
+    "attentionSoundWhenViewing": "Play sound while viewing terminal",
+    "dockBadge": "Dock badge"
   },
   "projectDefaults": {
     "description": "Set default options for new projects.",

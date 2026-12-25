@@ -36,6 +36,7 @@ import {
 import { AcpAgentsSettings } from '@/components/settings/AcpAgentsSettings'
 import { AgentHookSessionsPanel } from '@/components/settings/AgentHookSessionsPanel'
 import { AgentHooksSettings } from '@/components/settings/AgentHooksSettings'
+import { AttentionNotificationsSettings } from '@/components/settings/AttentionNotificationsSettings'
 import { CliResumeDefaultsSettings } from '@/components/settings/CliResumeDefaultsSettings'
 import { CoreRuntimeSettings } from '@/components/settings/CoreRuntimeSettings'
 import { DataMigrationSettings } from '@/components/settings/DataMigrationSettings'
@@ -393,6 +394,36 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'behavior.terminalFileOpenTarget',
     descriptionKey: 'behavior.terminalFileOpenTargetHint',
     keywords: ['terminal', 'chat', 'file link', 'floating', 'preview']
+  },
+  {
+    categoryId: 'behavior',
+    anchorId: 'attention-notifications',
+    labelKey: 'behavior.attentionSoundEnabled',
+    descriptionKey: 'behavior.notifications',
+    keywords: ['sound', 'audio', 'notification', 'alert', '提示音', '声音', '通知']
+  },
+  {
+    categoryId: 'behavior',
+    anchorId: 'attention-notifications',
+    labelKey: 'behavior.attentionSoundWhenViewing',
+    descriptionKey: 'behavior.notifications',
+    keywords: [
+      'sound',
+      'foreground',
+      'active terminal',
+      'viewing',
+      'approval',
+      '前台',
+      '提示音',
+      '审批'
+    ]
+  },
+  {
+    categoryId: 'behavior',
+    anchorId: 'attention-notifications',
+    labelKey: 'behavior.dockBadge',
+    descriptionKey: 'behavior.notifications',
+    keywords: ['dock', 'badge', 'unread', 'count', '角标', '未读']
   },
   {
     categoryId: 'project-defaults',
@@ -2085,6 +2116,8 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
               </SettingsGroup>
+
+              <AttentionNotificationsSettings />
             </div>
           </SettingsSection>
 

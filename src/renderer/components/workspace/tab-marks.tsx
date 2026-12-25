@@ -58,20 +58,35 @@ export function TabRunMark({
   return null
 }
 
+export type TabAgentMarkState = AgentTerminalState | 'failed'
+
 /**
- * What the agent inside the terminal is doing.
+ * Resolve the visible tab mark state. An unread terminal/agent failure takes
+ * precedence until the user views the terminal (which marks the failure read).
+ */
+export function resolveTabAgentMarkState(
+  agentState: AgentTerminalState | undefined,
+  hasUnreadFailure: boolean
+): TabAgentMarkState | undefined {
+  if (hasUnreadFailure) return 'failed'
+  return agentState
+}
+
+/**
+ * What the agent inside the terminal is doing, plus an unread failure mark.
  *
  * A star, borrowing the agent's own vocabulary — claude writes `✳` into its
- * title once a turn settles.
+ * title once a turn settles. Unread failures render a distinct `✕` in the
+ * destructive tone so they stay distinguishable even without colour or motion.
  *
  * Nothing is drawn for `unknown`. Absence is the honest rendering of "no
  * evidence": a dimmed star would be read as idle, which is exactly the wrong
  * answer for an agent that might be sitting on a permission prompt we cannot
- * see. State is carried by colour *and* motion so neither a monochrome display
- * nor `prefers-reduced-motion` leaves the three states indistinguishable, and
+ * see. State is carried by colour, glyph, *and* motion so neither a monochrome
+ * display nor `prefers-reduced-motion` leaves states indistinguishable, and
  * the label is exposed to assistive tech since the glyph alone says little.
  */
-export function TabAgentMark({ state }: { state?: AgentTerminalState }): React.JSX.Element | null {
+export function TabAgentMark({ state }: { state?: TabAgentMarkState }): React.JSX.Element | null {
   const { t } = useTranslation('terminal')
   if (state == null || state === 'unknown') return null
 
@@ -84,12 +99,13 @@ export function TabAgentMark({ state }: { state?: AgentTerminalState }): React.J
       data-agent-state={state}
       className={cn(
         'mr-1 shrink-0 text-3xs leading-none',
+        state === 'failed' && 'text-destructive',
         state === 'blocked' && 'text-warning',
         state === 'working' && 'text-primary motion-safe:animate-pulse',
         state === 'idle' && 'text-muted-foreground/60'
       )}
     >
-      ✳
+      {state === 'failed' ? '✕' : '✳'}
     </span>
   )
 }

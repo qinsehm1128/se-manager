@@ -52,6 +52,8 @@ export interface AttentionSoundPrefs {
   dockBadgeEnabled: boolean
   /** Fall back to an in-app toast when OS notifications are suppressed/denied. */
   inAppToastFallback: boolean
+  /** Play notification sounds even while the user is actively viewing the target terminal. */
+  playWhenViewing: boolean
 }
 
 export const DEFAULT_ATTENTION_SOUND_PREFS: AttentionSoundPrefs = {
@@ -60,7 +62,8 @@ export const DEFAULT_ATTENTION_SOUND_PREFS: AttentionSoundPrefs = {
   approvalSound: 'chime',
   doneSound: 'soft',
   dockBadgeEnabled: true,
-  inAppToastFallback: true
+  inAppToastFallback: true,
+  playWhenViewing: false
 }
 
 export const ATTENTION_MUTED_SCOPES_STORAGE_KEY = 'se:attention-muted-scopes:v1'
@@ -77,6 +80,25 @@ export const ATTENTION_KIND_PRIORITY: Readonly<Record<AttentionKind, number>> = 
 
 export function isUrgentAttentionKind(kind: AttentionKind): boolean {
   return kind === 'approval' || kind === 'question'
+}
+
+export function isFailureAttentionItem(item: Pick<AttentionItem, 'kind' | 'exitCode'>): boolean {
+  if (item.kind === 'error') return true
+  if (item.kind === 'exited') return item.exitCode == null || item.exitCode !== 0
+  return false
+}
+
+export function hasUnreadTerminalFailure(
+  items: Readonly<Record<string, AttentionItem>>,
+  terminalId: string
+): boolean {
+  if (!terminalId) return false
+  for (const item of Object.values(items)) {
+    if (item.terminalId === terminalId && !item.read && isFailureAttentionItem(item)) {
+      return true
+    }
+  }
+  return false
 }
 
 /**
