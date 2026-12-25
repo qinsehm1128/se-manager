@@ -1014,7 +1014,7 @@ fn main() -> ExitCode {
                 None
             }
         };
-        match serve(
+        let outcome = serve(
             acp,
             pty,
             terminal,
@@ -1043,8 +1043,9 @@ fn main() -> ExitCode {
                 plugins: None,
             },
         )
-        .await
-        {
+        .await;
+        se_manager_lib::web::lsp::shutdown().await;
+        match outcome {
             Ok(()) => {
                 for gateway in mcp_gateways {
                     gateway.shutdown().await;

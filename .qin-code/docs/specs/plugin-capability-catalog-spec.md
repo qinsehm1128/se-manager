@@ -353,6 +353,7 @@ Conventions: `confirm=none` (read or harmless), `grant` (install-time grant is e
 
 | event id | source emit (file:line) | payload summary | scope |
 |---|---|---|---|
+| se.events.lspDiagnostics | `acp:lsp_diagnostics` (`lsp.rs:281`, WS `lsp_diagnostics`) | `{editor,version}` only; re-read via scoped diagnostics request | project |
 | se.events.agentChatUpdated | `agent-chat-updated` (`agent_chat/mod.rs`, `lib.rs`, `web/router.rs`) | `{terminal_id,cursor}` only; view-authorized clients tail snapshots; never emits prompts/tools/secrets | terminal |
 | se.events.agentHookEvent | `agent-hooks-state` (`agent_hooks/mod.rs`, `lib.rs`, `web/router.rs`) | `AgentHookEvent`: sequence, terminal_id, project_id, agent, session_id, kind, at, transcript_path?, tool_name?, ok?; metadata only | project/terminal |
 | se.events.acpAgentSpawned | `acp/events.rs:337` | `{sessionId, agentId, runtime, cwd}` | session |
@@ -1047,6 +1048,8 @@ bridge 的独立 token 不是外部 MCP bearer，也不是插件授权令牌。H
 | se.agentHooks.inferPermissionAnswered | agent_hooks_infer_permission_answered_cmd — agent_hooks/commands.rs; POST /api/agent-hooks/infer-permission-answered | W | project | none | OPEN | Transitions `NeedsApproval` -> `Busy` only when explicit Yes and sole awaited permission match current session/generation; refuses MCP elicitation and multi-queued prompts. No secrets. |
 | se.worktree.portsScan | worktree_ports_scan — worktree_ops_commands.rs; POST /worktree/ports/scan | R | project | none | OPEN | Lists localhost listening TCP ports attributed to managed worktree process trees (`{port,pid,processName,cwd,worktreePath,url,protocol}`). |
 | se.worktree.portsKill | worktree_ports_kill — worktree_ops_commands.rs; POST /worktree/ports/kill | W | project | per-call | OPEN | Local operator only; terminates verified user-owned process bound to requested `(pid, port)`. |
+| se.lsp.status | lsp_status `lsp.rs:266`; HTTP `GET /processes/lsp/status` | R | global | none | OPEN | Installed host server flags by language, no executable paths. Remote: terminal.create. |
+| se.lsp.request | lsp_request `lsp.rs:271`; HTTP `POST /processes/lsp` | W | project | per-call | OPEN | Scoped file + editor/version, sync, diagnostics, completion, hover, definition, cancel by id or close. Starts fixed local server only, bounded request, no external targets. Remote: terminal.create. |
 | se.process.list | list_processes — procs.rs; HTTP `GET /processes` — procs.rs, web/router.rs | R | global | none | OPEN | Host processes `{pid,startTime,name,command,cpu,memory,fromApp,canEnd}` plus machine CPU and memory. Credentials in command lines are masked. Remote devices need the `terminal.create` scope. |
 | se.process.end | end_process — procs.rs; HTTP `POST /processes/end` — procs.rs, web/router.rs | W | global | per-call | OPEN | `{pid,startTime,force}` → `{ended}`. Ends only the exact process listed (`PROCESS_GONE` otherwise), never this app, its core processes, or another user's process. Remote devices need the `terminal.create` scope. |
 | se.worktree.portsProbe | worktree_ports_probe — worktree_ops_commands.rs; POST /worktree/ports/probe | R | project | none | OPEN | Localhost TCP/HTTP reachability probe on the given port; never leaves loopback. |
