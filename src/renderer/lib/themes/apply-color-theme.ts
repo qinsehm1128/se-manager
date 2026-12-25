@@ -25,7 +25,8 @@ import {
   type ColorThemeChangedDetail,
   type ColorThemeDefinition,
   type ThemeAppearance,
-  type ThemePalette
+  type ThemePalette,
+  type ThemeTerminalColors
 } from './types'
 
 let lastAppliedThemeId = DEFAULT_COLOR_THEME_ID
@@ -228,7 +229,11 @@ function applyCssVariables(palette: ThemePalette, appearance: ThemeAppearance): 
   applyDocumentAppearance(appearance)
 }
 
-export function paletteToXtermTheme(palette: ThemePalette, appearance: ThemeAppearance): ITheme {
+export function paletteToXtermTheme(
+  palette: ThemePalette,
+  appearance: ThemeAppearance,
+  terminal?: ThemeTerminalColors
+): ITheme {
   const isLight = appearance === 'light'
   return {
     background: palette.neutral,
@@ -240,7 +245,7 @@ export function paletteToXtermTheme(palette: ThemePalette, appearance: ThemeAppe
     selectionInactiveBackground: isLight
       ? darkenHex(palette.neutral, 0.06)
       : lightenHex(palette.neutral, 0.12),
-    ...ansi16FromPalette(palette, appearance)
+    ...(terminal ?? ansi16FromPalette(palette, appearance))
   }
 }
 
@@ -297,7 +302,7 @@ export function getActiveTerminalThemeId(): string {
 
 export function getActiveTerminalTheme(): ITheme {
   const theme = getColorThemeDefinition(getActiveTerminalThemeId())
-  return paletteToXtermTheme(theme.dark.palette, theme.appearance)
+  return paletteToXtermTheme(theme.dark.palette, theme.appearance, theme.dark.terminal)
 }
 
 export function isKnownColorThemeId(themeId: string): boolean {
@@ -311,6 +316,6 @@ export function resolveThemeForTest(theme: ColorThemeDefinition): {
 } {
   return {
     syntax: resolveSyntaxColors(theme),
-    xterm: paletteToXtermTheme(theme.dark.palette, theme.appearance)
+    xterm: paletteToXtermTheme(theme.dark.palette, theme.appearance, theme.dark.terminal)
   }
 }

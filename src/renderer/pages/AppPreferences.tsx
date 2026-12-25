@@ -48,6 +48,7 @@ import {
   SettingsLayout,
   SettingsSection
 } from '@/components/settings/SettingsLayout'
+import { ThemeLibrary } from '@/components/settings/ThemeLibrary'
 import { UpdateComponentDiff } from '@/components/settings/UpdateComponentDiff'
 import { WorkspaceOpsSettings } from '@/components/settings/WorkspaceOpsSettings'
 import { Switch } from '@/components/ui/switch'
@@ -267,6 +268,12 @@ const APP_PREF_CATEGORY_DEFS = [
 ] as const
 
 const APP_PREF_SEARCH_DEFS = [
+  {
+    categoryId: 'appearance',
+    labelKey: 'appearance.theme',
+    descriptionKey: 'appearance.themeHint',
+    keywords: ['color', 'dark', 'light', 'import', 'ghostty', 'alacritty', '主题', '配色']
+  },
   {
     categoryId: 'appearance',
     labelKey: 'appearance.fontFamily',
@@ -1452,6 +1459,8 @@ export default function AppPreferences(): React.JSX.Element {
                   {tSettings('categories.appearance')}
                 </h2>
               </div>
+
+              <ThemeLibrary />
 
               <SettingsGroup>
                 <SettingsRow

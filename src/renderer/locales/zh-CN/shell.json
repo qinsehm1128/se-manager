@@ -443,6 +443,10 @@
     }
   },
   "themes": {
+    "delete": "删除 {{name}}",
+    "deleteTitle": "删除 {{name}}？",
+    "deleteMessage": "导入的主题会被移除，无法撤销。",
+    "deleteConfirm": "删除",
     "lightVariant": "{{name}} 浅色",
     "dialogLabel": "颜色主题选择器",
     "title": "颜色主题",
@@ -456,9 +460,12 @@
     "cancel": "Esc 取消",
     "apply": "Enter 应用",
     "customGroup": "自定义",
-    "import": "从 JSON 导入主题",
+    "import": "导入主题（JSON、Ghostty、Alacritty）",
     "export": "将高亮主题导出为 JSON",
     "errors": {
+      "unknownFormat": "不是 Se、Ghostty 或 Alacritty 主题",
+      "missingColors": "缺少或无法识别的颜色：{{colors}}",
+      "tooLarge": "文件过大，不像主题文件",
       "invalidJson": "文件不是合法的 JSON",
       "invalidShape": "主题必须是一个 JSON 对象",
       "invalidId": "主题的 \"id\" 必须是非空字符串",

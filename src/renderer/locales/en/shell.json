@@ -515,6 +515,10 @@
     }
   },
   "themes": {
+    "delete": "Delete {{name}}",
+    "deleteTitle": "Delete {{name}}?",
+    "deleteMessage": "The imported theme will be removed. This cannot be undone.",
+    "deleteConfirm": "Delete",
     "lightVariant": "{{name}} Light",
     "dialogLabel": "Color theme picker",
     "title": "Color Themes",
@@ -528,9 +532,12 @@
     "cancel": "Esc cancel",
     "apply": "Enter apply",
     "customGroup": "Custom",
-    "import": "Import theme from JSON",
+    "import": "Import theme (JSON, Ghostty, Alacritty)",
     "export": "Export highlighted theme as JSON",
     "errors": {
+      "unknownFormat": "Not a Se, Ghostty or Alacritty theme",
+      "missingColors": "Missing or unreadable colors: {{colors}}",
+      "tooLarge": "File is too large to be a theme",
       "invalidJson": "File is not valid JSON",
       "invalidShape": "Theme must be a JSON object",
       "invalidId": "Theme \"id\" must be a non-empty string",

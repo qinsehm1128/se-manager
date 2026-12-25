@@ -126,6 +126,9 @@
     "systemHint": "Follows your operating system language when supported."
   },
   "appearance": {
+    "theme": "Theme",
+    "themeHint": "Choose or import a color theme.",
+    "importTheme": "Import",
     "description": "Customize the look and feel of your terminal.",
     "uiZoom": "UI Zoom Level",
     "zoomHint": "Zoom the entire interface (50–300%). Also adjustable with Ctrl+=, Ctrl+-, Ctrl+0.",

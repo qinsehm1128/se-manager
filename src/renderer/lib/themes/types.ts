@@ -28,8 +28,34 @@ export type ThemeSyntaxOverrides = Partial<{
   'syntax-punctuation': string
 }>
 
+/** The 16 ANSI colors in palette order, named as xterm names them. */
+export const TERMINAL_ANSI_KEYS = [
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white',
+  'brightBlack',
+  'brightRed',
+  'brightGreen',
+  'brightYellow',
+  'brightBlue',
+  'brightMagenta',
+  'brightCyan',
+  'brightWhite'
+] as const
+
+export type ThemeTerminalColors = Record<(typeof TERMINAL_ANSI_KEYS)[number], string> & {
+  cursor?: string
+}
+
 export interface ThemeVariant {
   palette: ThemePalette
+  /** Exact terminal colors; without them the ANSI table is derived from `palette`. */
+  terminal?: ThemeTerminalColors
   overrides?: ThemeSyntaxOverrides
 }
 

@@ -29,6 +29,7 @@ export {
   type CustomThemeResult,
   deleteCustomColorTheme,
   exportCustomColorTheme,
+  importColorThemeFile,
   importCustomColorTheme,
   loadCustomColorThemes,
   mergeCustomColorThemes,
