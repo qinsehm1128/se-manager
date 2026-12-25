@@ -42,6 +42,8 @@ import {
 } from '@shared/types/cli-session.types'
 import type { EditorWorkspaceList } from '@shared/types/editor-workspace.types'
 import type {
+  FileSearchOptions,
+  FileSearchResponse,
   ResolveFilePathsRequest,
   ResolveFilePathsResponse
 } from '@shared/types/filesystem.types'
@@ -267,6 +269,44 @@ async function parseBody<T>(res: Response): Promise<IpcResult<T>> {
  * `WEB_UNSUPPORTED` for those (see `tauri-filesystem-api.ts`).
  */
 export const webServerFilesystem = {
+  async searchContent(
+    scopeRoot: string,
+    rootPath: string,
+    query: string,
+    options?: FileSearchOptions,
+    signal?: AbortSignal
+  ): Promise<IpcResult<FileSearchResponse>> {
+    return postJson<FileSearchResponse>(
+      '/search/content',
+      {
+        scopeRoot,
+        rootPath,
+        query,
+        ...(options ? { options } : {})
+      },
+      signal
+    )
+  },
+
+  async searchFileNames(
+    scopeRoot: string,
+    rootPath: string,
+    query: string,
+    options?: FileSearchOptions,
+    signal?: AbortSignal
+  ): Promise<IpcResult<{ files: string[]; truncated: boolean }>> {
+    return postJson<{ files: string[]; truncated: boolean }>(
+      '/search/file-names',
+      {
+        scopeRoot,
+        rootPath,
+        query,
+        ...(options ? { options } : {})
+      },
+      signal
+    )
+  },
+
   async createDirectory(dirPath: string): Promise<IpcResult<void>> {
     return postJson<void>('/fs/mkdir', { path: dirPath })
   },

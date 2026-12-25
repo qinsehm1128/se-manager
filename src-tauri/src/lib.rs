@@ -89,6 +89,7 @@ pub mod system_hotkeys;
 use se_pty::trackers;
 mod updater_api;
 pub mod usage;
+pub mod search_filter;
 pub mod web;
 pub use web::file_preview;
 /// Local memory timeline for the GUI and the WebKit helpers it owns. macOS

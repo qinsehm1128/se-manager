@@ -514,7 +514,13 @@ describe('tauriFilesystemApi (web branch)', () => {
     expect(mockFetch).not.toHaveBeenCalled()
   })
 
-  it('searchContentStreamStart returns WEB_UNSUPPORTED on web (no invoke)', async () => {
+  it('searchContentStreamStart uses the authenticated web search route', async () => {
+    mockFetch.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { results: [], truncated: false, scannedFiles: 0, failedFiles: 0 }
+      })
+    )
     const result = await tauriFilesystemApi.searchContentStreamStart(
       'id1',
       '/scope',
@@ -522,44 +528,22 @@ describe('tauriFilesystemApi (web branch)', () => {
       'query'
     )
 
-    expect(result.success).toBe(false)
-    if (!result.success) {
-      expect(result.code).toBe('WEB_UNSUPPORTED')
-      expect(result.error).toBe('Streaming search is not available in the web client')
-    }
-    expect(mockFetch).not.toHaveBeenCalled()
+    expect(result.success).toBe(true)
+    expect(mockFetch).toHaveBeenCalledWith(
+      `${window.location.origin}/search/content`,
+      expect.objectContaining({ method: 'POST' })
+    )
   })
 
-  it('localizes unsupported streaming search errors in Simplified Chinese', async () => {
-    await i18n.changeLanguage('zh-CN')
-
-    const results = await Promise.all([
-      tauriFilesystemApi.searchContentStreamStart('id1', '/scope', '/root', 'query'),
-      tauriFilesystemApi.searchContentStreamCancel('id1'),
-      tauriFilesystemApi.searchFileNamesStreamStart('id2', '/scope', '/root', 'query'),
-      tauriFilesystemApi.searchFileNamesStreamCancel('id2')
-    ])
-
-    for (const result of results) {
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.code).toBe('WEB_UNSUPPORTED')
-        expect(result.error).toBe('网页客户端暂不支持流式搜索')
-      }
-    }
-    expect(mockFetch).not.toHaveBeenCalled()
-  })
-
-  it('searchContentStreamCancel returns WEB_UNSUPPORTED on web', async () => {
+  it('searchContentStreamCancel is a successful no-op after a completed web request', async () => {
     const result = await tauriFilesystemApi.searchContentStreamCancel('id1')
-
-    expect(result.success).toBe(false)
-    if (!result.success) {
-      expect(result.code).toBe('WEB_UNSUPPORTED')
-    }
+    expect(result.success).toBe(true)
   })
 
-  it('searchFileNamesStreamStart returns WEB_UNSUPPORTED on web (no invoke)', async () => {
+  it('searchFileNamesStreamStart uses the authenticated web search route', async () => {
+    mockFetch.mockResolvedValue(
+      jsonResponse({ success: true, data: { files: [], truncated: false } })
+    )
     const result = await tauriFilesystemApi.searchFileNamesStreamStart(
       'id2',
       '/scope',
@@ -567,19 +551,65 @@ describe('tauriFilesystemApi (web branch)', () => {
       'query'
     )
 
-    expect(result.success).toBe(false)
-    if (!result.success) {
-      expect(result.code).toBe('WEB_UNSUPPORTED')
-    }
-    expect(mockFetch).not.toHaveBeenCalled()
+    expect(result.success).toBe(true)
+    expect(mockFetch).toHaveBeenCalledWith(
+      `${window.location.origin}/search/file-names`,
+      expect.objectContaining({ method: 'POST' })
+    )
   })
 
-  it('searchFileNamesStreamCancel returns WEB_UNSUPPORTED on web', async () => {
-    const result = await tauriFilesystemApi.searchFileNamesStreamCancel('id2')
+  it('replays a web search as stream events and passes its options', async () => {
+    const batch = vi.fn()
+    const done = vi.fn()
+    const stopBatch = tauriFilesystemApi.onSearchContentBatch(batch)
+    const stopDone = tauriFilesystemApi.onSearchContentDone(done)
+    const results = [{ filePath: '/root/a.ts', matches: [{ lineNumber: 1, lineText: 'x' }] }]
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        success: true,
+        data: { results, truncated: true, scannedFiles: 0, failedFiles: 0 }
+      })
+    )
+    await tauriFilesystemApi.searchContentStreamStart('ok', '/root', '/root', 'x', { regex: true })
+    expect(JSON.parse(mockFetch.mock.lastCall?.[1].body)).toMatchObject({
+      query: 'x',
+      options: { regex: true }
+    })
+    expect(batch).toHaveBeenCalledWith({ searchId: 'ok', results, truncated: true })
+    expect(done).toHaveBeenLastCalledWith(expect.objectContaining({ searchId: 'ok' }))
 
-    expect(result.success).toBe(false)
-    if (!result.success) {
-      expect(result.code).toBe('WEB_UNSUPPORTED')
-    }
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ success: false, error: 'bad pattern', code: 'INVALID_REGEX' })
+    )
+    await tauriFilesystemApi.searchContentStreamStart('bad', '/root', '/root', '(', { regex: true })
+    expect(done).toHaveBeenLastCalledWith(
+      expect.objectContaining({ searchId: 'bad', code: 'INVALID_REGEX', error: 'bad pattern' })
+    )
+    expect(batch).toHaveBeenCalledTimes(1)
+    stopBatch()
+    stopDone()
+  })
+
+  it('aborts a cancelled web search and reports nothing for it', async () => {
+    const done = vi.fn()
+    const stop = tauriFilesystemApi.onSearchFileNamesDone(done)
+    let signal: AbortSignal | undefined
+    mockFetch.mockImplementationOnce((_url: string, init: RequestInit) => {
+      signal = init.signal ?? undefined
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    })
+    const running = tauriFilesystemApi.searchFileNamesStreamStart('id3', '/root', '/root', 'x')
+    await tauriFilesystemApi.searchFileNamesStreamCancel('id3')
+    await running
+    expect(signal?.aborted).toBe(true)
+    expect(done).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('searchFileNamesStreamCancel is a successful no-op after a completed web request', async () => {
+    const result = await tauriFilesystemApi.searchFileNamesStreamCancel('id2')
+    expect(result.success).toBe(true)
   })
 })

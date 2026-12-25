@@ -21,14 +21,18 @@
 //! per `terminal_ws.rs`).
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::process::Stdio;
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 
 use crate::commands::{
-    build_search_args, configure_background_command, detect_rg_path, resolve_rg_path,
-    search_processes, validated_search_root, FileSearchMatch, FileSearchResponse, FileSearchResult,
-    RgInfoResponse, SearchContentCancelRequest, SearchContentRequest, MAX_SEARCH_QUERY_LEN,
+    build_search_args, configure_background_command, detect_rg_path, file_name_search_args,
+    resolve_rg_path, search_processes, validated_search_root, FileSearchMatch, FileSearchResponse,
+    FileSearchResult, RgInfoResponse, SearchContentCancelRequest, SearchContentRequest,
+    MAX_SEARCH_QUERY_LEN,
 };
+use crate::search_filter::{match_ranges, SearchFilter};
 use crate::web::fs_api::IpcBody;
 use crate::web::ws::AppState;
 
@@ -140,7 +144,24 @@ pub async fn content(
 
     let max_files_with_matches: usize = 100;
     let max_matches_per_file: usize = 30;
-    let args = build_search_args(&trimmed_query, &validated_root, max_matches_per_file);
+    let filter = match SearchFilter::new(&trimmed_query, &validated_root, &req.options) {
+        Ok(filter) => filter,
+        Err(error) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<FileSearchResponse>::err(
+                    error.message,
+                    error.code,
+                )),
+            );
+        }
+    };
+    let args = build_search_args(
+        &trimmed_query,
+        &validated_root,
+        max_matches_per_file,
+        &req.options,
+    );
 
     let result = tokio::task::spawn_blocking(
         move || -> Result<FileSearchResponse, (String, &'static str)> {
@@ -193,6 +214,9 @@ pub async fn content(
                     Some(p) => p.replace('\\', "/"),
                     None => continue,
                 };
+                if !filter.accepts(&file_path) {
+                    continue;
+                }
 
                 let line_number = match parsed
                     .get("data")
@@ -227,6 +251,7 @@ pub async fn content(
                     }
                     matches.push(FileSearchMatch {
                         line_number,
+                        ranges: match_ranges(&parsed, &line_text),
                         line_text,
                     });
                 }
@@ -256,6 +281,144 @@ pub async fn content(
         }
     };
     (StatusCode::OK, Json(body))
+}
+
+const MAX_FILE_NAMES: usize = 100;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileNameSearchResponse {
+    pub files: Vec<String>,
+    pub truncated: bool,
+}
+
+/// `POST /search/file-names` — file name search with the root boundary, query
+/// limit and options of [`content`], capped like the desktop stream.
+pub async fn file_names(
+    State(state): State<AppState>,
+    Json(req): Json<SearchContentRequest>,
+) -> impl IntoResponse {
+    let result = file_name_search(&state, req).await;
+    (
+        StatusCode::OK,
+        Json(match result {
+            Ok(found) => IpcBody::ok(found),
+            Err((message, code)) => {
+                log::warn!(target: "se_manager::web::search_api", "operation=search_file_names stable_code={code}");
+                IpcBody::err(message, code)
+            }
+        }),
+    )
+}
+
+async fn file_name_search(
+    state: &AppState,
+    req: SearchContentRequest,
+) -> Result<FileNameSearchResponse, (String, String)> {
+    let fail = |code: &str, message: String| (message, code.to_string());
+    let query = req.query.trim().to_string();
+    if query.is_empty() {
+        return Ok(FileNameSearchResponse {
+            files: vec![],
+            truncated: false,
+        });
+    }
+    if query.chars().count() > MAX_SEARCH_QUERY_LEN {
+        return Err(fail(
+            "QUERY_TOO_LONG",
+            format!("Search query too long (max {MAX_SEARCH_QUERY_LEN} characters)"),
+        ));
+    }
+    let root = validated_search_root(&req.scope_root, &req.root_path).map_err(|error| {
+        fail(
+            "PATH_VALIDATION_FAILED",
+            format!("Invalid search path: {error}"),
+        )
+    })?;
+    let canonical = std::path::Path::new(&root)
+        .canonicalize()
+        .map_err(|error| {
+            fail(
+                "PATH_VALIDATION_FAILED",
+                format!("Invalid search root: {error}"),
+            )
+        })?;
+    let outside = {
+        let project_root = state.project_root.read();
+        crate::web::git_api::ensure_within_project_boundary::<()>(
+            &canonical,
+            &project_root,
+            &state.registry,
+        )
+    };
+    if outside.is_some() {
+        return Err(fail(
+            "OUTSIDE_PROJECT_ROOT",
+            "Search root is outside the project".to_string(),
+        ));
+    }
+    let filter = SearchFilter::new(&query, &root, &req.options)
+        .map_err(|error| fail(error.code, error.message))?;
+    let args = file_name_search_args(&query, &root, false, &req.options);
+    tokio::task::spawn_blocking(move || list_file_names(args, &filter))
+        .await
+        .unwrap_or_else(|error| Err(format!("search task failed: {error}")))
+        .map_err(|message| fail("SEARCH_ERROR", message))
+}
+
+/// Reads ripgrep line by line, so a huge tree stops at the cap.
+fn list_file_names(
+    args: Vec<String>,
+    filter: &SearchFilter,
+) -> Result<FileNameSearchResponse, String> {
+    let mut command = std::process::Command::new(detect_rg_path());
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_background_command(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("rg spawn failed: {error}"))?;
+    let mut files = Vec::new();
+    let mut truncated = false;
+    let mut failure = None;
+    match child.stdout.take() {
+        Some(stdout) => {
+            for line in BufReader::new(stdout).lines() {
+                match line {
+                    Ok(path) if !filter.accepts_name(&path) => {}
+                    Ok(_) if files.len() >= MAX_FILE_NAMES => {
+                        truncated = true;
+                        break;
+                    }
+                    Ok(path) => files.push(path.replace('\\', "/")),
+                    Err(error) => {
+                        failure = Some(format!("stdout read error: {error}"));
+                        break;
+                    }
+                }
+            }
+        }
+        None => failure = Some("failed to capture rg stdout".to_string()),
+    }
+    // Stopped early: nobody drains the pipe any more, so rg would never exit.
+    if truncated || failure.is_some() {
+        if let Err(error) = child.kill() {
+            log::warn!(target: "se_manager::web::search_api", "operation=search_file_names stage=kill error={error}");
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("rg wait failed: {error}"))?;
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    // 1 means "no matches".
+    if !truncated && !matches!(status.code(), Some(0 | 1)) {
+        return Err(format!("rg failed ({status})"));
+    }
+    Ok(FileNameSearchResponse { files, truncated })
 }
 
 /// `POST /search/cancel` — cancel a running streaming search. Reuses
@@ -350,6 +513,7 @@ mod tests {
         axum::Router::new()
             .route("/search/rg-info", get(rg_info))
             .route("/search/content", post(content))
+            .route("/search/file-names", post(file_names))
             .route("/search/cancel", post(cancel))
             .with_state(state)
     }
@@ -440,5 +604,144 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body: IpcBody<()> = body_as_json(resp.into_body()).await;
         assert!(body.success, "cancel of unknown id should succeed");
+    }
+
+    async fn search<T: serde::de::DeserializeOwned>(
+        route: &str,
+        root: &std::path::Path,
+        query: &str,
+        options: serde_json::Value,
+    ) -> IpcBody<T> {
+        let request = serde_json::json!({
+            "scopeRoot": root, "rootPath": root, "query": query, "options": options
+        });
+        body_as_json(post_json(test_state(), route, &request).await.into_body()).await
+    }
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let dir = tempfile::tempdir_in(base).unwrap();
+        for (path, text) in files {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    fn names(paths: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut names: Vec<String> = paths
+            .into_iter()
+            .map(|path| path.rsplit('/').next().unwrap_or_default().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn content_search_applies_options_without_opening_built_in_exclusions() {
+        let dir = project(&[
+            ("src/a.ts", "const Tab = 1"),
+            ("src/b.ts", "const tab = 1"),
+            ("src/c.md", "Tab"),
+            ("node_modules/x/d.ts", "Tab"),
+        ]);
+        for (query, options, wanted) in [
+            ("tab", serde_json::json!({}), vec!["a.ts", "b.ts", "c.md"]),
+            (
+                "Tab",
+                serde_json::json!({ "caseSensitive": true, "include": ["*.ts"] }),
+                vec!["a.ts"],
+            ),
+            (
+                "t.b = \\d",
+                serde_json::json!({ "regex": true, "exclude": ["b.*"] }),
+                vec!["a.ts"],
+            ),
+            ("ta", serde_json::json!({ "wholeWord": true }), vec![]),
+        ] {
+            let body: IpcBody<FileSearchResponse> =
+                search("/search/content", dir.path(), query, options).await;
+            let found = body.data.expect("search succeeds").results;
+            assert_eq!(names(found.into_iter().map(|file| file.file_path)), wanted);
+        }
+    }
+
+    #[tokio::test]
+    async fn file_name_search_applies_options_and_reports_the_cap() {
+        let dir = project(&[
+            ("src/Tab.tsx", ""),
+            ("src/TabBar.tsx", ""),
+            ("lib/tab.ts", ""),
+            ("node_modules/tab.js", ""),
+        ]);
+        for (options, wanted) in [
+            (
+                serde_json::json!({}),
+                vec!["Tab.tsx", "TabBar.tsx", "tab.ts"],
+            ),
+            (
+                serde_json::json!({ "include": ["src"] }),
+                vec!["Tab.tsx", "TabBar.tsx"],
+            ),
+            (
+                serde_json::json!({ "wholeWord": true }),
+                vec!["Tab.tsx", "tab.ts"],
+            ),
+            (
+                serde_json::json!({ "caseSensitive": true, "exclude": ["*Bar*"] }),
+                vec![],
+            ),
+        ] {
+            let query = if wanted.is_empty() { "tAB" } else { "tab" };
+            let body: IpcBody<FileNameSearchResponse> =
+                search("/search/file-names", dir.path(), query, options).await;
+            let found = body.data.expect("search succeeds");
+            assert_eq!(names(found.files), wanted);
+            assert!(!found.truncated);
+        }
+
+        let many: Vec<String> = (0..MAX_FILE_NAMES + 5)
+            .map(|at| format!("n{at}.txt"))
+            .collect();
+        let files: Vec<(&str, &str)> = many.iter().map(|name| (name.as_str(), "")).collect();
+        let dir = project(&files);
+        let body: IpcBody<FileNameSearchResponse> = search(
+            "/search/file-names",
+            dir.path(),
+            ".txt",
+            serde_json::json!({}),
+        )
+        .await;
+        let found = body.data.expect("search succeeds");
+        assert_eq!(found.files.len(), MAX_FILE_NAMES);
+        assert!(found.truncated);
+    }
+
+    #[tokio::test]
+    async fn unusable_searches_are_refused_with_a_code() {
+        let dir = project(&[("a.txt", "x")]);
+        for route in ["/search/content", "/search/file-names"] {
+            for (query, options, code) in [
+                ("(", serde_json::json!({ "regex": true }), "INVALID_REGEX"),
+                (
+                    "x",
+                    serde_json::json!({ "include": ["{a"] }),
+                    "INVALID_GLOB",
+                ),
+            ] {
+                let body: IpcBody<serde_json::Value> =
+                    search(route, dir.path(), query, options).await;
+                assert_eq!(body.code.as_deref(), Some(code), "{route}");
+            }
+            let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let body: IpcBody<serde_json::Value> =
+                search(route, outside, "x", serde_json::json!({})).await;
+            assert_eq!(
+                body.code.as_deref(),
+                Some("OUTSIDE_PROJECT_ROOT"),
+                "{route}"
+            );
+        }
     }
 }

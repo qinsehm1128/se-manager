@@ -1,4 +1,5 @@
 use crate::browser_tab_manager::{BrowserBounds, BrowserTabInfo, BrowserTabManager};
+use crate::search_filter::{match_ranges, SearchFilter, SearchOptions};
 use crate::conversation::TerminalSpawnIntentV1;
 use crate::core::TerminalServiceHandle;
 use crate::migrations::{
@@ -3228,6 +3229,9 @@ pub struct RollbackRequest {
 pub struct FileSearchMatch {
     pub line_number: usize,
     pub line_text: String,
+    /// Matched parts of `line_text` as `[start, end)` UTF-16 offsets.
+    #[serde(default)]
+    pub ranges: Vec<[usize; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3252,6 +3256,8 @@ pub struct SearchContentRequest {
     pub scope_root: String,
     pub root_path: String,
     pub query: String,
+    #[serde(default)]
+    pub options: SearchOptions,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3261,6 +3267,8 @@ pub struct SearchContentStreamRequest {
     pub root_path: String,
     pub query: String,
     pub search_id: String,
+    #[serde(default)]
+    pub options: SearchOptions,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3311,6 +3319,8 @@ pub struct SearchFileNamesStreamRequest {
     /// carries `ignored: false`. See ADR 0003.
     #[serde(default)]
     pub include_ignored: bool,
+    #[serde(default)]
+    pub options: SearchOptions,
 }
 
 /// One filename-search hit. `ignored` is set when the path runs through a
@@ -3514,17 +3524,26 @@ pub(crate) fn build_search_args(
     query: &str,
     root_path: &str,
     max_matches_per_file: usize,
+    options: &SearchOptions,
 ) -> Vec<String> {
     let mut args = vec![
         "--json".to_string(),
-        "-F".to_string(),
-        "-i".to_string(),
         "-n".to_string(),
         "--max-filesize".to_string(),
         "1M".to_string(),
         "--max-count".to_string(),
         max_matches_per_file.to_string(),
     ];
+
+    if !options.regex {
+        args.push("-F".to_string());
+    }
+    if !options.case_sensitive {
+        args.push("-i".to_string());
+    }
+    if options.whole_word {
+        args.push("-w".to_string());
+    }
 
     for ignored in [
         "node_modules",
@@ -3644,7 +3663,7 @@ fn rank_search_hits(
 /// and `--no-ignore --hidden` are added so ignored/hidden files surface;
 /// classification + non-ignored-first ranking happen after the walk. See ADR
 /// 0003.
-fn build_file_name_search_args(query: &str, root_path: &str, include_ignored: bool) -> Vec<String> {
+pub(crate) fn build_file_name_search_args(query: &str, root_path: &str, include_ignored: bool) -> Vec<String> {
     // Escape glob metacharacters that ripgrep would otherwise interpret as
     // wildcards (`*`, `?`, `[`, `]`, `{`, `}`, `\`) so the query is matched
     // as a substring of the basename. `{`/`}` are alternation in globset.
@@ -3696,6 +3715,23 @@ fn build_file_name_search_args(query: &str, root_path: &str, include_ignored: bo
     }
 
     args.push(root_path.to_string());
+    args
+}
+
+/// [`build_file_name_search_args`], listing every file when the options need
+/// more than its "contains, ignoring case" glob; `SearchFilter` then decides.
+pub(crate) fn file_name_search_args(
+    query: &str,
+    root_path: &str,
+    include_ignored: bool,
+    options: &SearchOptions,
+) -> Vec<String> {
+    let mut args = build_file_name_search_args(query, root_path, include_ignored);
+    if options.changes_matching() {
+        if let Some(at) = args.iter().position(|arg| arg == "--iglob") {
+            args.drain(at..at + 2);
+        }
+    }
     args
 }
 
@@ -3781,9 +3817,32 @@ pub async fn search_content_stream(
         }
     };
 
+    let filter = match SearchFilter::new(&trimmed_query, &validated_root, &request.options) {
+        Ok(filter) => filter,
+        Err(error) => {
+            let _ = app_handle.emit(
+                "search-content-done",
+                SearchContentDoneEvent {
+                    search_id: request.search_id,
+                    truncated: false,
+                    scanned_files: 0,
+                    failed_files: 0,
+                    code: Some(error.code.to_string()),
+                    error: Some(error.message),
+                },
+            );
+            return Ok(IpcResult::success(()));
+        }
+    };
+
     let max_files_with_matches: usize = 100;
     let max_matches_per_file: usize = 30;
-    let args = build_search_args(&trimmed_query, &validated_root, max_matches_per_file);
+    let args = build_search_args(
+        &trimmed_query,
+        &validated_root,
+        max_matches_per_file,
+        &request.options,
+    );
 
     let rg_path = detect_rg_path();
     let mut rg_command = Command::new(&rg_path);
@@ -3901,6 +3960,9 @@ pub async fn search_content_stream(
                 Some(p) => p.replace('\\', "/"),
                 None => continue,
             };
+            if !filter.accepts(&file_path) {
+                continue;
+            }
 
             let line_number = match parsed
                 .get("data")
@@ -3936,6 +3998,7 @@ pub async fn search_content_stream(
                 }
                 let new_match = FileSearchMatch {
                     line_number,
+                    ranges: match_ranges(&parsed, &line_text),
                     line_text,
                 };
                 matches.push(new_match.clone());
@@ -4105,8 +4168,29 @@ pub async fn search_file_names_stream(
         }
     };
 
-    let args =
-        build_file_name_search_args(&trimmed_query, &validated_root, request.include_ignored);
+    let filter = match SearchFilter::new(&trimmed_query, &validated_root, &request.options) {
+        Ok(filter) => filter,
+        Err(error) => {
+            let _ = app_handle.emit(
+                "search-file-names-done",
+                SearchFileNamesDoneEvent {
+                    search_id,
+                    truncated: false,
+                    total_files: 0,
+                    code: Some(error.code.to_string()),
+                    error: Some(error.message),
+                },
+            );
+            return Ok(IpcResult::success(()));
+        }
+    };
+
+    let args = file_name_search_args(
+        &trimmed_query,
+        &validated_root,
+        request.include_ignored,
+        &request.options,
+    );
 
     let rg_path = detect_rg_path();
     let mut rg_command = Command::new(&rg_path);
@@ -4206,6 +4290,9 @@ pub async fn search_file_names_stream(
                     // renderer never sees a `\\?\` blob in click paths.
                     let normalized =
                         path_validation::strip_verbatim_prefix(&line).replace('\\', "/");
+                    if !filter.accepts_name(&normalized) {
+                        continue;
+                    }
                     if include_ignored {
                         // Stop as soon as the non-ignored bucket is full: later
                         // ignored hits can no longer survive `rank_search_hits`,
@@ -4408,7 +4495,17 @@ pub async fn search_content(
         }
     };
 
-    let args = build_search_args(trimmed_query, &validated_root, max_matches_per_file);
+    let filter = match SearchFilter::new(trimmed_query, &validated_root, &request.options) {
+        Ok(filter) => filter,
+        Err(error) => return Ok(IpcResult::error(error.message, error.code)),
+    };
+
+    let args = build_search_args(
+        trimmed_query,
+        &validated_root,
+        max_matches_per_file,
+        &request.options,
+    );
 
     let rg_path = detect_rg_path();
     let mut rg_command = Command::new(&rg_path);
@@ -4457,6 +4554,9 @@ pub async fn search_content(
             Some(p) => p.replace('\\', "/"),
             None => continue,
         };
+        if !filter.accepts(&file_path) {
+            continue;
+        }
 
         let line_number = match parsed
             .get("data")
@@ -4491,6 +4591,7 @@ pub async fn search_content(
             }
             matches.push(FileSearchMatch {
                 line_number,
+                ranges: match_ranges(&parsed, &line_text),
                 line_text,
             });
         }

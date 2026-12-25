@@ -1,5 +1,9 @@
 import { brandCanonical } from '@shared/brand'
-import type { DirectoryEntry } from '@shared/types/filesystem.types'
+import type {
+  DirectoryEntry,
+  FileSearchMatch,
+  FileSearchOptions
+} from '@shared/types/filesystem.types'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ChevronDown,
@@ -45,6 +49,7 @@ import { useProjectStore } from '@/stores/project-store'
 
 import { editorTabId, useWorkspaceStore } from '@/stores/workspace-store'
 import { FileTreeContextMenuContent } from './FileTreeContextMenu'
+import { SearchOptionsBar } from './SearchOptionsBar'
 import { useRevealActiveFile } from './use-reveal-active-file'
 
 // Read at keydown time so a key recorded in settings applies at once.
@@ -101,6 +106,8 @@ interface FileExplorerProps {
   hideHeader?: boolean
 }
 
+const DEFAULT_SEARCH_OPTIONS: FileSearchOptions = {}
+
 export function FileExplorer({
   side = 'right',
   fillContainer = false,
@@ -129,8 +136,10 @@ export function FileExplorer({
     searchTruncated,
     searchScannedFiles,
     searchFailedFiles,
-    searchLastCompletedQuery
+    searchLastCompletedQuery,
+    searchOptions: rawSearchOptions
   } = useFileExplorer()
+  const searchOptions = rawSearchOptions ?? DEFAULT_SEARCH_OPTIONS
   const roots = rawRoots ?? []
   const rootLoadErrors = rawRootLoadErrors ?? new Map()
   const {
@@ -150,6 +159,7 @@ export function FileExplorer({
     setFocusedRoot,
     setRootLoadError,
     setSearchQuery,
+    setSearchOptions,
     searchInRoot,
     resetSearch
   } = useFileExplorerActions()
@@ -368,6 +378,8 @@ export function FileExplorer({
       return
     }
 
+    // Read by `searchInRoot` itself; a dependency here so a change searches again.
+    void searchOptions
     searchDebounceRef.current = window.setTimeout(
       () => {
         searchRequestIdRef.current += 1
@@ -381,7 +393,7 @@ export function FileExplorer({
         window.clearTimeout(searchDebounceRef.current)
       }
     }
-  }, [rootPath, normalizedSearchQuery, searchInRoot, trimmedSearchQuery.length])
+  }, [rootPath, normalizedSearchQuery, searchInRoot, searchOptions, trimmedSearchQuery.length])
 
   useEffect(() => {
     return () => {
@@ -1135,7 +1147,16 @@ export function FileExplorer({
   )
 
   const renderHighlightedLine = useCallback(
-    (lineText: string) => {
+    ({ lineText, ranges }: FileSearchMatch) => {
+      if (ranges) {
+        return ranges.flatMap(([start, end], index) => [
+          lineText.slice(index === 0 ? 0 : ranges[index - 1][1], start),
+          <span key={start} className="bg-primary/18 text-foreground">
+            {lineText.slice(start, end)}
+          </span>,
+          index === ranges.length - 1 ? lineText.slice(end) : ''
+        ])
+      }
       const query = normalizedSearchQuery.trim()
       if (!query) return lineText
 
@@ -1608,6 +1629,10 @@ export function FileExplorer({
             </button>
           )}
         </div>
+        {(hasSearchInput ||
+          Object.values(searchOptions).some((value) =>
+            Array.isArray(value) ? value.length > 0 : value
+          )) && <SearchOptionsBar options={searchOptions} onChange={setSearchOptions} />}
       </div>
 
       {/* A visible root destination remains reachable even when the tree fills
@@ -1991,7 +2016,7 @@ export function FileExplorer({
                               {match.lineNumber}
                             </span>
                             <span className="block min-w-0 flex-1 truncate text-foreground/90">
-                              {renderHighlightedLine(match.lineText)}
+                              {renderHighlightedLine(match)}
                             </span>
                           </button>
                         ))}

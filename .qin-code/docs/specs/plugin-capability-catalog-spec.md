@@ -523,10 +523,10 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 | op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
 |---|---|---|---|---|---|---|
 | se.search.rgInfo | search_get_rg_info — commands.rs:3253 | R | global | none | OPEN | `()` → `{sidecarBinaryName, resolvedPath, source, exists}`. Leaks an install path only. |
-| se.search.content | search_content — commands.rs:3929 | R | project | none | OPEN | `{scopeRoot, rootPath, query}` → `{results[], truncated, scannedFiles, failedFiles}`. One-shot, capped 100 files × 30 matches. |
-| se.search.contentStream | search_content_stream — commands.rs:3266 | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId}` → `()` + `search-content-batch`/`-done` events. Streaming yes. Query capped; root validated against `scopeRoot`. |
+| se.search.content | search_content — commands.rs; HTTP `POST /search/content` — web/search_api.rs | R | project | none | OPEN | `{scopeRoot, rootPath, query, options?}` → `{results[], truncated, scannedFiles, failedFiles}`. One-shot, capped 100 files × 30 matches. `options`: `{caseSensitive, wholeWord, regex, include[], exclude[]}`; unusable ones fail with `INVALID_REGEX` or `INVALID_GLOB`. Each match carries `ranges` as UTF-16 offsets. |
+| se.search.contentStream | search_content_stream — commands.rs:3266 | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId, options?}` → `()` + `search-content-batch`/`-done` events. Streaming yes. Query capped; root validated against `scopeRoot`. |
 | se.search.cancel | search_content_cancel — commands.rs:3557 | W | project | none | OPEN | `{searchId}` → `()`. Kills the rg child. |
-| se.search.fileNames | search_file_names_stream — commands.rs:3575 | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId, includeIgnored?}` → `()` + `search-file-names-batch`/`-done`. Streaming yes; ignored bucket capped at 20. |
+| se.search.fileNames | search_file_names_stream — commands.rs; HTTP `POST /search/file-names` — web/search_api.rs (one response, capped at 100) | R | project | none | OPEN | `{scopeRoot, rootPath, query, searchId, includeIgnored?, options?}` → `()` + `search-file-names-batch`/`-done`. Streaming yes; ignored bucket capped at 20. |
 | se.search.cancel | search_file_names_cancel — commands.rs:3905 | W | project | none | OPEN | **Merged** into `se.search.cancel` (same kill-by-searchId registry, different map). |
 
 #### Filesystem / pasteboard / editor / shell (13)

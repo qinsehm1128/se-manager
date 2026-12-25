@@ -191,6 +191,7 @@ rmcp = { version = "3.4.0", features = [
 
 # Regex and parsing
 regex = "1"
+globset = "0.4"
 lazy_static = "1.4"
 url = "2.5"
 

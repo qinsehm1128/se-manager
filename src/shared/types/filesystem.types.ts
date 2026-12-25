@@ -33,6 +33,8 @@ export interface FileChangeEvent {
 export interface FileSearchMatch {
   lineNumber: number
   lineText: string
+  /** Matched parts of `lineText` as [start, end) string offsets, in order. */
+  ranges?: Array<[number, number]>
 }
 
 export interface FileSearchResult {
@@ -56,6 +58,14 @@ export interface FileSearchResponse {
   truncated: boolean
   scannedFiles: number
   failedFiles: number
+}
+
+export interface FileSearchOptions {
+  caseSensitive?: boolean
+  wholeWord?: boolean
+  regex?: boolean
+  include?: string[]
+  exclude?: string[]
 }
 
 export interface ResolveFilePathsRequest {

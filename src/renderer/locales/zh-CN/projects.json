@@ -128,7 +128,6 @@
     "fileTooLarge": "文件过大（{{size}} 字节，上限 {{max}} 字节）",
     "binaryFile": "无法显示二进制文件",
     "searchBackendUnavailable": "搜索后端不可用（ripgrep 命令执行失败）",
-    "streamingSearchWebUnsupported": "网页客户端暂不支持流式搜索",
     "startSearchStream": "启动搜索流失败",
     "cancelSearchStream": "取消搜索流失败",
     "startFileNamesStream": "启动文件名搜索流失败",

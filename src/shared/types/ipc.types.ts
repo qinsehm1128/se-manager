@@ -972,13 +972,15 @@ export interface FilesystemApi {
   searchContent: (
     scopeRoot: string,
     rootPath: string,
-    query: string
+    query: string,
+    options?: import('./filesystem.types').FileSearchOptions
   ) => Promise<IpcResult<FileSearchResponse>>
   searchContentStreamStart: (
     searchId: string,
     scopeRoot: string,
     rootPath: string,
-    query: string
+    query: string,
+    options?: import('./filesystem.types').FileSearchOptions
   ) => Promise<IpcResult<void>>
   searchContentStreamCancel: (searchId: string) => Promise<IpcResult<void>>
   onSearchContentBatch: (
@@ -1005,7 +1007,8 @@ export interface FilesystemApi {
     rootPath: string,
     query: string,
     /** When true, surface ignored/hidden files with `ignored: true` (ADR 0003). */
-    includeIgnored?: boolean
+    includeIgnored?: boolean,
+    options?: import('./filesystem.types').FileSearchOptions
   ) => Promise<IpcResult<void>>
   searchFileNamesStreamCancel: (searchId: string) => Promise<IpcResult<void>>
   onSearchFileNamesBatch: (

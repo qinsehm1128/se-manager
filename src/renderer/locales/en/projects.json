@@ -128,7 +128,6 @@
     "fileTooLarge": "File too large ({{size}} bytes, max {{max}})",
     "binaryFile": "Binary file cannot be displayed",
     "searchBackendUnavailable": "Search backend unavailable (ripgrep command failed)",
-    "streamingSearchWebUnsupported": "Streaming search is not available in the web client",
     "startSearchStream": "Failed to start search stream",
     "cancelSearchStream": "Failed to cancel search stream",
     "startFileNamesStream": "Failed to start file names stream",

@@ -1,4 +1,5 @@
 import type {
+  FileSearchOptions,
   ResolveFilePathsRequest,
   ResolveFilePathsResponse
 } from '@shared/types/filesystem.types'
@@ -179,18 +180,64 @@ async function readImage(filePath: string, signal?: AbortSignal): Promise<IpcRes
 const _SEARCH_MAX_FILES_WITH_MATCHES = 100
 const _SEARCH_MAX_MATCHES_PER_FILE = 30
 
-function streamingSearchWebUnsupported(): string {
-  return runtimeT(
-    'projects',
-    'filesystemErrors.streamingSearchWebUnsupported',
-    'Streaming search is not available in the web client'
-  )
+const webContentBatchCallbacks = new Set<
+  (event: {
+    searchId: string
+    results: Array<{ filePath: string; matches: Array<{ lineNumber: number; lineText: string }> }>
+    truncated: boolean
+  }) => void
+>()
+const webContentDoneCallbacks = new Set<
+  (event: {
+    searchId: string
+    truncated: boolean
+    scannedFiles: number
+    failedFiles: number
+    code?: string
+    error?: string
+  }) => void
+>()
+const webFileBatchCallbacks = new Set<
+  (event: { searchId: string; files: SearchFileHit[]; truncated?: boolean }) => void
+>()
+const webFileDoneCallbacks = new Set<
+  (event: {
+    searchId: string
+    truncated: boolean
+    totalFiles: number
+    code?: string
+    error?: string
+  }) => void
+>()
+
+/** Running browser searches; each arrives whole and is replayed as stream events. */
+const webSearches = new Map<string, AbortController>()
+
+async function runWebSearch<T>(
+  key: string,
+  request: (signal: AbortSignal) => Promise<IpcResult<T>>,
+  deliver: (result: IpcResult<T>) => void
+): Promise<IpcResult<void>> {
+  cancelWebSearch(key)
+  const controller = new AbortController()
+  webSearches.set(key, controller)
+  const result = await request(controller.signal)
+  if (webSearches.get(key) === controller) webSearches.delete(key)
+  if (!controller.signal.aborted) deliver(result)
+  return { success: true, data: undefined }
+}
+
+function cancelWebSearch(key: string): IpcResult<void> {
+  webSearches.get(key)?.abort()
+  webSearches.delete(key)
+  return { success: true, data: undefined }
 }
 
 async function searchWithRipgrep(
   scopeRoot: string,
   rootPath: string,
-  query: string
+  query: string,
+  options?: FileSearchOptions
 ): Promise<{
   results: Array<{ filePath: string; matches: Array<{ lineNumber: number; lineText: string }> }>
   truncated: boolean
@@ -213,7 +260,8 @@ async function searchWithRipgrep(
       request: {
         scopeRoot,
         rootPath,
-        query
+        query,
+        ...(options ? { options } : {})
       }
     })
 
@@ -622,10 +670,23 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
       }
     },
 
-    async searchContent(scopeRoot: string, rootPath: string, query: string) {
+    async searchContent(
+      scopeRoot: string,
+      rootPath: string,
+      query: string,
+      options?: FileSearchOptions
+    ) {
       const normalizedScopeRoot = scopeRoot.replace(/\\/g, '/')
       const normalizedRootPath = rootPath.replace(/\\/g, '/')
       const trimmedQuery = query.trim()
+      if (!isTauriContext()) {
+        return webServerFilesystem.searchContent(
+          normalizedScopeRoot,
+          normalizedRootPath,
+          trimmedQuery,
+          options
+        )
+      }
       if (!trimmedQuery) {
         return {
           success: true,
@@ -641,7 +702,8 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
       const ripgrepResult = await searchWithRipgrep(
         normalizedScopeRoot,
         normalizedRootPath,
-        trimmedQuery
+        trimmedQuery,
+        options
       )
       if (ripgrepResult) {
         return {
@@ -741,22 +803,37 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
       searchId: string,
       scopeRoot: string,
       rootPath: string,
-      query: string
+      query: string,
+      options?: FileSearchOptions
     ) {
-      // Web/remote mode: streaming search transport (`/search/ws`) is not yet
-      // implemented — return an explicit unsupported result instead of
-      // invoking a Tauri-only command that silently fails.
       if (!isTauriContext()) {
-        return {
-          success: false as const,
-          code: 'WEB_UNSUPPORTED',
-          error: streamingSearchWebUnsupported()
-        }
+        return runWebSearch(
+          `content:${searchId}`,
+          (signal) =>
+            webServerFilesystem.searchContent(scopeRoot, rootPath, query, options, signal),
+          (result) => {
+            const found = result.success ? result.data : null
+            if (found) {
+              for (const notify of webContentBatchCallbacks) {
+                notify({ searchId, results: found.results, truncated: found.truncated })
+              }
+            }
+            for (const notify of webContentDoneCallbacks) {
+              notify({
+                searchId,
+                truncated: found?.truncated ?? false,
+                scannedFiles: found?.scannedFiles ?? 0,
+                failedFiles: found?.failedFiles ?? 0,
+                ...(result.success ? {} : { code: result.code, error: result.error })
+              })
+            }
+          }
+        )
       }
       try {
         const response = await invoke<{ success: boolean; error?: string; code?: string }>(
           'search_content_stream',
-          { request: { searchId, scopeRoot, rootPath, query } }
+          { request: { searchId, scopeRoot, rootPath, query, ...(options ? { options } : {}) } }
         )
         if (!response?.success) {
           return {
@@ -778,13 +855,7 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
     },
 
     async searchContentStreamCancel(searchId: string) {
-      if (!isTauriContext()) {
-        return {
-          success: false as const,
-          code: 'WEB_UNSUPPORTED',
-          error: streamingSearchWebUnsupported()
-        }
-      }
+      if (!isTauriContext()) return cancelWebSearch(`content:${searchId}`)
       try {
         const response = await invoke<{ success: boolean; error?: string; code?: string }>(
           'search_content_cancel',
@@ -814,7 +885,10 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
     },
 
     onSearchContentBatch(callback) {
-      if (!isTauriContext()) return () => {}
+      if (!isTauriContext()) {
+        webContentBatchCallbacks.add(callback)
+        return () => webContentBatchCallbacks.delete(callback)
+      }
       let unlisten: Promise<UnlistenFn> | undefined
       try {
         unlisten = listen<{
@@ -836,14 +910,32 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
       scopeRoot: string,
       rootPath: string,
       query: string,
-      includeIgnored?: boolean
+      includeIgnored?: boolean,
+      options?: FileSearchOptions
     ) {
       if (!isTauriContext()) {
-        return {
-          success: false as const,
-          code: 'WEB_UNSUPPORTED',
-          error: streamingSearchWebUnsupported()
-        }
+        return runWebSearch(
+          `names:${searchId}`,
+          (signal) =>
+            webServerFilesystem.searchFileNames(scopeRoot, rootPath, query, options, signal),
+          (result) => {
+            const found = result.success ? result.data : null
+            if (found) {
+              const files = found.files.map((path) => ({ path, ignored: false }))
+              for (const notify of webFileBatchCallbacks) {
+                notify({ searchId, files, truncated: found.truncated })
+              }
+            }
+            for (const notify of webFileDoneCallbacks) {
+              notify({
+                searchId,
+                truncated: found?.truncated ?? false,
+                totalFiles: found?.files.length ?? 0,
+                ...(result.success ? {} : { code: result.code, error: result.error })
+              })
+            }
+          }
+        )
       }
       try {
         const response = await invoke<{ success: boolean; error?: string; code?: string }>(
@@ -854,7 +946,8 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
               scopeRoot,
               rootPath,
               query,
-              ...(includeIgnored ? { includeIgnored } : {})
+              ...(includeIgnored ? { includeIgnored } : {}),
+              ...(options ? { options } : {})
             }
           }
         )
@@ -882,13 +975,7 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
     },
 
     async searchFileNamesStreamCancel(searchId: string) {
-      if (!isTauriContext()) {
-        return {
-          success: false as const,
-          code: 'WEB_UNSUPPORTED',
-          error: streamingSearchWebUnsupported()
-        }
-      }
+      if (!isTauriContext()) return cancelWebSearch(`names:${searchId}`)
       try {
         const response = await invoke<{ success: boolean; error?: string; code?: string }>(
           'search_file_names_cancel',
@@ -920,7 +1007,10 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
     onSearchFileNamesBatch(
       callback: (event: { searchId: string; files: SearchFileHit[]; truncated?: boolean }) => void
     ) {
-      if (!isTauriContext()) return () => {}
+      if (!isTauriContext()) {
+        webFileBatchCallbacks.add(callback)
+        return () => webFileBatchCallbacks.delete(callback)
+      }
       let unlisten: Promise<UnlistenFn> | undefined
       try {
         unlisten = listen<{ searchId: string; files: SearchFileHit[]; truncated?: boolean }>(
@@ -942,7 +1032,10 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
         error?: string
       }) => void
     ) {
-      if (!isTauriContext()) return () => {}
+      if (!isTauriContext()) {
+        webFileDoneCallbacks.add(callback)
+        return () => webFileDoneCallbacks.delete(callback)
+      }
       let unlisten: Promise<UnlistenFn> | undefined
       try {
         unlisten = listen<{
@@ -959,7 +1052,10 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
     },
 
     onSearchContentDone(callback) {
-      if (!isTauriContext()) return () => {}
+      if (!isTauriContext()) {
+        webContentDoneCallbacks.add(callback)
+        return () => webContentDoneCallbacks.delete(callback)
+      }
       let unlisten: Promise<UnlistenFn> | undefined
       try {
         unlisten = listen<{
