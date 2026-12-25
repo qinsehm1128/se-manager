@@ -466,7 +466,7 @@ mod tests {
         let first = CoreEndpoint::for_profile("C:\\Users\\a\\Se", CoreRole::TerminalCore);
         let second = CoreEndpoint::for_profile("C:\\Users\\b\\Se", CoreRole::TerminalCore);
         let other_role = CoreEndpoint::for_profile("C:\\Users\\a\\Se", CoreRole::AcpCore);
-        for endpoint in [first.clone(), second.clone(), other_role] {
+        for endpoint in [first.clone(), second.clone(), other_role.clone()] {
             let name = endpoint.describe();
             let suffix = name.strip_prefix(r"\\.\pipe\").unwrap_or_default();
             assert!(!suffix.contains('\\'), "pipe name must be flat: {name}");
