@@ -183,6 +183,14 @@
     "activeSuffix": " · Active",
     "floatingTerminal": "Toggle Quick Terminal Drawer",
     "floatingTerminalDescription": "Open or collapse the floating quick terminal overlay",
+    "reopenClosedTab": "Reopen Closed Tab",
+    "reopenClosedTabDescription": "Reopen the most recently closed tab in this project",
+    "maximizePane": "Maximize Active Pane",
+    "restorePaneZoom": "Restore Pane Layout",
+    "togglePaneZoomDescription": "Maximize the active pane or restore the split layout",
+    "enableBroadcastInput": "Broadcast Input to Visible Terminals",
+    "disableBroadcastInput": "Disable Broadcast Input",
+    "toggleBroadcastInputDescription": "Send keyboard input and paste to all visible terminals simultaneously",
     "openWorktreePorts": "Open Worktree Ports",
     "openWorktreePortsDescription": "Inspect and manage listening localhost ports across worktrees",
     "openInBrowser": "Open in Built-in Browser",
@@ -361,6 +369,14 @@
       "togglePaneZoom": {
         "label": "Maximize Pane",
         "description": "Maximize the active pane or restore the split layout"
+      },
+      "reopenClosedTab": {
+        "label": "Reopen Closed Tab",
+        "description": "Reopen the most recently closed tab in this project"
+      },
+      "toggleBroadcastInput": {
+        "label": "Toggle Broadcast Input",
+        "description": "Send keyboard input and paste to every visible terminal"
       },
       "clearTerminal": {
         "label": "Clear Terminal",

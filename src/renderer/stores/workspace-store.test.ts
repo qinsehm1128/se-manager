@@ -260,6 +260,15 @@ describe('workspace-store split/move invariants', () => {
     expect(remappedRight.activeTabId).toBe('term-new-b')
   })
 
+  it('keeps the tab color when a terminal gets a new id', () => {
+    const store = useWorkspaceStore.getState()
+    store.addTabToPane('pane-root', { ...createTerminalTab('old-a'), color: 'purple' })
+    store.remapTerminalTabs({ 'old-a': 'new-a' })
+    expect((useWorkspaceStore.getState().root as LeafNode).tabs).toEqual([
+      { type: 'terminal', id: 'term-new-a', terminalId: 'new-a', color: 'purple' }
+    ])
+  })
+
   it('ensureTerminalTab adds missing terminal without stealing active tab', () => {
     const store = useWorkspaceStore.getState()
     const editorTab = createEditorTab('edit-/focused.ts')

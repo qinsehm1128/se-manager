@@ -1,6 +1,7 @@
+import { captureClosedTabForProject } from '@/lib/reopen-closed-tab'
 import { isFileShown } from '@/lib/workspace-file-tabs'
 import { useEditorStore } from '@/stores/editor-store'
-import { getAllLeafPanes, useWorkspaceStore } from '@/stores/workspace-store'
+import { findPaneContainingTab, getAllLeafPanes, useWorkspaceStore } from '@/stores/workspace-store'
 
 /**
  * Close one tab of a file. While another tab still shows the file only the tab
@@ -14,10 +15,23 @@ export function closeFileTab(filePath: string, tabId: string): 'closed' | 'dirty
   const workspace = useWorkspaceStore.getState()
   const file = editor.openFiles.get(filePath)
   if (file?.operationStatus === 'saving' || file?.operationStatus === 'reloading') return 'busy'
-  if (!isFileShown(getAllLeafPanes(workspace.root), filePath, tabId)) {
-    if (file?.isDirty) return 'dirty'
-    editor.closeFileIfIdle(filePath)
-  }
-  workspace.removeTab(tabId)
+  const isLastTab = !isFileShown(getAllLeafPanes(workspace.root), filePath, tabId)
+  if (isLastTab && file?.isDirty) return 'dirty'
+  removeFileTab(filePath, tabId, isLastTab)
   return 'closed'
+}
+
+/** Close the last tab of a file together with its buffer, edits included. */
+export function discardFileTab(filePath: string, tabId: string): void {
+  removeFileTab(filePath, tabId, true)
+}
+
+function removeFileTab(filePath: string, tabId: string, closeFile: boolean): void {
+  const workspace = useWorkspaceStore.getState()
+  const pane = findPaneContainingTab(workspace.root, tabId)
+  const tab = pane?.tabs.find((candidate) => candidate.id === tabId)
+  // Before the buffer goes: it holds the cursor and scroll position.
+  if (tab) captureClosedTabForProject({ paneId: pane?.id, tab })
+  if (closeFile) useEditorStore.getState().closeFileIfIdle(filePath)
+  workspace.removeTab(tabId)
 }

@@ -11,6 +11,7 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  Radio,
   Terminal as TerminalIcon,
   X as XIcon
 } from 'lucide-react'
@@ -36,11 +37,14 @@ import { PluginMenuItems } from '@/features/plugins/PluginMenuItems'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
 import { clipboardApi, shellApi } from '@/lib/api'
 import { browserTabHide, browserTabShow } from '@/lib/browser-api'
+import { getColorClasses } from '@/lib/colors'
+import { captureClosedTabForProject } from '@/lib/reopen-closed-tab'
 import { isPreferredShell } from '@/lib/shell-api'
 import { closingKeepsProcessAlive } from '@/lib/terminal-close-intent'
 import { cn } from '@/lib/utils'
 import { useAnnotationStore } from '@/stores/annotation-store'
 import { hasUnreadTerminalFailure, useAttentionStore } from '@/stores/attention-store'
+import { getVisibleBroadcastTargets, useBroadcastInputStore } from '@/stores/broadcast-input-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { type GitStatusState, useGitStatusStore } from '@/stores/git-status-store'
@@ -48,11 +52,14 @@ import { useTerminalHasActivity } from '@/stores/terminal-activity-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import type { AgentChatTab, WorkspaceTab } from '@/stores/workspace-store'
 import { editorTabId, useLeafCount, useWorkspaceStore } from '@/stores/workspace-store'
+import type { ProjectColor } from '@/types/project'
 import type { TabReorderPosition } from '@/types/workspace.types'
 import { EditorTab } from './EditorTab'
 import { type TabBulkCloseHandlers, TabContextMenu } from './tab-context-menu'
 import {
   TAB_STRIP_CLASS,
+  TAB_STRIP_VERTICAL_CLASS,
+  type TabBarOrientation,
   tabActiveIndicatorClass,
   tabCloseButtonClass,
   tabToneClass as tabTone
@@ -78,31 +85,65 @@ function getCachedAvailableShells(): Promise<DetectedShells | null> {
   return cachedShellsPromise
 }
 
-// Helper to compute drop position from mouse coordinates
-function computeTabPosition(target: HTMLElement, clientX: number): TabReorderPosition {
+// Helper to compute drop position from mouse coordinates along the active strip axis
+function computeTabPosition(
+  target: HTMLElement,
+  clientX: number,
+  clientY: number,
+  orientation: TabBarOrientation = 'horizontal'
+): TabReorderPosition {
   const rect = target.getBoundingClientRect()
+  if (orientation === 'vertical') {
+    const y = clientY - rect.top
+    return y < rect.height / 2 ? 'before' : 'after'
+  }
   const x = clientX - rect.left
   const halfWidth = rect.width / 2
   return x < halfWidth ? 'before' : 'after'
 }
 
-const TAB_SURFACE =
+const TAB_SURFACE_HORIZONTAL =
   'group relative flex h-full min-w-[100px] cursor-grab select-none items-center px-2.5 transition-colors duration-150 ease-[var(--ease-out)]'
+const TAB_SURFACE_VERTICAL =
+  'group relative flex h-8 w-full min-w-0 cursor-grab select-none items-center px-2.5 transition-colors duration-150 ease-[var(--ease-out)]'
 
-function tabToneClass(isActive: boolean, isDragging: boolean, isFocusedPane = true): string {
-  return cn(TAB_SURFACE, tabTone(isActive, isFocusedPane), isDragging && 'opacity-50')
+function tabToneClass(
+  isActive: boolean,
+  isDragging: boolean,
+  isFocusedPane = true,
+  orientation: TabBarOrientation = 'horizontal'
+): string {
+  return cn(
+    orientation === 'vertical' ? TAB_SURFACE_VERTICAL : TAB_SURFACE_HORIZONTAL,
+    tabTone(isActive, isFocusedPane, orientation),
+    isDragging && 'opacity-50'
+  )
 }
 
 function TabDropMark({
   isDropTarget,
-  dropPosition
+  dropPosition,
+  orientation = 'horizontal'
 }: {
   isDropTarget: boolean
   dropPosition: TabReorderPosition | null
+  orientation?: TabBarOrientation
 }): React.JSX.Element | null {
   if (!isDropTarget || !dropPosition) return null
+  if (orientation === 'vertical') {
+    return (
+      <div
+        data-drop-mark={dropPosition}
+        className={cn(
+          'absolute left-1.5 right-1.5 z-10 h-[2px] bg-primary',
+          dropPosition === 'before' ? 'top-0' : 'bottom-0'
+        )}
+      />
+    )
+  }
   return (
     <div
+      data-drop-mark={dropPosition}
       className={cn(
         'absolute top-1.5 bottom-1.5 z-10 w-px bg-primary',
         dropPosition === 'before' ? 'left-0' : 'right-0'
@@ -146,6 +187,8 @@ interface TerminalTabInlineProps extends TabBulkCloseHandlers {
   terminalId: string
   tabId: string
   paneId: string
+  tabColor?: ProjectColor
+  orientation?: TabBarOrientation
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -156,6 +199,7 @@ interface TerminalTabInlineProps extends TabBulkCloseHandlers {
   onClose?: () => void
   onTerminate?: (id: string, tabId: string) => void
   onRename: (name: string) => void
+  onSetTabColor?: (color: ProjectColor | undefined) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDragLeave: () => void
@@ -166,6 +210,8 @@ const TerminalTabInline = memo(function TerminalTabInline({
   terminalId,
   tabId,
   paneId,
+  tabColor,
+  orientation = 'horizontal',
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -176,6 +222,7 @@ const TerminalTabInline = memo(function TerminalTabInline({
   onClose,
   onTerminate,
   onRename,
+  onSetTabColor,
   onCloseLeft,
   onCloseRight,
   onCloseOthers,
@@ -269,11 +316,15 @@ const TerminalTabInline = memo(function TerminalTabInline({
         }}
         data-terminal-tab="missing"
         className={cn(
-          tabToneClass(isActive, isDragging, isFocusedPane),
-          'border-r border-border/50'
+          tabToneClass(isActive, isDragging, isFocusedPane, orientation),
+          orientation === 'vertical' ? 'border-b border-border/50' : 'border-r border-border/50'
         )}
       >
-        <TerminalIcon size={14} className="mr-2 text-muted-foreground" aria-hidden="true" />
+        <TerminalIcon
+          size={14}
+          className="mr-2 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
         <span className="max-w-[120px] truncate text-2xs font-medium text-muted-foreground">
           {t('resume.disconnectedTitle', {
             ns: 'terminal',
@@ -338,6 +389,8 @@ const TerminalTabInline = memo(function TerminalTabInline({
       onKill={onKill}
       onRename={handleRenameFromMenu}
       isClosing={isClosing}
+      tabColor={tabColor}
+      onSetTabColor={onSetTabColor}
       onCloseLeft={onCloseLeft}
       onCloseRight={onCloseRight}
       onCloseOthers={onCloseOthers}
@@ -359,11 +412,22 @@ const TerminalTabInline = memo(function TerminalTabInline({
           }
         }}
         className={cn(
-          tabToneClass(isActive, isDragging, isFocusedPane),
-          'border-r border-border/50'
+          tabToneClass(isActive, isDragging, isFocusedPane, orientation),
+          orientation === 'vertical' ? 'border-b border-border/50' : 'border-r border-border/50'
         )}
       >
-        <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        <TabDropMark
+          isDropTarget={isDropTarget}
+          dropPosition={dropPosition}
+          orientation={orientation}
+        />
+        {tabColor && (
+          <span
+            aria-hidden="true"
+            data-tab-color={tabColor}
+            className={cn('mr-1.5 h-2 w-2 shrink-0 rounded-full', getColorClasses(tabColor).bg)}
+          />
+        )}
         <TabRunMark
           attention={terminal.needsAttention}
           activity={hasActivity}
@@ -438,7 +502,8 @@ const TerminalTabInline = memo(function TerminalTabInline({
 })
 
 interface EditorTabWrapperProps extends TabBulkCloseHandlers {
-  tab: { type: 'editor'; id: string; filePath: string }
+  tab: { type: 'editor'; id: string; filePath: string; color?: ProjectColor }
+  orientation?: TabBarOrientation
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -447,6 +512,7 @@ interface EditorTabWrapperProps extends TabBulkCloseHandlers {
   onSelect: () => void
   onClose: () => void
   onCopyPath: () => void
+  onSetTabColor?: (color: ProjectColor | undefined) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDragLeave: () => void
@@ -455,6 +521,7 @@ interface EditorTabWrapperProps extends TabBulkCloseHandlers {
 
 function EditorTabWrapper({
   tab,
+  orientation = 'horizontal',
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -467,6 +534,7 @@ function EditorTabWrapper({
   onCloseOthers,
   onCloseAll,
   onCopyPath,
+  onSetTabColor,
   onDragStart,
   onDragOver,
   onDragLeave,
@@ -489,16 +557,27 @@ function EditorTabWrapper({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       className={cn(
-        'relative h-full transition-colors duration-150 ease-out',
-        '[&_.border-b-2]:border-b-transparent [&_.border-b-primary]:border-b-transparent [&_.border-r]:border-border/50',
+        orientation === 'vertical'
+          ? 'relative w-full transition-colors duration-150 ease-out'
+          : 'relative h-full transition-colors duration-150 ease-out',
+        orientation === 'horizontal' &&
+          '[&_.border-b-2]:border-b-transparent [&_.border-b-primary]:border-b-transparent [&_.border-r]:border-border/50',
         isActive &&
-          (isFocusedPane
-            ? 'z-[1] -mb-px shadow-[inset_0_1px_0_0_hsl(var(--primary)/0.55)]'
-            : 'z-[1] -mb-px opacity-75 shadow-[inset_0_1px_0_0_hsl(var(--border)/0.75)]'),
+          (orientation === 'vertical'
+            ? isFocusedPane
+              ? 'z-[1] -mr-px shadow-[inset_1px_0_0_0_hsl(var(--primary)/0.55)]'
+              : 'z-[1] -mr-px opacity-75 shadow-[inset_1px_0_0_0_hsl(var(--border)/0.75)]'
+            : isFocusedPane
+              ? 'z-[1] -mb-px shadow-[inset_0_1px_0_0_hsl(var(--primary)/0.55)]'
+              : 'z-[1] -mb-px opacity-75 shadow-[inset_0_1px_0_0_hsl(var(--border)/0.75)]'),
         isDragging && 'opacity-50'
       )}
     >
-      <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+      <TabDropMark
+        isDropTarget={isDropTarget}
+        dropPosition={dropPosition}
+        orientation={orientation}
+      />
       <EditorTab
         filePath={tab.filePath}
         isActive={isActive}
@@ -511,13 +590,17 @@ function EditorTabWrapper({
         onCloseOthers={onCloseOthers}
         onCloseAll={onCloseAll}
         onCopyPath={onCopyPath}
+        tabColor={tab.color}
+        onSetTabColor={onSetTabColor}
+        orientation={orientation}
       />
     </div>
   )
 }
 
 interface BrowserTabInlineProps {
-  tab: { type: 'browser'; id: string; browserTabId: string }
+  tab: { type: 'browser'; id: string; browserTabId: string; color?: ProjectColor }
+  orientation?: TabBarOrientation
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -525,6 +608,7 @@ interface BrowserTabInlineProps {
   dropPosition: TabReorderPosition | null
   onSelect: () => void
   onClose: () => void
+  onSetTabColor?: (color: ProjectColor | undefined) => void
   onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
   onDragLeave: () => void
@@ -533,6 +617,7 @@ interface BrowserTabInlineProps {
 
 function BrowserTabInline({
   tab,
+  orientation = 'horizontal',
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -540,6 +625,7 @@ function BrowserTabInline({
   dropPosition,
   onSelect,
   onClose,
+  onSetTabColor,
   onDragStart,
   onDragOver,
   onDragLeave,
@@ -562,7 +648,12 @@ function BrowserTabInline({
   })()
 
   return (
-    <TabContextMenu kind="browser" onClose={onClose}>
+    <TabContextMenu
+      kind="browser"
+      onClose={onClose}
+      tabColor={tab.color}
+      onSetTabColor={onSetTabColor}
+    >
       <div
         draggable
         onDragStart={onDragStart}
@@ -577,11 +668,22 @@ function BrowserTabInline({
           onClose()
         }}
         className={cn(
-          tabToneClass(isActive, isDragging, isFocusedPane),
-          'border-r border-border/50'
+          tabToneClass(isActive, isDragging, isFocusedPane, orientation),
+          orientation === 'vertical' ? 'border-b border-border/50' : 'border-r border-border/50'
         )}
       >
-        <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        <TabDropMark
+          isDropTarget={isDropTarget}
+          dropPosition={dropPosition}
+          orientation={orientation}
+        />
+        {tab.color && (
+          <span
+            aria-hidden="true"
+            data-tab-color={tab.color}
+            className={cn('mr-1.5 h-2 w-2 shrink-0 rounded-full', getColorClasses(tab.color).bg)}
+          />
+        )}
 
         <Globe
           size={14}
@@ -606,6 +708,7 @@ function BrowserTabInline({
 
 function GitTabInline({
   tab,
+  orientation = 'horizontal',
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -619,6 +722,7 @@ function GitTabInline({
   onDrop
 }: {
   tab: { type: 'git'; id: string; cwd: string }
+  orientation?: TabBarOrientation
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -652,11 +756,17 @@ function GitTabInline({
           onClose()
         }}
         className={cn(
-          tabToneClass(isActive, isDragging, isFocusedPane),
-          'max-w-[200px] min-w-[120px] gap-2 border-r border-border/50'
+          tabToneClass(isActive, isDragging, isFocusedPane, orientation),
+          orientation === 'vertical'
+            ? 'gap-2 border-b border-border/50'
+            : 'max-w-[200px] min-w-[120px] gap-2 border-r border-border/50'
         )}
       >
-        <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        <TabDropMark
+          isDropTarget={isDropTarget}
+          dropPosition={dropPosition}
+          orientation={orientation}
+        />
         <GitBranch
           size={14}
           className={isActive ? (isFocusedPane ? 'text-primary' : 'text-muted-foreground/70') : ''}
@@ -681,6 +791,7 @@ function GitTabInline({
 /** A tab with nothing but an icon and a fixed name. */
 function PanelTabInline({
   kind,
+  orientation = 'horizontal',
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -694,6 +805,7 @@ function PanelTabInline({
   onDrop
 }: {
   kind: 'git-history' | 'processes'
+  orientation?: TabBarOrientation
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -724,11 +836,17 @@ function PanelTabInline({
           onClose()
         }}
         className={cn(
-          tabToneClass(isActive, isDragging, isFocusedPane),
-          'max-w-[200px] min-w-[120px] gap-2 border-r border-border/50'
+          tabToneClass(isActive, isDragging, isFocusedPane, orientation),
+          orientation === 'vertical'
+            ? 'gap-2 border-b border-border/50'
+            : 'max-w-[200px] min-w-[120px] gap-2 border-r border-border/50'
         )}
       >
-        <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        <TabDropMark
+          isDropTarget={isDropTarget}
+          dropPosition={dropPosition}
+          orientation={orientation}
+        />
         <Icon
           size={14}
           className={isActive ? (isFocusedPane ? 'text-primary' : 'text-muted-foreground/70') : ''}
@@ -749,6 +867,7 @@ function PanelTabInline({
  */
 function BoardTabInline({
   tab,
+  orientation = 'horizontal',
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -763,6 +882,7 @@ function BoardTabInline({
   onDrop
 }: {
   tab: { type: 'board'; id: string; filePath: string }
+  orientation?: TabBarOrientation
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -794,11 +914,17 @@ function BoardTabInline({
           onClose()
         }}
         className={cn(
-          tabToneClass(isActive, isDragging, isFocusedPane),
-          'max-w-[200px] min-w-[120px] gap-2 border-r border-border/50'
+          tabToneClass(isActive, isDragging, isFocusedPane, orientation),
+          orientation === 'vertical'
+            ? 'gap-2 border-b border-border/50'
+            : 'max-w-[200px] min-w-[120px] gap-2 border-r border-border/50'
         )}
       >
-        <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        <TabDropMark
+          isDropTarget={isDropTarget}
+          dropPosition={dropPosition}
+          orientation={orientation}
+        />
         <Kanban
           size={14}
           className={isActive ? (isFocusedPane ? 'text-primary' : 'text-muted-foreground/70') : ''}
@@ -818,6 +944,7 @@ function BoardTabInline({
 
 function AgentChatTabInline({
   tab,
+  orientation = 'horizontal',
   isActive,
   isFocusedPane = true,
   isDragging,
@@ -831,6 +958,7 @@ function AgentChatTabInline({
   onDrop
 }: {
   tab: AgentChatTab
+  orientation?: TabBarOrientation
   isActive: boolean
   isFocusedPane?: boolean
   isDragging: boolean
@@ -905,11 +1033,17 @@ function AgentChatTabInline({
         }}
         aria-label={`${tabLabel}, ${connected ? t('tabs.connected') : t('tabs.disconnected')}`}
         className={cn(
-          tabToneClass(isActive, isDragging, isFocusedPane),
-          'max-w-[200px] min-w-[120px] gap-1.5 border-r border-border/50'
+          tabToneClass(isActive, isDragging, isFocusedPane, orientation),
+          orientation === 'vertical'
+            ? 'gap-1.5 border-b border-border/50'
+            : 'max-w-[200px] min-w-[120px] gap-1.5 border-r border-border/50'
         )}
       >
-        <TabDropMark isDropTarget={isDropTarget} dropPosition={dropPosition} />
+        <TabDropMark
+          isDropTarget={isDropTarget}
+          dropPosition={dropPosition}
+          orientation={orientation}
+        />
         {session ? (
           <>
             <AgentBadge
@@ -960,6 +1094,7 @@ interface WorkspaceTabBarProps {
   /** Close a board tab through the host's save/discard prompt (it shares its file's editor buffer). */
   onCloseBoardTab?: (filePath: string) => void
   defaultShell?: string
+  orientation?: TabBarOrientation
 }
 
 export const WorkspaceTabBar = memo(function WorkspaceTabBar({
@@ -974,19 +1109,29 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   onRenameTerminal,
   onCloseEditorTab,
   onCloseBoardTab,
-  defaultShell
+  defaultShell,
+  orientation = 'horizontal'
 }: WorkspaceTabBarProps): React.JSX.Element {
+  const isVertical = orientation === 'vertical'
   const { t } = useTranslation('workspace')
-  const { setActiveTab, setActivePane, activePaneId, fullscreenPaneId, togglePaneFullscreen } =
-    useWorkspaceStore(
-      useShallow((state) => ({
-        setActiveTab: state.setActiveTab,
-        setActivePane: state.setActivePane,
-        activePaneId: state.activePaneId,
-        fullscreenPaneId: state.fullscreenPaneId,
-        togglePaneFullscreen: state.togglePaneFullscreen
-      }))
-    )
+  const {
+    setActiveTab,
+    setActivePane,
+    activePaneId,
+    fullscreenPaneId,
+    togglePaneFullscreen,
+    setTabColor
+  } = useWorkspaceStore(
+    useShallow((state) => ({
+      setActiveTab: state.setActiveTab,
+      setActivePane: state.setActivePane,
+      activePaneId: state.activePaneId,
+      fullscreenPaneId: state.fullscreenPaneId,
+      togglePaneFullscreen: state.togglePaneFullscreen,
+      setTabColor: state.setTabColor
+    }))
+  )
+  const broadcastEnabled = useBroadcastInputStore((state) => state.enabled)
   const leafCount = useLeafCount()
   const isFocusedPane = !(leafCount > 1 && Boolean(activePaneId) && activePaneId !== paneId)
   const {
@@ -1016,18 +1161,20 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
     }
   }, [])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tabs.length intentionally retriggers overflow checks
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tabs.length and orientation intentionally retrigger overflow checks
   useEffect(() => {
     const checkOverflow = (): void => {
       if (tabsContainerRef.current) {
-        const { scrollWidth, clientWidth } = tabsContainerRef.current
-        setHasOverflow(scrollWidth > clientWidth)
+        const el = tabsContainerRef.current
+        setHasOverflow(
+          isVertical ? el.scrollHeight > el.clientHeight : el.scrollWidth > el.clientWidth
+        )
       }
     }
     checkOverflow()
     window.addEventListener('resize', checkOverflow)
     return () => window.removeEventListener('resize', checkOverflow)
-  }, [tabs.length])
+  }, [tabs.length, isVertical])
 
   // Native child webviews paint above the DOM, so the terminal popover would be
   // obscured unless we temporarily hide browser webviews while the menu is open.
@@ -1059,12 +1206,17 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
     showActive(activeBrowserTab)
   }, [isTerminalMenuOpen, tabs, activeTabId])
 
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    if (tabsContainerRef.current) {
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!tabsContainerRef.current) return
+      if (isVertical) {
+        return
+      }
       e.preventDefault()
       tabsContainerRef.current.scrollLeft += e.deltaY
-    }
-  }, [])
+    },
+    [isVertical]
+  )
 
   const handleSelectShell = useCallback(
     (shell: ShellInfo) => {
@@ -1088,13 +1240,17 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         onCloseEditorTab(filePath)
       } else {
         // Fallback: close from store directly
+        const tab = tabs.find(
+          (candidate) => candidate.type === 'editor' && candidate.filePath === filePath
+        )
+        if (tab) captureClosedTabForProject({ paneId, tab })
         const didClose = useEditorStore.getState().closeFileIfIdle(filePath)
         if (didClose) {
           useWorkspaceStore.getState().closeTab(paneId, editorTabId(filePath))
         }
       }
     },
-    [onCloseEditorTab, paneId]
+    [onCloseEditorTab, paneId, tabs]
   )
 
   // The host owns the save/discard prompt; without one the buffer stays open.
@@ -1125,6 +1281,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           handleCloseEditorTab(tab.filePath)
           return
         case 'browser':
+          captureClosedTabForProject({ paneId, tab })
           useBrowserSessionStore.getState().removeTab(tab.browserTabId)
           useAnnotationStore.getState().clearAnnotationsForTab(tab.browserTabId)
           useWorkspaceStore.getState().closeTab(paneId, tab.id)
@@ -1132,12 +1289,14 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         case 'git':
         case 'git-history':
         case 'processes':
+          captureClosedTabForProject({ paneId, tab })
           useWorkspaceStore.getState().removeTab(tab.id)
           return
         case 'board':
           handleCloseBoardTab(tab)
           return
         default:
+          captureClosedTabForProject({ paneId, tab })
           useWorkspaceStore.getState().closeTab(paneId, tab.id)
       }
     },
@@ -1215,10 +1374,15 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
       if (dragPayload?.type !== 'tab') return
       if (dragPayload.tabId === tabId) return
 
-      const position = computeTabPosition(e.currentTarget as HTMLElement, e.clientX)
+      const position = computeTabPosition(
+        e.currentTarget as HTMLElement,
+        e.clientX,
+        e.clientY,
+        orientation
+      )
       setReorderPreview(paneId, tabId, position)
     },
-    [dragPayload, paneId, setReorderPreview]
+    [dragPayload, orientation, paneId, setReorderPreview]
   )
 
   const handleTabDragLeave = useCallback(() => {
@@ -1250,10 +1414,15 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
       e.preventDefault()
       e.stopPropagation()
 
-      const position = computeTabPosition(e.currentTarget as HTMLElement, e.clientX)
+      const position = computeTabPosition(
+        e.currentTarget as HTMLElement,
+        e.clientX,
+        e.clientY,
+        orientation
+      )
       handleTabReorder(paneId, tabId, position)
     },
-    [dragPayload, paneId, handleTabReorder]
+    [dragPayload, handleTabReorder, orientation, paneId]
   )
 
   const sortedShells = shells?.available?.slice().sort((a, b) => {
@@ -1285,32 +1454,52 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
 
   return (
     <div
-      className={TAB_STRIP_CLASS}
+      className={isVertical ? TAB_STRIP_VERTICAL_CLASS : TAB_STRIP_CLASS}
       data-pane-focused={isFocusedPane ? 'true' : 'false'}
+      data-tab-bar-orientation={orientation}
       onDragOver={(e) => {
         e.preventDefault()
         e.dataTransfer.dropEffect = 'move'
       }}
     >
-      <div className="relative flex items-center h-full min-w-0 flex-1 overflow-hidden">
+      <div
+        className={cn(
+          'relative flex overflow-hidden',
+          isVertical ? 'flex-col min-h-0 flex-1 w-full' : 'items-center h-full min-w-0 flex-1'
+        )}
+      >
         <div
           ref={tabsContainerRef}
           onWheel={handleWheel}
           onDragLeave={handleContainerDragLeave}
-          className="overflow-x-auto scrollbar-hide flex items-center h-full min-w-0 flex-1"
+          data-testid={`tab-bar-scroll-${paneId}`}
+          className={cn(
+            'scrollbar-hide flex',
+            isVertical
+              ? 'overflow-y-auto flex-col w-full min-h-0 flex-1'
+              : 'overflow-x-auto items-center h-full min-w-0 flex-1'
+          )}
         >
-          <div className="flex items-center h-full min-w-max">
+          <div
+            className={cn(
+              'flex',
+              isVertical ? 'flex-col w-full min-h-max' : 'items-center h-full min-w-max'
+            )}
+          >
             {tabs.map((tab) => {
               const dragging = isTabDragging(tab.id)
               const { isTarget, position } = isTabDropTarget(tab.id)
               const isTabActive = tab.id === activeTabId
 
               return (
-                <div key={tab.id} className="relative list-none h-full">
+                <div
+                  key={tab.id}
+                  className={cn('relative list-none', isVertical ? 'w-full' : 'h-full')}
+                >
                   {isTabActive && (
                     <SpringSlidingPill
                       layoutId={`workspace-tab-active-${paneId}`}
-                      className={tabActiveIndicatorClass(isFocusedPane)}
+                      className={tabActiveIndicatorClass(isFocusedPane, orientation)}
                     />
                   )}
                   {tab.type === 'terminal' ? (
@@ -1318,6 +1507,8 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       terminalId={tab.terminalId}
                       tabId={tab.id}
                       paneId={paneId}
+                      tabColor={tab.color}
+                      orientation={orientation}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1335,6 +1526,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onRename={(name) => {
                         if (onRenameTerminal) onRenameTerminal(tab.terminalId, name)
                       }}
+                      onSetTabColor={
+                        setTabColor ? (color) => setTabColor(paneId, tab.id, color) : undefined
+                      }
                       {...bulkCloseHandlers(tab)}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
                       onDragOver={(e) => handleTabDragOver(tab.id, e)}
@@ -1343,7 +1537,15 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     />
                   ) : tab.type === 'editor' ? (
                     <EditorTabWrapper
-                      tab={tab as { type: 'editor'; id: string; filePath: string }}
+                      tab={
+                        tab as {
+                          type: 'editor'
+                          id: string
+                          filePath: string
+                          color?: ProjectColor
+                        }
+                      }
+                      orientation={orientation}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1356,6 +1558,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onClose={() => handleCloseEditorTab(tab.filePath)}
                       {...bulkCloseHandlers(tab)}
                       onCopyPath={() => void clipboardApi.writeText(tab.filePath)}
+                      onSetTabColor={
+                        setTabColor ? (color) => setTabColor(paneId, tab.id, color) : undefined
+                      }
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
                       onDragOver={(e) => handleTabDragOver(tab.id, e)}
                       onDragLeave={handleTabDragLeave}
@@ -1364,6 +1569,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                   ) : tab.type === 'git' ? (
                     <GitTabInline
                       tab={tab as { type: 'git'; id: string; cwd: string }}
+                      orientation={orientation}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1374,6 +1580,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useWorkspaceStore.getState().removeTab(tab.id)
                       }}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
@@ -1384,6 +1591,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                   ) : tab.type === 'git-history' || tab.type === 'processes' ? (
                     <PanelTabInline
                       kind={tab.type}
+                      orientation={orientation}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1394,6 +1602,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useWorkspaceStore.getState().removeTab(tab.id)
                       }}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
@@ -1404,6 +1613,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                   ) : tab.type === 'agent-chat' ? (
                     <AgentChatTabInline
                       tab={tab as AgentChatTab}
+                      orientation={orientation}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1414,6 +1624,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useWorkspaceStore.getState().closeTab(paneId, tab.id)
                       }}
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
@@ -1424,6 +1635,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                   ) : tab.type === 'board' ? (
                     <BoardTabInline
                       tab={tab}
+                      orientation={orientation}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1442,7 +1654,15 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     />
                   ) : (
                     <BrowserTabInline
-                      tab={tab as { type: 'browser'; id: string; browserTabId: string }}
+                      tab={
+                        tab as {
+                          type: 'browser'
+                          id: string
+                          browserTabId: string
+                          color?: ProjectColor
+                        }
+                      }
+                      orientation={orientation}
                       isActive={tab.id === activeTabId}
                       isFocusedPane={isFocusedPane}
                       isDragging={dragging}
@@ -1453,10 +1673,14 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                         setActivePane(paneId)
                       }}
                       onClose={() => {
+                        captureClosedTabForProject({ paneId, tab })
                         useBrowserSessionStore.getState().removeTab(tab.browserTabId)
                         useAnnotationStore.getState().clearAnnotationsForTab(tab.browserTabId)
                         useWorkspaceStore.getState().closeTab(paneId, tab.id)
                       }}
+                      onSetTabColor={
+                        setTabColor ? (color) => setTabColor(paneId, tab.id, color) : undefined
+                      }
                       onDragStart={(e) => handleTabDragStart(tab.id, e)}
                       onDragOver={(e) => handleTabDragOver(tab.id, e)}
                       onDragLeave={handleTabDragLeave}
@@ -1470,11 +1694,59 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         </div>
 
         {hasOverflow && (
-          <div className="pointer-events-none absolute right-0 top-0 h-full w-8 bg-gradient-to-l from-sidebar to-transparent" />
+          <div
+            data-testid={`tab-bar-overflow-${paneId}`}
+            className={cn(
+              'pointer-events-none absolute',
+              isVertical
+                ? 'bottom-0 left-0 right-0 h-6 bg-gradient-to-t from-sidebar to-transparent'
+                : 'right-0 top-0 h-full w-8 bg-gradient-to-l from-sidebar to-transparent'
+            )}
+          />
         )}
       </div>
 
-      <div className="ml-auto flex h-full shrink-0 items-center border-l border-border/50">
+      <div
+        className={cn(
+          'flex shrink-0 items-center',
+          isVertical
+            ? 'mt-auto h-8 w-full justify-end border-t border-border/50 px-1'
+            : 'ml-auto h-full border-l border-border/50'
+        )}
+      >
+        {(leafCount > 1 || broadcastEnabled) && (
+          <button
+            type="button"
+            onClick={() => {
+              const broadcast = useBroadcastInputStore.getState()
+              if (broadcast.enabled) {
+                broadcast.disable()
+                return
+              }
+              const ws = useWorkspaceStore.getState()
+              const targets = getVisibleBroadcastTargets(
+                ws.root,
+                ws.fullscreenPaneId,
+                useTerminalStore.getState().terminals
+              )
+              if (targets.length > 0) {
+                broadcast.setEnabled(true)
+              }
+            }}
+            aria-pressed={broadcastEnabled}
+            data-testid={`pane-broadcast-toggle-${paneId}`}
+            className={cn(
+              'flex h-full w-8 items-center justify-center transition-colors duration-150 ease-[var(--ease-out)] hover:bg-secondary',
+              broadcastEnabled
+                ? 'bg-warning/15 text-warning hover:bg-warning/25'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+            title={t('broadcast.toggle', { defaultValue: 'Toggle broadcast input' })}
+            aria-label={t('broadcast.toggle', { defaultValue: 'Toggle broadcast input' })}
+          >
+            <Radio size={14} />
+          </button>
+        )}
         {leafCount > 1 && (
           <button
             type="button"

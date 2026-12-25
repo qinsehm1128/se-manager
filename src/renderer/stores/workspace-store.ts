@@ -8,7 +8,11 @@ import {
 import { randomUUID } from '@/lib/uuid'
 import { boardTabId, editorTabId, tabFilePath } from '@/lib/workspace-file-tabs'
 import { useTerminalStore } from '@/stores/terminal-store'
-import { isConversationScopedTerminal, isOpenTerminalView } from '@/types/project'
+import {
+  isConversationScopedTerminal,
+  isOpenTerminalView,
+  type ProjectColor
+} from '@/types/project'
 import type {
   DropPosition,
   LeafNode,
@@ -18,20 +22,32 @@ import type {
 } from '@/types/workspace.types'
 
 export type AgentChatTab =
-  | { type: 'agent-chat'; id: string; conversationId: string; sessionId?: never }
-  | { type: 'agent-chat'; id: string; sessionId: string; conversationId?: never }
+  | {
+      type: 'agent-chat'
+      id: string
+      conversationId: string
+      sessionId?: never
+      color?: ProjectColor
+    }
+  | {
+      type: 'agent-chat'
+      id: string
+      sessionId: string
+      conversationId?: never
+      color?: ProjectColor
+    }
 
 export type WorkspaceTab =
-  | { type: 'terminal'; id: string; terminalId: string }
-  | { type: 'editor'; id: string; filePath: string }
-  | { type: 'browser'; id: string; browserTabId: string }
-  | { type: 'git'; id: string; cwd: string }
+  | { type: 'terminal'; id: string; terminalId: string; color?: ProjectColor }
+  | { type: 'editor'; id: string; filePath: string; color?: ProjectColor }
+  | { type: 'browser'; id: string; browserTabId: string; color?: ProjectColor }
+  | { type: 'git'; id: string; cwd: string; color?: ProjectColor }
   | AgentChatTab
-  | { type: 'git-history'; id: string; cwd: string }
+  | { type: 'git-history'; id: string; cwd: string; color?: ProjectColor }
   /** A Markdown task file shown as a kanban board (`src/renderer/lib/board`). */
-  | { type: 'board'; id: string; filePath: string }
+  | { type: 'board'; id: string; filePath: string; color?: ProjectColor }
   /** Processes of the host; one tab per window. */
-  | { type: 'processes'; id: string }
+  | { type: 'processes'; id: string; color?: ProjectColor }
 
 // CRITICAL: Global lock to prevent syncTerminalTabs from running multiple times concurrently
 // This prevents duplicate tab creation during rapid state changes
@@ -152,6 +168,8 @@ export interface WorkspaceState {
   root: PaneNode
   activePaneId: string
   fullscreenPaneId: string | null
+  activeScopeKey: string | null
+  fullscreenPaneByScope: Record<string, string | null>
   /** Pane id where the agent launcher overlay is shown, or null to hide it. */
   agentLauncherPaneId: string | null
   showAgentLauncher: (paneId: string) => void
@@ -189,6 +207,8 @@ export interface WorkspaceState {
   setActivePane: (paneId: string) => void
   togglePaneFullscreen: (paneId: string) => void
   clearFullscreenPane: () => void
+  setActiveWorkspaceScope: (scopeKey: string | null) => void
+  setTabColor: (paneId: string, tabId: string, color: ProjectColor | undefined) => void
   updatePaneSizes: (splitId: string, sizes: number[]) => void
   collapsePane: (paneId: string) => void
   reorderTabsInPane: (paneId: string, orderedIds: string[]) => void
@@ -200,7 +220,11 @@ export interface WorkspaceState {
   clearEditorTabs: () => void
   clearPane: (paneId: string) => void
   resetLayout: () => void
-  loadProjectWorkspace: (root: PaneNode, activePaneId?: string | null) => void
+  loadProjectWorkspace: (
+    root: PaneNode,
+    activePaneId?: string | null,
+    scopeKey?: string | null
+  ) => void
   syncEditorTabs: (filePaths: string[], activeTabId?: string | null) => void
   remapTerminalTabs: (idMap: Record<string, string>) => void
 
@@ -248,6 +272,7 @@ export function legacyAgentChatSessionId(tab: AgentChatTab): string | null {
 
 function resolveFullscreenPaneId(root: PaneNode, fullscreenPaneId: string | null): string | null {
   if (!fullscreenPaneId) return null
+  if (getAllLeafPanes(root).length <= 1) return null
   const pane = findPaneById(root, fullscreenPaneId)
   return pane && pane.type === 'leaf' ? fullscreenPaneId : null
 }
@@ -350,6 +375,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     root: initialLeaf,
     activePaneId: initialLeaf.id,
     fullscreenPaneId: null,
+    activeScopeKey: null,
+    fullscreenPaneByScope: {},
     agentLauncherPaneId: null,
 
     showAgentLauncher: (paneId: string): void => {
@@ -700,21 +727,71 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     },
 
     togglePaneFullscreen: (paneId: string): void => {
-      const { root, fullscreenPaneId } = get()
+      const { root, fullscreenPaneId, activeScopeKey, fullscreenPaneByScope } = get()
       const pane = findPaneById(root, paneId)
       if (pane?.type !== 'leaf') return
 
       // If only one leaf pane exists, toggling fullscreen is a no-op
       if (getAllLeafPanes(root).length <= 1 && fullscreenPaneId !== paneId) return
 
+      const nextFullscreenPaneId = fullscreenPaneId === paneId ? null : paneId
       set({
         activePaneId: paneId,
-        fullscreenPaneId: fullscreenPaneId === paneId ? null : paneId
+        fullscreenPaneId: nextFullscreenPaneId,
+        ...(activeScopeKey
+          ? {
+              fullscreenPaneByScope: {
+                ...fullscreenPaneByScope,
+                [activeScopeKey]: nextFullscreenPaneId
+              }
+            }
+          : {})
       })
     },
 
     clearFullscreenPane: (): void => {
-      set({ fullscreenPaneId: null })
+      set((state) => ({
+        fullscreenPaneId: null,
+        ...(state.activeScopeKey
+          ? {
+              fullscreenPaneByScope: {
+                ...state.fullscreenPaneByScope,
+                [state.activeScopeKey]: null
+              }
+            }
+          : {})
+      }))
+    },
+
+    setActiveWorkspaceScope: (scopeKey: string | null): void => {
+      set((state) => {
+        if (state.activeScopeKey === scopeKey) return state
+        const nextByScope = { ...state.fullscreenPaneByScope }
+        if (state.activeScopeKey) {
+          nextByScope[state.activeScopeKey] = state.fullscreenPaneId
+        }
+        return {
+          activeScopeKey: scopeKey,
+          fullscreenPaneId: null,
+          fullscreenPaneByScope: nextByScope
+        }
+      })
+    },
+
+    setTabColor: (paneId: string, tabId: string, color: ProjectColor | undefined): void => {
+      const { root } = get()
+      const newRoot = updateLeaf(root, paneId, (leaf) => ({
+        ...leaf,
+        tabs: leaf.tabs.map((tab) => {
+          if (tab.id !== tabId) return tab
+          if (!color) {
+            const { color: _removed, ...rest } = tab
+            return rest as WorkspaceTab
+          }
+          return { ...tab, color }
+        })
+      }))
+      set({ root: newRoot })
     },
 
     updatePaneSizes: (splitId: string, sizes: number[]): void => {
@@ -1161,7 +1238,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       set({ root: leaf, activePaneId: leaf.id, fullscreenPaneId: null })
     },
 
-    loadProjectWorkspace: (root: PaneNode, activePaneId?: string | null): void => {
+    loadProjectWorkspace: (
+      root: PaneNode,
+      activePaneId?: string | null,
+      scopeKey?: string | null
+    ): void => {
       const normalizedRoot = normalizePaneTree(root)
       const leaves = getAllLeafPanes(normalizedRoot)
       const resolvedActivePaneId =
@@ -1169,11 +1250,33 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           ? activePaneId
           : (leaves[0]?.id ?? normalizedRoot.id)
 
-      set((state) => ({
-        root: normalizedRoot,
-        activePaneId: resolvedActivePaneId,
-        fullscreenPaneId: resolveFullscreenPaneId(normalizedRoot, state.fullscreenPaneId)
-      }))
+      set((state) => {
+        const nextByScope = { ...state.fullscreenPaneByScope }
+        const effectiveScope = scopeKey !== undefined ? scopeKey : state.activeScopeKey
+        if (effectiveScope) {
+          if (state.activeScopeKey && state.activeScopeKey !== effectiveScope) {
+            nextByScope[state.activeScopeKey] = state.fullscreenPaneId
+          }
+          const candidateFullscreen =
+            effectiveScope === state.activeScopeKey
+              ? (state.fullscreenPaneId ?? nextByScope[effectiveScope] ?? null)
+              : (nextByScope[effectiveScope] ?? null)
+          const resolvedFullscreen = resolveFullscreenPaneId(normalizedRoot, candidateFullscreen)
+          nextByScope[effectiveScope] = resolvedFullscreen
+          return {
+            root: normalizedRoot,
+            activePaneId: resolveActivePaneId(resolvedFullscreen, resolvedActivePaneId),
+            fullscreenPaneId: resolvedFullscreen,
+            activeScopeKey: effectiveScope,
+            fullscreenPaneByScope: nextByScope
+          }
+        }
+        return {
+          root: normalizedRoot,
+          activePaneId: resolvedActivePaneId,
+          fullscreenPaneId: null
+        }
+      })
     },
 
     syncEditorTabs: (filePaths: string[], restoredActiveTabId?: string | null): void => {
@@ -1263,13 +1366,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
               return []
             }
 
-            return [
-              {
-                type: 'terminal',
-                id: mappedTabId,
-                terminalId: mappedTerminalId
-              }
-            ]
+            return [{ ...tab, id: mappedTabId, terminalId: mappedTerminalId }]
           })
 
           let activeTabId = node.activeTabId
@@ -1429,7 +1526,7 @@ export function useWorkspaceActions(): Pick<
   )
 }
 
-export { boardTabId, editorTabId, makeBrowserTabId as browserTabId, terminalTabId }
+export { agentChatTabId, boardTabId, editorTabId, makeBrowserTabId as browserTabId, terminalTabId }
 
 // Derive active terminal/editor from pane tree (source of truth)
 export function getActiveTerminalIdFromTree(state: WorkspaceState): string | null {

@@ -852,6 +852,24 @@ describe('useEditorPersistence', () => {
     expect(tabs([])).toEqual([])
   })
 
+  it('keeps tab colors through a save and restore', () => {
+    const tabs: LeafNode['tabs'] = [
+      { type: 'terminal', id: 'term-t1', terminalId: 't1', color: 'purple' },
+      { type: 'git', id: 'git-/projects/a', cwd: '/projects/a' }
+    ]
+    mockWorkspaceState.root = { type: 'leaf', id: 'pane-1', tabs, activeTabId: 'term-t1' }
+    mockWorkspaceState.activePaneId = 'pane-1'
+
+    persistState('project-a')
+
+    const { paneLayout } = mockPersistenceWriteDebounced.mock.calls[0][1]
+    expect(paneLayout.tabs).toEqual([
+      { type: 'terminal', terminalId: 't1', color: 'purple' },
+      { type: 'git', id: 'git-/projects/a', cwd: '/projects/a' }
+    ])
+    expect((deserializePaneTree(paneLayout) as LeafNode).tabs).toEqual(tabs)
+  })
+
   it('saves and restores the task manager tab', () => {
     mockWorkspaceState.root = {
       type: 'leaf',

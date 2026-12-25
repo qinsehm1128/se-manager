@@ -14,6 +14,7 @@ import {
   LifeBuoy,
   Loader2,
   Map as MapIcon,
+  Maximize2,
   MessageSquare,
   Monitor,
   Network,
@@ -22,6 +23,8 @@ import {
   Pin,
   Plus,
   Puzzle,
+  Radio,
+  RotateCcw,
   RotateCw,
   Save,
   Search,
@@ -66,6 +69,7 @@ import { orderByRecency } from '@/lib/terminal-switcher'
 import { cn } from '@/lib/utils'
 import { type GlobalMemorySearchHit, worktreeOpsApi } from '@/lib/worktree-ops-api'
 import { isUrgentAttentionKind, useAttentionStore } from '@/stores/attention-store'
+import { useBroadcastInputStore } from '@/stores/broadcast-input-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import { usePluginsStore } from '@/stores/plugins-store'
@@ -90,6 +94,9 @@ const MAX_FILES_SHOWN = 20
 
 type CommandShortcutId =
   | 'newTerminal'
+  | 'reopenClosedTab'
+  | 'togglePaneZoom'
+  | 'toggleBroadcastInput'
   | 'agentLauncher'
   | 'launchAgent'
   | 'newBrowserTab'
@@ -117,6 +124,9 @@ interface CommandPaletteProps {
   projects: Project[]
   onSwitchProject: (id: string) => void
   onAddTerminal?: () => void
+  onReopenClosedTab?: () => void
+  onTogglePaneZoom?: () => void
+  onToggleBroadcastInput?: () => void
   onShowAgentLauncher?: () => void
   onLaunchAgent?: () => void
   onSaveSnapshot?: () => void
@@ -455,6 +465,9 @@ export function CommandPalette({
   projects,
   onSwitchProject,
   onAddTerminal,
+  onReopenClosedTab,
+  onTogglePaneZoom,
+  onToggleBroadcastInput,
   onShowAgentLauncher,
   onLaunchAgent,
   onSaveSnapshot,
@@ -491,6 +504,8 @@ export function CommandPalette({
     state.scope && state.scope === activeProjectId ? state.mode : null
   )
   const workspaceRoot = useWorkspaceStore((state) => state.root)
+  const fullscreenPaneId = useWorkspaceStore((state) => state.fullscreenPaneId)
+  const broadcastInputEnabled = useBroadcastInputStore((state) => state.enabled)
   const browserTabs = useBrowserSessionStore((state) => state.tabs)
   const conversationSummaries = useConversationStore((state) => state.summariesById)
 
@@ -754,6 +769,66 @@ export function CommandPalette({
             }
           ]
         : []),
+      ...(onReopenClosedTab
+        ? [
+            {
+              id: 'reopen-closed-tab',
+              category: 'tabs' as const,
+              icon: <RotateCcw aria-hidden="true" size={16} />,
+              label: t('commandPalette.reopenClosedTab', 'Reopen Closed Tab'),
+              description: t(
+                'commandPalette.reopenClosedTabDescription',
+                'Reopen the most recently closed tab in this project'
+              ),
+              keywords: ['reopen', 'closed', 'tab', 'restore', 'undo', '重开', '关闭', '标签'],
+              shortcut: getShortcutLabel?.('reopenClosedTab'),
+              execute: onReopenClosedTab
+            }
+          ]
+        : []),
+      {
+        id: 'toggle-pane-zoom',
+        category: 'workspace' as const,
+        icon: <Maximize2 aria-hidden="true" size={16} />,
+        label: fullscreenPaneId
+          ? t('commandPalette.restorePaneZoom', 'Restore Pane Layout')
+          : t('commandPalette.maximizePane', 'Maximize Active Pane'),
+        description: t(
+          'commandPalette.togglePaneZoomDescription',
+          'Maximize the active pane or restore the split layout'
+        ),
+        keywords: ['pane', 'zoom', 'maximize', 'restore', 'fullscreen', '窗格', '最大化', '还原'],
+        shortcut: getShortcutLabel?.('togglePaneZoom'),
+        execute: () => {
+          if (onTogglePaneZoom) {
+            onTogglePaneZoom()
+            return
+          }
+          const ws = useWorkspaceStore.getState()
+          if (ws.activePaneId) ws.togglePaneFullscreen(ws.activePaneId)
+        }
+      },
+      {
+        id: 'toggle-broadcast-input',
+        category: 'workspace' as const,
+        icon: <Radio aria-hidden="true" size={16} />,
+        label: broadcastInputEnabled
+          ? t('commandPalette.disableBroadcastInput', 'Disable Broadcast Input')
+          : t('commandPalette.enableBroadcastInput', 'Broadcast Input to Visible Terminals'),
+        description: t(
+          'commandPalette.toggleBroadcastInputDescription',
+          'Send keyboard input and paste to all visible terminals simultaneously'
+        ),
+        keywords: ['broadcast', 'input', 'sync', 'all', 'terminals', '广播', '输入', '同步'],
+        shortcut: getShortcutLabel?.('toggleBroadcastInput'),
+        execute: () => {
+          if (onToggleBroadcastInput) {
+            onToggleBroadcastInput()
+            return
+          }
+          useBroadcastInputStore.getState().toggle()
+        }
+      },
       ...(canvasMode
         ? [
             {
@@ -1124,8 +1199,13 @@ export function CommandPalette({
       projects,
       activeProjectId,
       canvasMode,
+      fullscreenPaneId,
+      broadcastInputEnabled,
       onSwitchProject,
       onAddTerminal,
+      onReopenClosedTab,
+      onTogglePaneZoom,
+      onToggleBroadcastInput,
       onShowAgentLauncher,
       onLaunchAgent,
       onSaveSnapshot,

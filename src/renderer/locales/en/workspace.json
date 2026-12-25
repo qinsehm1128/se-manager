@@ -239,7 +239,12 @@
     "splitSideBySide": "Split Side-by-Side",
     "board": "Board",
     "processes": "Processes",
-    "unsaved": "Unsaved"
+    "unsaved": "Unsaved",
+    "tabColor": "Tab Color",
+    "setTabColor": "Set tab color {{color}}",
+    "clearTabColor": "Clear tab color",
+    "reopenEmpty": "No recently closed tabs",
+    "reopenFailed": "Failed to reopen closed tab"
   },
   "processes": {
     "loading": "Reading processes…",
@@ -283,6 +288,12 @@
     "delete": "Delete",
     "deleteLane": "Delete lane",
     "deleteLaneWithCards": "Delete lane and its cards ({{cards}})"
+  },
+  "broadcast": {
+    "badge": "Broadcast",
+    "toggle": "Toggle broadcast input",
+    "stop": "Stop broadcast input",
+    "noVisibleTerminals": "No visible terminals to broadcast to"
   },
   "pane": {
     "starting": "Starting {{name}}…",

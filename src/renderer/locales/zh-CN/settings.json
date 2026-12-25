@@ -156,7 +156,9 @@
     "floatingBallVisible": "悬浮球",
     "floatingBallVisibleHint": "显示或隐藏页面边缘的快捷悬浮球。",
     "floatingBallGlow": "悬浮球亮度与光晕",
-    "floatingBallGlowHint": "调节悬浮球的亮度与外发光强度（0–100%）。"
+    "floatingBallGlowHint": "调节悬浮球的亮度与外发光强度（0–100%）。",
+    "tabBarPosition": "标签栏位置",
+    "tabBarPositionHint": "将窗格标签栏放在顶部或侧边。"
   },
   "dataFile": {
     "table": "数据表",
@@ -638,6 +640,10 @@
     "symbolFont": {
       "auto": "自动（回退到已安装的 Nerd Font）",
       "none": "无"
+    },
+    "tabBarPosition": {
+      "top": "顶部",
+      "left": "侧边"
     }
   },
   "openInLinks": {

@@ -13,6 +13,7 @@ import type { AppPanelVisibilitySettingKey, AppSettings, AppSettingsUpdate } fro
 import {
   APP_SETTINGS_KEY,
   DEFAULT_APP_SETTINGS,
+  isTabBarPosition,
   isUiLanguagePreference,
   normalizeFloatingBallGlow,
   normalizeSidebarFontSize,
@@ -234,6 +235,13 @@ export function useAppSettingsLoader(): void {
           settings = {
             ...settings,
             floatingBallGlow: floatingBallGlow ?? DEFAULT_APP_SETTINGS.floatingBallGlow
+          }
+          shouldPersistSettings = true
+        }
+        if (!isTabBarPosition(settings.tabBarPosition)) {
+          settings = {
+            ...settings,
+            tabBarPosition: DEFAULT_APP_SETTINGS.tabBarPosition
           }
           shouldPersistSettings = true
         }

@@ -42,8 +42,13 @@ export const TOC_SETTINGS_KEY = 'settings/toc'
 
 export type TerminalUrlOpenMode = 'system' | 'se'
 export type DocumentOpenTarget = 'floating' | 'editor-tab'
+export type TabBarPosition = 'top' | 'left'
 export type UiLanguage = 'en' | 'zh-CN'
 export type UiLanguagePreference = 'system' | UiLanguage
+
+export function isTabBarPosition(value: unknown): value is TabBarPosition {
+  return value === 'top' || value === 'left'
+}
 
 export function isUiLanguagePreference(value: unknown): value is UiLanguagePreference {
   return value === 'system' || value === 'en' || value === 'zh-CN'
@@ -178,6 +183,8 @@ export interface AppSettings {
   floatingBallVisible: boolean
   /** Floating ball brightness and luminous glow intensity, 0–100. */
   floatingBallGlow: number
+  /** Workspace pane tab bar position: top (default) or left side rail. */
+  tabBarPosition: TabBarPosition
   /** User-selected interface language, or follow the operating system. */
   uiLanguage: UiLanguagePreference
   /** ACP turn hard-cap timeout in seconds, or null = use the env var / Rust
@@ -463,6 +470,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   uiContrast: UI_CONTRAST_DEFAULT,
   floatingBallVisible: true,
   floatingBallGlow: FLOATING_BALL_GLOW_DEFAULT,
+  tabBarPosition: 'top',
   uiLanguage: 'system',
   acpTurnTimeoutSecs: null,
   editorAutoSave: false,
@@ -696,6 +704,20 @@ export const DEFAULT_KEYBOARD_SHORTCUTS: KeyboardShortcutsConfig = {
     label: 'Close Tab',
     description: 'Close the active tab (terminal, editor, or browser)',
     defaultKey: 'ctrl+w'
+  },
+  reopenClosedTab: {
+    id: 'reopenClosedTab',
+    category: 'terminal',
+    label: 'Reopen Closed Tab',
+    description: 'Reopen the most recently closed tab in this project',
+    defaultKey: 'ctrl+alt+r'
+  },
+  toggleBroadcastInput: {
+    id: 'toggleBroadcastInput',
+    category: 'terminal',
+    label: 'Toggle Broadcast Input',
+    description: 'Send keyboard input and paste to every visible terminal',
+    defaultKey: 'ctrl+alt+b'
   },
   saveFile: {
     id: 'saveFile',

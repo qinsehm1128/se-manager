@@ -9,7 +9,7 @@ import {
   shouldAppHandleTerminalShortcut,
   useKeyboardShortcutsStore
 } from '@/stores/keyboard-shortcuts-store'
-import { useWorkspaceStore } from '@/stores/workspace-store'
+import { useFullscreenPaneId, useWorkspaceStore } from '@/stores/workspace-store'
 import type { LeafNode, PaneNode, SplitNode } from '@/types/workspace.types'
 import { PaneContent } from './PaneContent'
 
@@ -380,6 +380,9 @@ const PaneSplitRenderer = memo(
     defaultShell
   }: PaneSplitRendererProps): React.JSX.Element => {
     const updatePaneSizes = useWorkspaceStore((state) => state.updatePaneSizes)
+    const fullscreenPaneId = useFullscreenPaneId()
+    const isZoomedRef = useRef(Boolean(fullscreenPaneId))
+    isZoomedRef.current = Boolean(fullscreenPaneId)
     const panelGroupRef = useRef<ImperativePanelGroupHandle | null>(null)
     const pendingSizesRef = useRef<number[] | null>(null)
     const lastReportedLayoutRef = useRef<number[] | null>(null)
@@ -387,7 +390,7 @@ const PaneSplitRenderer = memo(
 
     // Sync programmatic size changes (equalize / keyboard resize) into the mounted PanelGroup
     useEffect(() => {
-      if (isDraggingRef.current) return
+      if (isDraggingRef.current || fullscreenPaneId) return
       if (node.sizes.length !== node.children.length) return
       if (layoutsNearlyEqual(lastReportedLayoutRef.current, node.sizes)) return
       const handle = panelGroupRef.current
@@ -398,10 +401,11 @@ const PaneSplitRenderer = memo(
       } catch {
         // Ignore if panel group hasn't finished registering panels yet.
       }
-    }, [node.sizes, node.children.length])
+    }, [node.sizes, node.children.length, fullscreenPaneId])
 
     const handleLayout = useCallback(
       (sizes: number[]) => {
+        if (isZoomedRef.current) return
         lastReportedLayoutRef.current = sizes
         pendingSizesRef.current = sizes
         // Only commit to store when not actively dragging to prevent
@@ -448,37 +452,48 @@ const PaneSplitRenderer = memo(
         onLayout={handleLayout}
         className="bg-sidebar"
       >
-        {node.children.map((child, index) => (
-          <PaneRendererPanel
-            key={child.id}
-            child={child}
-            panelOrder={index}
-            defaultSize={node.sizes[index] ?? 50}
-            isLast={index === node.children.length - 1}
-            onDragging={handleDragging}
-            onDoubleClickDivider={handleDoubleClickDivider}
-            onAddTerminal={onAddTerminal}
-            onSplitTerminal={onSplitTerminal}
-            onAddBrowserTab={onAddBrowserTab}
-            onCloseTerminal={onCloseTerminal}
-            onTerminateTerminal={onTerminateTerminal}
-            onRenameTerminal={onRenameTerminal}
-            onCloseEditorTab={onCloseEditorTab}
-            onCloseBoardTab={onCloseBoardTab}
-            closingTerminalIds={closingTerminalIds}
-            defaultShell={defaultShell}
-          />
-        ))}
+        {node.children.map((child, index) => {
+          const zoomState: PaneZoomState = !fullscreenPaneId
+            ? 'none'
+            : containsPane(child, fullscreenPaneId)
+              ? 'zoomed-branch'
+              : 'hidden-by-zoom'
+          return (
+            <PaneRendererPanel
+              key={child.id}
+              child={child}
+              panelOrder={index}
+              defaultSize={node.sizes[index] ?? 50}
+              isLast={index === node.children.length - 1}
+              zoomState={zoomState}
+              onDragging={handleDragging}
+              onDoubleClickDivider={handleDoubleClickDivider}
+              onAddTerminal={onAddTerminal}
+              onSplitTerminal={onSplitTerminal}
+              onAddBrowserTab={onAddBrowserTab}
+              onCloseTerminal={onCloseTerminal}
+              onTerminateTerminal={onTerminateTerminal}
+              onRenameTerminal={onRenameTerminal}
+              onCloseEditorTab={onCloseEditorTab}
+              onCloseBoardTab={onCloseBoardTab}
+              closingTerminalIds={closingTerminalIds}
+              defaultShell={defaultShell}
+            />
+          )
+        })}
       </ResizablePanelGroup>
     )
   }
 )
+
+type PaneZoomState = 'none' | 'zoomed-branch' | 'hidden-by-zoom'
 
 interface PaneRendererPanelProps {
   child: PaneNode
   panelOrder: number
   defaultSize: number
   isLast: boolean
+  zoomState: PaneZoomState
   onDragging: (isDragging: boolean) => void
   onDoubleClickDivider?: () => void
   onAddTerminal?: (paneId: string, shell?: ShellInfo) => void
@@ -499,6 +514,7 @@ const PaneRendererPanel = memo(
     panelOrder,
     defaultSize,
     isLast,
+    zoomState,
     onDragging,
     onDoubleClickDivider,
     onAddTerminal,
@@ -516,10 +532,18 @@ const PaneRendererPanel = memo(
       <>
         <ResizablePanel
           data-canvas-shell=""
+          data-pane-zoom-state={zoomState === 'none' ? undefined : zoomState}
           id={child.id}
           order={panelOrder}
           defaultSize={defaultSize}
           minSize={MIN_PANE_SIZE_PERCENT}
+          className={
+            zoomState === 'zoomed-branch'
+              ? '!flex-1 !basis-full !max-w-full !max-h-full !min-w-0 !min-h-0'
+              : zoomState === 'hidden-by-zoom'
+                ? '!flex-none !basis-0 !w-0 !h-0 !min-w-0 !min-h-0 !max-w-0 !max-h-0 !overflow-hidden invisible pointer-events-none'
+                : undefined
+          }
         >
           <PaneRenderer
             node={child}
@@ -539,7 +563,11 @@ const PaneRendererPanel = memo(
           <ResizableHandle
             onDragging={onDragging}
             onDoubleClick={onDoubleClickDivider}
-            className="bg-border/45 hover:bg-primary/40 data-[resize-handle-state=hover]:bg-primary/40 data-[resize-handle-state=drag]:bg-primary/70"
+            className={
+              zoomState !== 'none'
+                ? '!hidden'
+                : 'bg-border/45 hover:bg-primary/40 data-[resize-handle-state=hover]:bg-primary/40 data-[resize-handle-state=drag]:bg-primary/70'
+            }
           />
         )}
       </>

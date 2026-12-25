@@ -183,6 +183,14 @@
     "activeSuffix": " · 当前",
     "floatingTerminal": "切换悬浮快捷终端",
     "floatingTerminalDescription": "展开或收起全局悬浮快捷终端",
+    "reopenClosedTab": "重开已关标签",
+    "reopenClosedTabDescription": "恢复当前项目最近关闭的标签页",
+    "maximizePane": "最大化当前窗格",
+    "restorePaneZoom": "还原窗格分栏",
+    "togglePaneZoomDescription": "最大化当前窗格，或还原分栏布局",
+    "enableBroadcastInput": "向可见终端广播输入",
+    "disableBroadcastInput": "关闭广播输入",
+    "toggleBroadcastInputDescription": "把键盘输入与粘贴同时发给当前可见的终端",
     "openWorktreePorts": "打开工作树端口",
     "openWorktreePortsDescription": "查看和管理工作树的本地监听端口",
     "openInBrowser": "在内置浏览器中打开",
@@ -331,6 +339,14 @@
       "togglePaneZoom": {
         "label": "最大化窗格",
         "description": "最大化当前窗格，再次按下恢复分栏布局"
+      },
+      "reopenClosedTab": {
+        "label": "重开已关标签",
+        "description": "恢复当前项目最近关闭的标签页"
+      },
+      "toggleBroadcastInput": {
+        "label": "切换广播输入",
+        "description": "把键盘输入与粘贴同时发给当前可见的终端"
       },
       "clearTerminal": { "label": "清屏", "description": "清空当前终端的屏幕和回滚内容" },
       "worktreeCreate": { "label": "创建工作树", "description": "打开新建工作树对话框" },

@@ -26,7 +26,7 @@ import {
   terminalTabId,
   useWorkspaceStore
 } from '@/stores/workspace-store'
-import type { Terminal } from '@/types/project'
+import type { ProjectColor, Terminal } from '@/types/project'
 import type { PaneDirection, PaneNode, SplitNode } from '@/types/workspace.types'
 import type { PersistedTerminalLayout } from '../../shared/types/persistence.types'
 import { loadWorkspaceManifest } from './use-workspace-manifest-sync'
@@ -87,7 +87,7 @@ interface PersistedProcessesTabRef {
   type: 'processes'
 }
 
-type PersistedTabRef =
+type PersistedTabRef = (
   | PersistedEditorTabRef
   | PersistedTerminalTabRef
   | PersistedBrowserTabRef
@@ -96,6 +96,7 @@ type PersistedTabRef =
   | PersistedGitHistoryTabRef
   | PersistedBoardTabRef
   | PersistedProcessesTabRef
+) & { color?: ProjectColor }
 
 interface PersistedLeafNode {
   type: 'leaf'
@@ -186,50 +187,54 @@ async function loadPersistedTerminalsForProjects(
   }
 }
 
+function persistTab(tab: WorkspaceTab): PersistedTabRef[] {
+  if (tab.type === 'editor') {
+    return [{ type: 'editor', filePath: tab.filePath }]
+  }
+
+  if (tab.type === 'terminal') {
+    return [{ type: 'terminal', terminalId: tab.terminalId }]
+  }
+
+  if (tab.type === 'browser') {
+    const browserTab = useBrowserSessionStore.getState().tabs.get(tab.browserTabId)
+    return [{ type: 'browser', browserTabId: tab.browserTabId, url: browserTab?.url }]
+  }
+
+  if (tab.type === 'git') {
+    return [{ type: 'git', id: tab.id, cwd: tab.cwd }]
+  }
+
+  if (tab.type === 'agent-chat') {
+    // The session itself is persisted separately (P5 history); we persist
+    // the tab so the pane reappears on restart. The chat shows its closed/
+    // empty state until reopened from history.
+    return tab.conversationId
+      ? [{ type: 'agent-chat', id: tab.id, conversationId: tab.conversationId }]
+      : [{ type: 'agent-chat', id: tab.id, sessionId: tab.sessionId }]
+  }
+
+  if (tab.type === 'git-history') {
+    return [{ type: 'git-history', id: tab.id, cwd: tab.cwd }]
+  }
+
+  if (tab.type === 'board') {
+    return [{ type: 'board', filePath: tab.filePath }]
+  }
+
+  if (tab.type === 'processes') {
+    return [{ type: 'processes' }]
+  }
+
+  return []
+}
+
 // Serialize pane tree for persistence with both editor and terminal tabs
 function serializePaneTree(node: PaneNode): PersistedPaneNode {
   if (node.type === 'leaf') {
-    const tabs: PersistedTabRef[] = node.tabs.flatMap((tab): PersistedTabRef[] => {
-      if (tab.type === 'editor') {
-        return [{ type: 'editor', filePath: tab.filePath }]
-      }
-
-      if (tab.type === 'terminal') {
-        return [{ type: 'terminal', terminalId: tab.terminalId }]
-      }
-
-      if (tab.type === 'browser') {
-        const browserTab = useBrowserSessionStore.getState().tabs.get(tab.browserTabId)
-        return [{ type: 'browser', browserTabId: tab.browserTabId, url: browserTab?.url }]
-      }
-
-      if (tab.type === 'git') {
-        return [{ type: 'git', id: tab.id, cwd: tab.cwd }]
-      }
-
-      if (tab.type === 'agent-chat') {
-        // The session itself is persisted separately (P5 history); we persist
-        // the tab so the pane reappears on restart. The chat shows its closed/
-        // empty state until reopened from history.
-        return tab.conversationId
-          ? [{ type: 'agent-chat', id: tab.id, conversationId: tab.conversationId }]
-          : [{ type: 'agent-chat', id: tab.id, sessionId: tab.sessionId }]
-      }
-
-      if (tab.type === 'git-history') {
-        return [{ type: 'git-history', id: tab.id, cwd: tab.cwd }]
-      }
-
-      if (tab.type === 'board') {
-        return [{ type: 'board', filePath: tab.filePath }]
-      }
-
-      if (tab.type === 'processes') {
-        return [{ type: 'processes' }]
-      }
-
-      return []
-    })
+    const tabs = node.tabs.flatMap((tab) =>
+      persistTab(tab).map((ref) => (tab.color ? { ...ref, color: tab.color } : ref))
+    )
 
     return {
       type: 'leaf',
@@ -432,13 +437,7 @@ export function reconcileTerminalTabs(
         const mappedTabId = terminalTabId(mappedTerminalId)
         terminalTabIdMap.set(tab.id, mappedTabId)
 
-        return [
-          {
-            type: 'terminal',
-            id: mappedTabId,
-            terminalId: mappedTerminalId
-          }
-        ]
+        return [{ ...tab, id: mappedTabId, terminalId: mappedTerminalId }]
       })
 
       let activeTabId = node.activeTabId
@@ -465,92 +464,94 @@ export function reconcileTerminalTabs(
   return normalizePaneTree(visit(root))
 }
 
+function restoreTab(tab: PersistedTabRef): WorkspaceTab[] {
+  if (tab.type === 'editor') {
+    return [
+      {
+        type: 'editor',
+        id: editorTabId(tab.filePath),
+        filePath: tab.filePath
+      }
+    ]
+  }
+
+  if (tab.type === 'browser') {
+    const bTabId = browserTabId(tab.browserTabId)
+    // Restore browser session entry lazily
+    useBrowserSessionStore.getState().createTab(tab.browserTabId, tab.url)
+    return [
+      {
+        type: 'browser',
+        id: bTabId,
+        browserTabId: tab.browserTabId
+      }
+    ]
+  }
+
+  if (tab.type === 'git') {
+    return [
+      {
+        type: 'git',
+        id: tab.id,
+        cwd: tab.cwd
+      }
+    ]
+  }
+
+  if (tab.type === 'agent-chat') {
+    if (tab.conversationId) {
+      return [
+        {
+          type: 'agent-chat',
+          id: tab.id,
+          conversationId: tab.conversationId
+        }
+      ]
+    }
+    if (tab.sessionId) {
+      return [
+        {
+          type: 'agent-chat',
+          id: tab.id,
+          sessionId: tab.sessionId
+        }
+      ]
+    }
+    return []
+  }
+
+  if (tab.type === 'git-history') {
+    return [
+      {
+        type: 'git-history',
+        id: tab.id,
+        cwd: tab.cwd
+      }
+    ]
+  }
+
+  if (tab.type === 'board') {
+    return [{ type: 'board', id: boardTabId(tab.filePath), filePath: tab.filePath }]
+  }
+
+  if (tab.type === 'processes') {
+    return [{ type: 'processes', id: 'processes' }]
+  }
+
+  return [
+    {
+      type: 'terminal',
+      id: terminalTabId(tab.terminalId),
+      terminalId: tab.terminalId
+    }
+  ]
+}
+
 // Deserialize pane tree with full tab mapping
 export function deserializePaneTree(persisted: PersistedPaneNodeInput): PaneNode {
   if (persisted.type === 'leaf') {
-    const tabs: WorkspaceTab[] = ('tabs' in persisted ? persisted.tabs : []).flatMap(
-      (tab): WorkspaceTab[] => {
-        if (tab.type === 'editor') {
-          return [
-            {
-              type: 'editor',
-              id: editorTabId(tab.filePath),
-              filePath: tab.filePath
-            }
-          ]
-        }
-
-        if (tab.type === 'browser') {
-          const bTabId = browserTabId(tab.browserTabId)
-          // Restore browser session entry lazily
-          useBrowserSessionStore.getState().createTab(tab.browserTabId, tab.url)
-          return [
-            {
-              type: 'browser',
-              id: bTabId,
-              browserTabId: tab.browserTabId
-            }
-          ]
-        }
-
-        if (tab.type === 'git') {
-          return [
-            {
-              type: 'git',
-              id: tab.id,
-              cwd: tab.cwd
-            }
-          ]
-        }
-
-        if (tab.type === 'agent-chat') {
-          if (tab.conversationId) {
-            return [
-              {
-                type: 'agent-chat',
-                id: tab.id,
-                conversationId: tab.conversationId
-              }
-            ]
-          }
-          if (tab.sessionId) {
-            return [
-              {
-                type: 'agent-chat',
-                id: tab.id,
-                sessionId: tab.sessionId
-              }
-            ]
-          }
-          return []
-        }
-
-        if (tab.type === 'git-history') {
-          return [
-            {
-              type: 'git-history',
-              id: tab.id,
-              cwd: tab.cwd
-            }
-          ]
-        }
-
-        if (tab.type === 'board') {
-          return [{ type: 'board', id: boardTabId(tab.filePath), filePath: tab.filePath }]
-        }
-
-        if (tab.type === 'processes') {
-          return [{ type: 'processes', id: 'processes' }]
-        }
-
-        return [
-          {
-            type: 'terminal',
-            id: terminalTabId(tab.terminalId),
-            terminalId: tab.terminalId
-          }
-        ]
-      }
+    const tabs = ('tabs' in persisted ? persisted.tabs : []).flatMap((tab) =>
+      restoreTab(tab).map((restored) => (tab.color ? { ...restored, color: tab.color } : restored))
     )
 
     // Backward-compatibility fallback for legacy pre-release shape.

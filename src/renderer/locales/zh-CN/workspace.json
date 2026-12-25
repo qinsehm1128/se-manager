@@ -239,7 +239,12 @@
     "splitSideBySide": "左右并排对照",
     "board": "看板",
     "processes": "进程",
-    "unsaved": "未保存"
+    "unsaved": "未保存",
+    "tabColor": "标签颜色",
+    "setTabColor": "设置标签颜色 {{color}}",
+    "clearTabColor": "清除标签颜色",
+    "reopenEmpty": "没有最近关闭的标签",
+    "reopenFailed": "重开标签失败"
   },
   "processes": {
     "loading": "正在读取进程…",
@@ -283,6 +288,12 @@
     "delete": "删除",
     "deleteLane": "删除列",
     "deleteLaneWithCards": "删除列及其中 {{cards}} 张卡片"
+  },
+  "broadcast": {
+    "badge": "广播",
+    "toggle": "切换广播输入",
+    "stop": "关闭广播输入",
+    "noVisibleTerminals": "当前没有可广播的可见终端"
   },
   "pane": {
     "starting": "正在启动 {{name}}…",

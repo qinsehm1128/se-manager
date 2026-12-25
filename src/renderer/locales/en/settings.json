@@ -156,7 +156,9 @@
     "floatingBallVisible": "Floating ball",
     "floatingBallVisibleHint": "Show or hide the collapsed floating utility ball.",
     "floatingBallGlow": "Floating ball glow",
-    "floatingBallGlowHint": "Adjust floating ball brightness and luminous glow intensity (0–100%)."
+    "floatingBallGlowHint": "Adjust floating ball brightness and luminous glow intensity (0–100%).",
+    "tabBarPosition": "Tab bar position",
+    "tabBarPositionHint": "Place pane tabs along the top or on the left side."
   },
   "dataFile": {
     "table": "Table",
@@ -638,6 +640,10 @@
     "symbolFont": {
       "auto": "Auto (Nerd Font fallback)",
       "none": "None"
+    },
+    "tabBarPosition": {
+      "top": "Top",
+      "left": "Side"
     }
   },
   "openInLinks": {
