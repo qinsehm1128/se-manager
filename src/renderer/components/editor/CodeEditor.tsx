@@ -29,6 +29,7 @@ interface CodeEditorProps {
   onChange: (content: string) => void
   onCursorChange: (line: number, col: number) => void
   onScrollChange: (scrollTop: number) => void
+  gitDiff?: string
 }
 
 function getTocPercentBounds(panelWidth: number): { minPercent: number; maxPercent: number } {
@@ -51,7 +52,8 @@ export function CodeEditor({
   initialScrollTop = 0,
   onChange,
   onCursorChange,
-  onScrollChange
+  onScrollChange,
+  gitDiff
 }: CodeEditorProps): React.JSX.Element {
   const { t } = useTranslation('settings')
   const containerRef = useRef<HTMLDivElement>(null)
@@ -83,7 +85,8 @@ export function CodeEditor({
       onChange,
       onCursorChange,
       onScrollChange,
-      onVisibleRangeChange: setVisibleRange
+      onVisibleRangeChange: setVisibleRange,
+      gitDiff
     })
 
   const getPanelWidth = useCallback((): number => {

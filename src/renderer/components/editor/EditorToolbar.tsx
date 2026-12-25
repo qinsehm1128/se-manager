@@ -1,4 +1,4 @@
-import { Code2, Eye, List } from 'lucide-react'
+import { ArrowDown, ArrowUp, Code2, Eye, GitCommit, List } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -12,13 +12,21 @@ interface EditorToolbarProps {
   filePath: string
   /** Markdown gets the contents outline; other previewable files only the view toggle. */
   isMarkdown?: boolean
+  onToggleBlame?: () => void
+  blameVisible?: boolean
+  onPreviousChange?: () => void
+  onNextChange?: () => void
 }
 
 export function EditorToolbar({
   viewMode,
   onToggleViewMode,
   filePath,
-  isMarkdown
+  isMarkdown,
+  onToggleBlame,
+  blameVisible = false,
+  onPreviousChange,
+  onNextChange
 }: EditorToolbarProps): React.JSX.Element {
   const { t } = useTranslation('workspace')
   const { t: settingsT } = useTranslation('settings')
@@ -31,6 +39,42 @@ export function EditorToolbar({
       <span className="truncate text-xs text-muted-foreground">{fileName}</span>
       <div className="flex shrink-0 items-center gap-1">
         <FileLocationButton filePath={filePath} />
+        {onPreviousChange && onNextChange && (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-1.5"
+              onClick={onPreviousChange}
+              title={settingsT('editor.previousChange')}
+              aria-label={settingsT('editor.previousChange')}
+            >
+              <ArrowUp size={14} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-1.5"
+              onClick={onNextChange}
+              title={settingsT('editor.nextChange')}
+              aria-label={settingsT('editor.nextChange')}
+            >
+              <ArrowDown size={14} />
+            </Button>
+          </>
+        )}
+        {onToggleBlame && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            onClick={onToggleBlame}
+            aria-pressed={blameVisible}
+            title={settingsT('editor.blame')}
+          >
+            <GitCommit size={14} />
+          </Button>
+        )}
         {isMarkdown && (
           <Button
             variant="ghost"

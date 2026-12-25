@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next'
 import { createSeTheme } from '@/components/editor/codemirror-theme'
 import { requestSaveEditorFile } from '@/lib/editor-save'
 import { registerEditorSelectionAdapter } from '@/lib/editor-selection-bridge'
+import { buildGitChangeMarkers, gitChangeMarkers, setGitChanges } from '@/lib/git-change-markers'
 import {
   COLOR_THEME_CHANGED_EVENT,
   type ColorThemeChangedDetail,
@@ -134,6 +135,7 @@ interface UseCodeMirrorOptions {
   onCursorChange: (line: number, col: number) => void
   onScrollChange: (scrollTop: number) => void
   onVisibleRangeChange?: (range: VisibleLineRange) => void
+  gitDiff?: string
 }
 
 interface UseCodeMirrorResult {
@@ -215,6 +217,8 @@ export function useCodeMirror(
   )
   const pendingRestoreTokenRef = useRef<symbol | null>(null)
   const filePathRef = useRef(options.filePath)
+  const gitDiff = options.gitDiff ?? ''
+  const gitDiffRef = useRef(gitDiff)
   const vimModeRef = useRef(vimMode)
   const phrasesRef = useRef<Record<string, string>>({})
 
@@ -225,6 +229,7 @@ export function useCodeMirror(
   onScrollChangeRef.current = options.onScrollChange
   onVisibleRangeChangeRef.current = options.onVisibleRangeChange
   contentRef.current = options.content
+  gitDiffRef.current = gitDiff
   vimModeRef.current = vimMode
   phrasesRef.current = {
     Find: t('editor.find'),
@@ -291,6 +296,7 @@ export function useCodeMirror(
 
     const extensions: Extension[] = [
       lineNumbers(),
+      gitChangeMarkers(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
       bracketMatching(),
@@ -398,6 +404,13 @@ export function useCodeMirror(
 
   // The translation object is kept in a ref so changing language only
   // reconfigures the panel, without recreating the editor view.
+  useEffect(() => {
+    void gitDiff
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({ effects: setGitChanges.of(buildGitChangeMarkers(gitDiffRef.current)) })
+  }, [gitDiff])
+
   useEffect(() => {
     const view = viewRef.current
     if (!view) return

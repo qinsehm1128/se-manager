@@ -488,7 +488,7 @@ pub fn terminal_program() -> pty::TerminalProgram {
     }
 }
 pub use scheduled_tasks::ScheduledTaskStore;
-pub use trackers::{CwdTracker, ExitCodeTracker, GitTracker, TerminalEventHub};
+pub use trackers::{CwdTracker, ExitCodeTracker, GitBlameLine, GitTracker, TerminalEventHub};
 // Desktop ACP event sink: wraps the Tauri `AppHandle` so the dispatcher's
 // `Vec<Arc<dyn EventSink>>` fan-out reaches the renderer as `acp:*` events
 // (byte-for-byte unchanged from before Story 1.1). The headless `se-server`
@@ -4679,6 +4679,7 @@ pub fn run() {
             // Git commands
             commands::git_get_status,
             commands::git_get_diff,
+            commands::git_blame,
             commands::git_stage,
             commands::git_unstage,
             commands::git_stage_hunk,

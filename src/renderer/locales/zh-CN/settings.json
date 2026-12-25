@@ -196,7 +196,10 @@
     "currentMatch": "当前匹配",
     "onLine": "所在行",
     "replacedMatchOnLine": "已替换第 $ 行的匹配项",
-    "replacedMatches": "已替换 $ 个匹配项"
+    "replacedMatches": "已替换 $ 个匹配项",
+    "blame": "切换 Git blame",
+    "previousChange": "上一处改动",
+    "nextChange": "下一处改动"
   },
   "customAgents": {
     "nameRequired": "代理名称不能为空",

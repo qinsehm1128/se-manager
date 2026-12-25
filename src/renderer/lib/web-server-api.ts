@@ -52,6 +52,7 @@ import type {
   DirtyStatus,
   FileContent,
   FileInfo,
+  GitBlameLine,
   GitCommit,
   GitCommitContext,
   GitStashInfo,
@@ -366,6 +367,12 @@ export const webServerGit = {
 
   async getDiff(cwd: string, path: string, staged = false): Promise<string> {
     const res = await postJson<string>('/git/diff', { cwd, path, staged })
+    if (!res.success) throw new Error(res.error)
+    return res.data
+  },
+
+  async getBlame(cwd: string, path: string): Promise<GitBlameLine[]> {
+    const res = await postJson<GitBlameLine[]>('/git/blame', { cwd, path })
     if (!res.success) throw new Error(res.error)
     return res.data
   },

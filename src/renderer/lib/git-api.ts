@@ -1,4 +1,5 @@
 import type {
+  GitBlameLine,
   GitCommit,
   GitCommitContext,
   GitStashInfo,
@@ -39,6 +40,11 @@ export const gitApi = {
     isTauriContext()
       ? invoke<string>('git_get_diff', { cwd, path, staged })
       : webServerGit.getDiff(cwd, path, staged),
+
+  getBlame: (cwd: string, path: string) =>
+    isTauriContext()
+      ? invoke<GitBlameLine[]>('git_blame', { cwd, path })
+      : webServerGit.getBlame(cwd, path),
 
   stage: (cwd: string, path: string) =>
     isTauriContext() ? invoke<void>('git_stage', { cwd, path }) : webServerGit.stage(cwd, path),

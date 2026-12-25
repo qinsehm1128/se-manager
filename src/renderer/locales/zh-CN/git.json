@@ -35,6 +35,7 @@
     "deleted": "已删除",
     "renamed": "已重命名",
     "untracked": "未跟踪",
+    "conflict": "冲突",
     "staged": "已暂存"
   },
   "diff": {

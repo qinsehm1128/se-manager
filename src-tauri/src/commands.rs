@@ -13,7 +13,7 @@ use crate::pty::manager::{
 use crate::pty::{PtyManager, SpawnOptions};
 use crate::remote;
 use crate::trackers::{
-    CwdTracker, ExitCodeTracker, GitCommit, GitStatus, GitStatusDetail, GitTracker,
+    CwdTracker, ExitCodeTracker, GitBlameLine, GitCommit, GitStatus, GitStatusDetail, GitTracker,
 };
 use crate::worktree::{
     BaseBranchInfo, BranchEntry, DirtyStatus, GitWorktreeEntry, IncludeCopyResult, RemoveResult,
@@ -7785,6 +7785,11 @@ pub async fn git_get_diff(
 ) -> Result<String, String> {
     crate::trackers::git_tracker::git_get_diff(&cwd, &path, staged.unwrap_or(false))
         .map_err(|e: String| e)
+}
+
+#[tauri::command]
+pub async fn git_blame(cwd: String, path: String) -> Result<Vec<GitBlameLine>, String> {
+    crate::trackers::git_tracker::git_blame(&cwd, &path)
 }
 
 /// Stage a single file (`git add`).

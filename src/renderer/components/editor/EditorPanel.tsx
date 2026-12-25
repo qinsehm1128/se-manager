@@ -1,15 +1,27 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { useTocSettings } from '@/hooks/use-toc-settings'
-import { getPreviewKind, htmlPreviewUrl, isDiskPreview, previewSourceUrl, svgDataUrl } from '@/lib/file-preview'
+import { EDITOR_REVEAL_LINE_EVENT } from '@/lib/editor-events'
+import {
+  getPreviewKind,
+  htmlPreviewUrl,
+  isDiskPreview,
+  previewSourceUrl,
+  svgDataUrl
+} from '@/lib/file-preview'
+import { parseUnifiedDiffInline } from '@/lib/parse-unified-diff'
 import type { EditorFileState } from '@/stores/editor-store'
 import { useEditorStore } from '@/stores/editor-store'
+import { useGitStatusStore } from '@/stores/git-status-store'
+import { useActiveProject } from '@/stores/project-store'
 import { CodeEditor } from './CodeEditor'
 import { EditorToolbar } from './EditorToolbar'
 import { FilePreview, PreviewFailure } from './FilePreview'
 import { HtmlPreview } from './HtmlPreview'
 import { MarkdownEditor } from './MarkdownEditor'
+
+const EMPTY_GIT_STATUS: never[] = []
 
 interface EditorPanelProps {
   filePath: string
@@ -36,6 +48,46 @@ export function EditorPanel({ filePath, isVisible }: EditorPanelProps): React.JS
   const { t } = useTranslation('settings')
   // Intentionally invoked for side effects: loads and persists shared TOC settings.
   useTocSettings()
+  const project = useActiveProject()
+  const [showBlame, setShowBlame] = useState(false)
+  const [blame, setBlame] = useState<
+    Awaited<ReturnType<typeof import('@/lib/git-api').gitApi.getBlame>>
+  >([])
+  const statuses = useGitStatusStore(
+    (state) => state.statuses[project?.path ?? ''] ?? EMPTY_GIT_STATUS
+  )
+  const diffs = useGitStatusStore((state) => state.diffs)
+  const fetchDiff = useGitStatusStore((state) => state.fetchDiff)
+  const gitRoot = project?.path ?? ''
+  const relativePath = useMemo(() => {
+    if (!gitRoot || !filePath.startsWith(gitRoot)) return null
+    return filePath.slice(gitRoot.length).replace(/^[/\\]/, '')
+  }, [filePath, gitRoot])
+  const gitFile = relativePath ? statuses.find((status) => status.path === relativePath) : undefined
+  const diff = relativePath
+    ? (diffs[`${gitRoot}:${relativePath}:${gitFile?.staged === true}`] ?? '')
+    : ''
+  const changeLines = useMemo(
+    () =>
+      parseUnifiedDiffInline(diff)
+        .filter((line) => line.kind === 'addition' || line.kind === 'deletion')
+        .map((line) => Math.max(1, line.newLineNumber ?? line.oldLineNumber ?? 1))
+        .filter((line, index, lines) => lines.indexOf(line) === index)
+        .sort((a, b) => a - b),
+    [diff]
+  )
+
+  useEffect(() => {
+    if (!gitRoot || !relativePath || !gitFile) return
+    void fetchDiff(gitRoot, relativePath, gitFile.staged)
+  }, [fetchDiff, gitFile, gitRoot, relativePath])
+
+  useEffect(() => {
+    if (!showBlame || !gitRoot || !relativePath) return
+    void import('@/lib/git-api').then(({ gitApi }) =>
+      gitApi.getBlame(gitRoot, relativePath).then(setBlame)
+    )
+  }, [gitRoot, relativePath, showBlame])
 
   const fileState = useEditorStore((state) => state.openFiles.get(filePath)) as
     | EditorFileState
@@ -72,6 +124,24 @@ export function EditorPanel({ filePath, isVisible }: EditorPanelProps): React.JS
     const renderedMode = fileState.language === 'markdown' ? 'markdown' : 'preview'
     setViewMode(filePath, fileState.viewMode === 'code' ? renderedMode : 'code')
   }, [filePath, fileState, setViewMode])
+
+  const jumpToChange = useCallback(
+    (direction: 'previous' | 'next') => {
+      if (changeLines.length === 0) return
+      const current = fileState?.cursorPosition.line ?? 1
+      const target =
+        direction === 'next'
+          ? (changeLines.find((line) => line > current) ?? changeLines[0])
+          : ([...changeLines].reverse().find((line) => line < current) ??
+            changeLines[changeLines.length - 1])
+      window.dispatchEvent(
+        new CustomEvent(EDITOR_REVEAL_LINE_EVENT, {
+          detail: { filePath, lineNumber: target }
+        })
+      )
+    },
+    [changeLines, filePath, fileState?.cursorPosition.line]
+  )
 
   if (!fileState) {
     return (
@@ -115,6 +185,14 @@ export function EditorPanel({ filePath, isVisible }: EditorPanelProps): React.JS
         }
         filePath={filePath}
         isMarkdown={isMarkdownFile}
+        onToggleBlame={
+          isMarkdownFile || isSvgFile || isHtmlFile
+            ? undefined
+            : () => setShowBlame((visible) => !visible)
+        }
+        blameVisible={showBlame}
+        onPreviousChange={() => jumpToChange('previous')}
+        onNextChange={() => jumpToChange('next')}
       />
       <div className="flex-1 relative overflow-hidden">
         {isSvgFile && fileState.viewMode === 'preview' ? (
@@ -133,17 +211,29 @@ export function EditorPanel({ filePath, isVisible }: EditorPanelProps): React.JS
             onChange={handleChange}
           />
         ) : (
-          <CodeEditor
-            filePath={filePath}
-            content={fileState.content}
-            language={fileState.language}
-            isVisible={isVisible}
-            initialCursorPosition={fileState.cursorPosition}
-            initialScrollTop={fileState.scrollTop}
-            onChange={handleChange}
-            onCursorChange={handleCursorChange}
-            onScrollChange={handleScrollChange}
-          />
+          <>
+            {showBlame && blame.length > 0 && (
+              <div className="max-h-24 overflow-auto border-b border-border/70 bg-muted/20 px-2 py-1 text-[10px] text-muted-foreground">
+                {blame.map((line) => (
+                  <div key={line.line}>
+                    {line.line}: {line.author} · {line.commit.slice(0, 8)}
+                  </div>
+                ))}
+              </div>
+            )}
+            <CodeEditor
+              filePath={filePath}
+              content={fileState.content}
+              language={fileState.language}
+              isVisible={isVisible}
+              initialCursorPosition={fileState.cursorPosition}
+              initialScrollTop={fileState.scrollTop}
+              onChange={handleChange}
+              onCursorChange={handleCursorChange}
+              onScrollChange={handleScrollChange}
+              gitDiff={diff}
+            />
+          </>
         )}
       </div>
     </div>

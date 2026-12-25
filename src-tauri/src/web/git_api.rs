@@ -30,7 +30,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::trackers::git_tracker::{
-    self, GitCommit, GitCommitContext, GitStatusDetail, GitTracker,
+    self, GitBlameLine, GitCommit, GitCommitContext, GitStatusDetail, GitTracker,
 };
 use crate::web::auth::IngressProvenance;
 use crate::web::fs_api::{check_local_only, resolve_request_path, IpcBody};
@@ -52,6 +52,13 @@ pub struct GitDiffRequest {
     pub path: String,
     #[serde(default)]
     pub staged: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBlameRequest {
+    pub cwd: String,
+    pub path: String,
 }
 
 /// `POST /git/stage | unstage | discard { cwd, path }` body.
@@ -412,6 +419,30 @@ pub async fn get_log(
             log::error!(target: "se_manager::web::git_api", "operation=git_api stable_code=FAILED");
             IpcBody::<Vec<GitCommit>>::err(format!("git log task failed: {e}"), "GIT_LOG_ERROR")
         }
+    };
+    (StatusCode::OK, Json(body))
+}
+
+pub async fn get_blame(
+    State(state): State<AppState>,
+    Json(req): Json<GitBlameRequest>,
+) -> impl IntoResponse {
+    let resolved = match resolve_cwd::<Vec<GitBlameLine>>(&req.cwd, &state, None, false) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let cwd = match cwd_string::<Vec<GitBlameLine>>(&resolved) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let path = req.path;
+    let result = tokio::task::spawn_blocking(move || git_tracker::git_blame(&cwd, &path))
+        .await
+        .map_err(|e| format!("git blame task failed: {e}"));
+    let body = match result {
+        Ok(Ok(lines)) => IpcBody::ok(lines),
+        Ok(Err(e)) => IpcBody::<Vec<GitBlameLine>>::err(e, "GIT_BLAME_ERROR"),
+        Err(e) => IpcBody::<Vec<GitBlameLine>>::err(e, "GIT_BLAME_ERROR"),
     };
     (StatusCode::OK, Json(body))
 }

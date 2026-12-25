@@ -40,6 +40,7 @@ import {
   useFileExplorerActions,
   useFileExplorerStore
 } from '@/stores/file-explorer-store'
+import { useGitStatusStore } from '@/stores/git-status-store'
 import { matchesShortcut, useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { useProjectStore } from '@/stores/project-store'
 
@@ -132,7 +133,15 @@ export function FileExplorer({
     searchLastCompletedQuery
   } = useFileExplorer()
   const roots = rawRoots ?? []
+  const refreshGitStatus = useGitStatusStore((state) => state.refreshStatus)
+  const gitRoots = useMemo(() => roots.map((root) => root.path).join('\0'), [roots])
   const rootLoadErrors = rawRootLoadErrors ?? new Map()
+
+  useEffect(() => {
+    for (const root of gitRoots.split('\0').filter(Boolean)) {
+      void refreshGitStatus(root).catch(() => undefined)
+    }
+  }, [gitRoots, refreshGitStatus])
   const {
     toggleDirectory,
     selectPath,

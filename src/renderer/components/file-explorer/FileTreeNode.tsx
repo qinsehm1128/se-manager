@@ -12,6 +12,7 @@ import { isFilePasteboardSupported } from '@/lib/file-pasteboard'
 import { cn } from '@/lib/utils'
 import * as editorStoreModule from '@/stores/editor-store'
 import { isRejectedMove, useFileExplorerStore } from '@/stores/file-explorer-store'
+import { useGitStatusStore } from '@/stores/git-status-store'
 import type { AppSettings } from '@/types/settings'
 import { MaterialFileIcon } from './MaterialFileIcon'
 
@@ -132,6 +133,29 @@ export const FileTreeNode = memo(function FileTreeNode({
   const isDir = entry.type === 'directory'
   const isActiveFile = useIsActiveEditorFile(entry.path, isDir)
   const isIgnored = entry.ignored === true
+  const gitStatus = useGitStatusStore((state) => {
+    let root = ''
+    let rows: (typeof state.statuses)[string] = []
+    for (const [candidate, candidateRows] of Object.entries(state.statuses)) {
+      if (entry.path.startsWith(`${candidate}/`) && candidate.length > root.length) {
+        root = candidate
+        rows = candidateRows
+      }
+    }
+    const relative = root ? entry.path.slice(root.length + 1).replace(/\\/g, '/') : entry.path
+    const matching = rows.filter((row) =>
+      entry.type === 'directory'
+        ? row.path === relative || row.path.startsWith(`${relative}/`)
+        : row.path === relative
+    )
+    if (matching.some((row) => row.status === 'untracked')) return 'untracked'
+    if (matching.some((row) => row.status === 'conflict')) return 'conflict'
+    if (matching.some((row) => row.status === 'modified')) return 'modified'
+    if (matching.some((row) => row.status === 'added')) return 'added'
+    if (matching.some((row) => row.status === 'deleted')) return 'deleted'
+    if (matching.some((row) => row.status === 'renamed')) return 'renamed'
+    return null
+  })
   const suppressTreeAnimations = useFileExplorerStore((state) =>
     flat ? true : state.suppressTreeAnimations
   )
@@ -297,7 +321,13 @@ export const FileTreeNode = memo(function FileTreeNode({
                     ? 'bg-primary/10 text-foreground'
                     : 'hover:bg-sidebar-accent/50',
               isActiveFile &&
-                'font-medium before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:rounded-full before:bg-primary'
+                'font-medium before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:rounded-full before:bg-primary',
+              gitStatus === 'modified' && 'text-warning',
+              gitStatus === 'untracked' && 'text-success',
+              gitStatus === 'added' && 'text-success',
+              gitStatus === 'deleted' && 'text-destructive',
+              gitStatus === 'conflict' && 'font-semibold text-destructive',
+              gitStatus === 'renamed' && 'text-info'
             )}
             title={isIgnored ? t('fileContext.gitIgnored', { name: entry.name }) : undefined}
             style={{ paddingLeft: depth * 16 + 4 }}

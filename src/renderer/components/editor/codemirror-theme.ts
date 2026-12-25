@@ -138,6 +138,16 @@ export function createSeTheme(
           color: 'hsl(var(--muted-foreground))',
           borderRight: '1px solid hsl(var(--border))'
         },
+        '.cm-git-change-addition, .cm-git-change-modification': {
+          width: '3px',
+          marginLeft: '2px',
+          backgroundColor: 'hsl(var(--success))'
+        },
+        '.cm-git-change-deletion': {
+          width: '3px',
+          marginLeft: '2px',
+          backgroundColor: 'hsl(var(--destructive))'
+        },
         '.cm-activeLineGutter': {
           backgroundColor: 'hsl(var(--accent) / 0.15)',
           color: 'hsl(var(--foreground))'

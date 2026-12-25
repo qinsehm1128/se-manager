@@ -480,6 +480,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 | se.git.unstageHunk | git_unstage_hunk — commands.rs:6806 | W | project | none | OPEN | `(cwd, path, hunkPatch)` → `()`. Reverse-applied. |
 | se.git.discard | git_discard — commands.rs:6813 | D | project | per-call | OPEN | `(cwd, path)` → `()`. Deletes untracked files / reverts tracked to HEAD — irreversible. |
 | se.git.log | git_get_log — commands.rs:6821 | R | project | none | OPEN | `(cwd, limit?≈200)` → `GitCommit[]`. |
+| se.git.blame | git_blame — commands.rs:7790 | R | project | none | OPEN | `(cwd, path)` → `GitBlameLine[]`; path is repository-relative and passed after `--`. |
 | se.git.commit | git_commit — commands.rs:6828 | W | project | grant | OPEN | `(cwd, summary, description?, amend?=false)` → `()`. Message via temp file; `amend:true` rewrites HEAD. |
 | se.git.push | git_push — commands.rs:6848 | W | project | per-call | OPEN | `(cwd)` → `()`. Network write to `origin`; irreversible on the remote. |
 | se.git.commitContext | git_get_commit_context — commands.rs:6861 | R | project | none | OPEN | `(cwd)` → `{branch, upstream, ahead, behind, stagedCount, lastCommit}`. |

@@ -200,6 +200,7 @@ fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
             .route("/git/unstage", post(git_api::unstage))
             .route("/git/discard", post(git_api::discard))
             .route("/git/log", post(git_api::get_log))
+            .route("/git/blame", post(git_api::get_blame))
             .route("/git/commit", post(git_api::commit))
             .route("/git/push", post(git_api::push))
             .route("/git/commit-context", post(git_api::get_commit_context))

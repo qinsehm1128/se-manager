@@ -196,7 +196,10 @@
     "currentMatch": "Current match",
     "onLine": "on line",
     "replacedMatchOnLine": "replaced match on line $",
-    "replacedMatches": "replaced $ matches"
+    "replacedMatches": "replaced $ matches",
+    "blame": "Toggle Git blame",
+    "previousChange": "Previous change",
+    "nextChange": "Next change"
   },
   "customAgents": {
     "nameRequired": "Agent name is required",
