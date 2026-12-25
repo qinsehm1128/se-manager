@@ -118,7 +118,6 @@ const PROJECT_SETTINGS_SEARCH_INDEX = [
 
 export default function ProjectSettings() {
   const { t } = useTranslation('projects')
-  const { t: tSettings } = useTranslation('settings')
   const navigate = useNavigate()
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false)
   const [isImportEditorOpen, setIsImportEditorOpen] = useState(false)
