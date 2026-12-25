@@ -8,6 +8,7 @@ import { FloatingDocPreview } from '@/components/editor/FloatingDocPreview'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
 import { BrandMigrationBanner } from '@/components/migration/BrandMigrationBanner'
 import { RemoteDesktopBanner } from '@/components/RemoteDesktopBanner'
+import { TerminalPastePolicy } from '@/components/terminal/TerminalPastePolicy'
 import { Toaster as Sonner } from '@/components/ui/sonner'
 import { Toaster } from '@/components/ui/toaster'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -75,7 +76,9 @@ function MainRoot(): React.JSX.Element {
             <Sonner />
             {/* In-app confirmations (never native NSAlert sheets: they deadlock macOS). */}
             <InAppConfirmHost />
-            <RouterProvider router={router} future={{ v7_startTransition: true }} />
+            <TerminalPastePolicy>
+              <RouterProvider router={router} future={{ v7_startTransition: true }} />
+            </TerminalPastePolicy>
             <FloatingDocPreview />
             <WhatsNewModal
               isOpen={whatsNew.isOpen}

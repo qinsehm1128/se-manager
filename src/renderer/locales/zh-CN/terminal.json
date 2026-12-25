@@ -32,6 +32,10 @@
       "gitBash": "Git Bash"
     }
   },
+  "paste": {
+    "confirm": "粘贴多行文本？",
+    "warning": "终端可能立即执行其中的命令。"
+  },
   "search": {
     "label": "搜索终端",
     "placeholder": "搜索...",

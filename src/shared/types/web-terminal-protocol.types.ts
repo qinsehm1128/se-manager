@@ -244,6 +244,13 @@ export type WebTerminalEventPayload =
   | { type: 'git_status_changed'; terminal_id: string; status: GitStatus | null }
   | { type: 'exit_code_changed'; terminal_id: string; exit_code: number }
   | { type: 'long_command_finished'; terminal_id: string; exit_code: number; duration_ms: number }
+  | {
+      type: 'notify'
+      terminal_id: string
+      source: 'osc9' | 'osc99' | 'osc777'
+      title: string | null
+      body: string
+    }
   | { type: 'osc_title_changed'; terminal_id: string; title: string | null }
   | {
       type: 'spawned'

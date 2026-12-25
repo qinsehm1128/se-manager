@@ -203,6 +203,10 @@
     "shellIntegrationHint": "Mark command boundaries in zsh, bash and fish so Se can tell commands from output. Your rc files are not modified. Applies to new terminals."
   },
   "behavior": {
+    "clipboard": "Terminal clipboard",
+    "confirmMultilinePaste": "Confirm multiline paste",
+    "copyOnSelect": "Copy on selection",
+    "allowOsc52": "Allow terminal programs to overwrite the clipboard (OSC 52)",
     "description": "Configure terminal cleanup and editor auto-save behavior.",
     "openLinks": "Open Terminal Links In",
     "openLinksHint": "Choose whether Ctrl/Cmd+Click URLs from terminal output open in your system browser or a new Se browser tab.",

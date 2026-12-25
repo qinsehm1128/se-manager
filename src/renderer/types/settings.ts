@@ -122,6 +122,9 @@ export interface AppSettings {
    * configured it; the terminal still opens, only without command boundaries.
    */
   shellIntegration: boolean
+  confirmMultilinePaste: boolean
+  copyOnSelect: boolean
+  allowOsc52: boolean
   defaultShell: string
   defaultProjectColor: string // Default color for new projects (from PROJECT_COLORS)
   /**
@@ -439,6 +442,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   terminalScreenReaderMode: false,
   terminalImages: true,
   shellIntegration: true,
+  confirmMultilinePaste: true,
+  copyOnSelect: false,
+  allowOsc52: false,
   defaultShell: '',
   defaultProjectColor: 'blue',
   projectSortMode: 'name',

@@ -370,6 +370,20 @@ describe('AppPreferences settings controls', () => {
     })
   })
 
+  it('keeps clipboard permissions opt-in and resets each preference independently', async () => {
+    renderPage()
+    for (const key of ['confirmMultilinePaste', 'copyOnSelect', 'allowOsc52'] as const) {
+      const toggle = document.getElementById(key) as HTMLElement
+      const row = toggle.closest('[data-settings-row]') as HTMLElement
+      const initial = key === 'confirmMultilinePaste'
+      expect(toggle).toHaveAttribute('aria-checked', String(initial))
+      fireEvent.click(toggle)
+      expect(useAppSettingsStore.getState().settings[key]).toBe(!initial)
+      fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+      expect(useAppSettingsStore.getState().settings[key]).toBe(initial)
+    }
+  })
+
   it('turns shell integration off and back on, and offers a reset only while changed', async () => {
     renderPage()
 

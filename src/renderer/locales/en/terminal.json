@@ -32,6 +32,10 @@
       "gitBash": "Git Bash"
     }
   },
+  "paste": {
+    "confirm": "Paste multiple lines?",
+    "warning": "The terminal may run commands immediately."
+  },
   "search": {
     "label": "Search terminal",
     "placeholder": "Search...",

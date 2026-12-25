@@ -595,6 +595,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 | se.events.terminalOutput | Channel, not app-emit: commands.rs:444 (spawn), 973 (resume), 1114 (attach), 1247 (watch) | raw PTY bytes (`ArrayBuffer`), seq-ordered with ring replay | **very high** (unbounded bytes) — needs explicit subscribe + backpressure/throttle | terminal |
 | se.events.terminalExit | terminal_events.rs:195 (`"terminal-exit"`) | `{id, exitCode, signal}` | low (once per PTY) | terminal |
 | se.events.terminalLongCommandFinished | terminal_events.rs (`"terminal-long-command-finished"`, Web `long_command_finished`) | `{terminalId, exitCode, durationMs}`; live only, no command or output | low (>10s) | terminal |
+| se.events.terminalNotify | terminal_events.rs (`"terminal-notify"`, Web `notify`) | Live OSC 9/99/777 → attention. Plugin projection `{terminalId, source}` only; never forward untrusted title/body. | rate limited | terminal |
 | se.events.terminalCwdChanged | terminal_events.rs:199 | `{terminalId, cwd}` | medium (per prompt/cd) | terminal |
 | se.events.terminalGitBranchChanged | terminal_events.rs:206 | `{terminalId, branch}` | low | terminal |
 | se.events.terminalGitStatusChanged | terminal_events.rs:213 | `{terminalId, status}` | medium-high (polled per terminal) | terminal |
@@ -800,6 +801,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | settings.get | app-settings-store.ts:14 (+ `settings` :6) | R | settings/app doc | none | OPEN | renderer | Single settings blob. |
 | settings.set | app-settings-store.ts:25 (`updateSettings`) / :20 (`updateSetting`) | W | settings/app doc | none | OPEN | renderer | Field-whitelisted patch. |
 | settings.reset | app-settings-store.ts:30 | W | settings/app doc | per-call | OPEN | renderer | Whole-blob revert to defaults. |
+| se.settings.terminalClipboard | types/settings.ts `confirmMultilinePaste`, `copyOnSelect`, `allowOsc52` | R/W | profile | grant | OPEN | renderer | Boolean preferences only, defaults true/false/false. OSC 52 is write-only, focused terminal, ≤64 KiB; clipboard contents never exposed. |
 | theme.set | theme-picker-store.ts:15-58 (`applyColorTheme` :47, :53) + hooks/use-color-theme.ts:19-44 | W | theme selection | none | OPEN | renderer | Resolves light/dark effective id. |
 | theme.list | theme-picker-store.ts:4-14 (state) | R | theme catalog | none | OPEN | renderer | Built-ins plus custom list. |
 | theme.custom.write | lib/persistence-api.ts:26 (`themes/custom`) | W | themes/custom doc | per-call | OPEN | renderer | Import/delete a user theme rewrites the list; validate the token schema before writing. |

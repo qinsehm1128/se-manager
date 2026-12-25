@@ -28,6 +28,32 @@ import { findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-sto
 
 export const JUMP_TO_NEXT_ATTENTION_EVENT = 'se:jump-to-next-attention'
 
+export function handleTerminalNotify(ptyId: string, title: string | null, body: string): void {
+  const terminal = useTerminalStore.getState().findTerminalByPtyId(ptyId)
+  if (!terminal || !body) return
+  const attention = useAttentionStore.getState()
+  const id = `shell-notify:${terminal.id}`
+  const previous = attention.items[id]
+  if (previous && Date.now() - previous.updatedAt < 1000) return
+  const item = attention.upsertItem({
+    id,
+    kind: 'done',
+    terminalId: terminal.id,
+    projectId: terminal.projectId ?? '',
+    worktreeId: terminal.worktreeId,
+    title: title || terminal.name,
+    detail: body,
+    read: false
+  })
+  void notifyAttentionWithFallback(item).catch(() => {
+    void logFrontendError({
+      level: 'warn',
+      source: 'attention',
+      message: 'Terminal notification failed'
+    })
+  })
+}
+
 // Only the host's live event can notify. xterm also parses transcripts,
 // reattached buffers and replay frames; none of those may dispatch attention.
 export function handleLongCommand(ptyId: string, exitCode: number, durationMs: number): void {
@@ -504,6 +530,7 @@ function startAttentionBridgeSingleton(): () => void {
 
   // Store subscriptions (imperative — zero React re-renders in callers!)
   const unsubLongCommand = terminalApi.onLongCommandFinished?.(handleLongCommand)
+  const unsubNotify = terminalApi.onTerminalNotify?.(handleTerminalNotify)
   const unsubHookStates = useAgentHookStateStore.subscribe((state, prev) => {
     if (state.states !== prev.states) {
       processHookStates(state.states)
@@ -534,6 +561,7 @@ function startAttentionBridgeSingleton(): () => void {
   return () => {
     unsubHookStates()
     unsubLongCommand?.()
+    unsubNotify?.()
     unsubTerminal()
     unsubAttention()
     window.removeEventListener('focus', handleVisibilityOrFocus)

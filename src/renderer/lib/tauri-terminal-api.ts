@@ -49,6 +49,7 @@ const IPC_EVENTS = {
   TERMINAL_GIT_STATUS_CHANGED: 'terminal-git-status-changed',
   TERMINAL_EXIT_CODE_CHANGED: 'terminal-exit-code-changed',
   LONG_COMMAND: 'terminal-long-command-finished',
+  NOTIFY: 'terminal-notify',
   TERMINAL_OSC_TITLE_CHANGED: 'terminal-osc-title-changed',
   TERMINAL_SPAWNED: 'terminal-spawned',
   TERMINAL_DISPLAY_MODE_CHANGED: 'terminal-display-mode-changed'
@@ -62,6 +63,7 @@ type EventPayloadMap = {
   [IPC_EVENTS.TERMINAL_GIT_STATUS_CHANGED]: { terminalId: string; status: GitStatus | null }
   [IPC_EVENTS.TERMINAL_EXIT_CODE_CHANGED]: { terminalId: string; exitCode: number }
   [IPC_EVENTS.LONG_COMMAND]: { terminalId: string; exitCode: number; durationMs: number }
+  [IPC_EVENTS.NOTIFY]: { terminalId: string; title: string | null; body: string }
   [IPC_EVENTS.TERMINAL_OSC_TITLE_CHANGED]: { terminalId: string; oscTitle: string | null }
   [IPC_EVENTS.TERMINAL_SPAWNED]: TerminalSpawnedEvent
   [IPC_EVENTS.TERMINAL_DISPLAY_MODE_CHANGED]: TerminalDisplayModeChangedEvent
@@ -938,6 +940,13 @@ export function createTauriTerminalApi(): TerminalApi {
      * Subscribe to exit code change events
      * Returns cleanup function (UnlistenFn)
      */
+    onTerminalNotify(callback) {
+      return subscribeSharedEvent(
+        IPC_EVENTS.NOTIFY,
+        (payload) => callback(payload.terminalId, payload.title, payload.body),
+        IPC_EVENTS.NOTIFY
+      )
+    },
     onLongCommandFinished(callback) {
       return subscribeSharedEvent(
         IPC_EVENTS.LONG_COMMAND,

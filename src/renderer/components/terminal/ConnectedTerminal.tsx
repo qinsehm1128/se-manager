@@ -142,7 +142,9 @@ import {
 } from '../../utils/terminal-registry'
 import { CommandBar } from './CommandBar'
 import { commandBlocks } from './command-blocks'
+import { installOscClipboard } from './osc-clipboard'
 import { dispatchTerminalAgentViewAction } from './TerminalAgentSurface'
+import { useAutoCopy, useTerminalPastePolicy } from './TerminalPastePolicy'
 import { searchDecorations, TerminalSearchBar } from './TerminalSearchBar'
 import { cacheTerminal, takeCachedTerminal } from './terminal-cache'
 import { readTerminalCellSize } from './terminal-cell-size'
@@ -1357,11 +1359,16 @@ function ConnectedTerminalComponent({
     }
   }
 
+  const confirmPaste = useTerminalPastePolicy()
+  const copyOnSelect = useAutoCopy()
   const { copySelection, pasteFromClipboard, hasSelection } = useTerminalClipboard({
     terminal: terminalInstance,
+    copyOnSelect: copyOnSelect && !searchOpen && isVisible,
     pasteText: async (text: string) => {
       const ptyId = ptyIdRef.current
       if (!ptyId) return
+      if (confirmPaste && !(await confirmPaste(text))) return
+      if (ptyId !== ptyIdRef.current || !terminalRef.current || !isVisibleRef.current) return
       try {
         const result = await terminalApi.write(ptyId, text)
         if (!result.success && onErrorRef.current) {
@@ -1492,8 +1499,9 @@ function ConnectedTerminalComponent({
    * it. `repairNow` wraps both its steps today; anything added here needs the
    * same treatment.
    */
+  const replayWrites = useRef(0)
   const writeToTerminal = useCallback(
-    (terminal: Pick<Terminal, 'write'>, data: string | Uint8Array): Error | null => {
+    (terminal: Pick<Terminal, 'write'>, data: string | Uint8Array, live = false): Error | null => {
       // xterm's WriteBuffer discards its backlog once it passes 50 MB and can
       // throw from the write path. Letting that escape would land inside
       // `dispatchTerminalData`, aborting the sidecar fan-out for every other
@@ -1503,7 +1511,9 @@ function ConnectedTerminalComponent({
         // expensive model-invalidating cases here, then let that event coalesce
         // all writes from the same frame into one repair.
         const chunkMayRequireModelRebuild = webglModelRebuildDetectorRef.current.scan(data)
+        if (!live) replayWrites.current++
         terminal.write(data, () => {
+          if (!live) replayWrites.current--
           const requiresModelRebuild =
             chunkMayRequireModelRebuild || webglModelRebuildDetectorRef.current.flush()
           if (requiresModelRebuild) webglSkipNextParsedRepairRef.current = true
@@ -1518,6 +1528,7 @@ function ConnectedTerminalComponent({
         })
         return null
       } catch (error) {
+        if (!live) replayWrites.current--
         const failure = error instanceof Error ? error : new Error(String(error))
         const now = Date.now()
         if (now - lastWriteFailureWarnAtRef.current >= WRITE_FAILURE_WARN_INTERVAL_MS) {
@@ -1954,6 +1965,17 @@ function ConnectedTerminalComponent({
       )
     }
 
+    const oscClipboard = installOscClipboard(
+      terminal,
+      () =>
+        !disposed &&
+        !replayWrites.current &&
+        isVisibleRef.current &&
+        !parkedByPhoneRef.current &&
+        document.hasFocus() &&
+        terminal.textarea === document.activeElement
+    )
+
     // Intercept keyboard shortcuts before xterm processes them
     // Return false to prevent xterm from handling, true to let xterm handle
     terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
@@ -2061,7 +2083,7 @@ function ConnectedTerminalComponent({
             if (clipboardOpRateLimited) return false
             lastClipboardOpRef.current = now
             // Use the hook's pasteFromClipboard for consistency
-            void pasteFromClipboard()
+            void pasteFromClipboardRef.current()
             return false
 
           case 'a':
@@ -2326,7 +2348,17 @@ function ConnectedTerminalComponent({
     // textarea and on `terminal.element` inside this container.
     const pasteContainer = containerRef.current
     const handlePasteCapture = (event: ClipboardEvent): void => {
-      if (event.clipboardData?.getData('text/plain')) return
+      const text = event.clipboardData?.getData('text/plain')
+      if (text) {
+        if (!confirmPaste || !/[\r\n]/.test(text)) return
+        event.preventDefault()
+        event.stopPropagation()
+        void confirmPaste(text).then((accepted) => {
+          if (accepted && !disposed && isVisibleRef.current && terminalRef.current === terminal)
+            terminal.paste(text)
+        })
+        return
+      }
       // stopPropagation as well as preventDefault: xterm's handler would
       // otherwise still run and emit a bracketed paste wrapped around nothing.
       event.preventDefault()
@@ -2390,7 +2422,7 @@ function ConnectedTerminalComponent({
     // Set up IPC listeners BEFORE spawning to avoid missing data
     // Cache ptyId -> terminalId mapping to avoid repeated store lookups
     let cachedTerminalId: string | null = null
-    const handleTerminalOutput = (id: string, data: Uint8Array): void => {
+    const handleTerminalOutput = (id: string, data: Uint8Array, replay = false): void => {
       if (id === ptyIdRef.current && terminalRef.current) {
         outputEpochScrollMemoryRef.current.markOutput()
         if (replayHold) {
@@ -2401,7 +2433,7 @@ function ConnectedTerminalComponent({
             flushReplayHold()
           }
         } else {
-          writeToTerminal(terminalRef.current, data)
+          writeToTerminal(terminalRef.current, data, !replay)
         }
         // Resolve terminal record ID (cached to avoid linear scan)
         if (!cachedTerminalId) {
@@ -2454,9 +2486,9 @@ function ConnectedTerminalComponent({
     // up front and the id bound once known: the spawn path only learns its id
     // after the IPC round trip, and observing every PTY to filter by id would
     // reintroduce the possibility of a second writer.
-    const primaryDataHandle = registerPrimaryTerminalData((data) => {
+    const primaryDataHandle = registerPrimaryTerminalData((data, replay) => {
       const ptyId = ptyIdRef.current
-      if (ptyId) handleTerminalOutput(ptyId, data)
+      if (ptyId) handleTerminalOutput(ptyId, data, replay)
     })
     primaryDataHandleRef.current = primaryDataHandle
     if (externalTerminalId) primaryDataHandle.bind(externalTerminalId)
@@ -3087,6 +3119,7 @@ function ConnectedTerminalComponent({
       }
 
       pasteContainer?.removeEventListener('paste', handlePasteCapture, { capture: true })
+      oscClipboard?.dispose()
 
       // PTY lifecycle is handled by explicit terminal close, not component unmount
       detachCanvasCoordinates()

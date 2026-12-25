@@ -1969,9 +1969,12 @@ impl PtyManager {
         else {
             return;
         };
+        // Polling was paused while no view watched, but the shell may have
+        // reported its directory over OSC 7 since; the hub snapshot keeps it.
         let cwd = self
             .cwd_tracker
             .get_cwd(terminal_id)
+            .or_else(|| self.terminal_events.snapshot(terminal_id).cwd)
             .unwrap_or_else(|| instance.cwd.clone());
         if self.cwd_tracker.get_cwd(terminal_id).is_none() {
             self.cwd_tracker
@@ -2627,6 +2630,7 @@ impl PtyManager {
             let reader_instance = instance.clone();
             let terminal_events = self.terminal_events.clone();
             let exit_code_tracker = self.exit_code_tracker.clone();
+            let cwd_tracker = Arc::clone(&self.cwd_tracker);
             let terminal_id = id.clone();
 
             // Spawn flusher thread first (it references pending_buf and done_flag)
@@ -2673,6 +2677,7 @@ impl PtyManager {
                     reader,
                     terminal_events,
                     exit_code_tracker,
+                    cwd_tracker,
                     terminal_id,
                     pending_buf,
                     done_flag,
@@ -2901,6 +2906,7 @@ impl PtyManager {
             let reader_instance = instance.clone();
             let terminal_events = self.terminal_events.clone();
             let exit_code_tracker = self.exit_code_tracker.clone();
+            let cwd_tracker = Arc::clone(&self.cwd_tracker);
             let terminal_id = id.clone();
 
             self.exit_code_tracker.initialize_terminal(&id);
@@ -2912,6 +2918,7 @@ impl PtyManager {
                     reader,
                     terminal_events,
                     exit_code_tracker,
+                    cwd_tracker,
                     terminal_id,
                     pending_buf,
                     done_flag,
@@ -3001,6 +3008,7 @@ impl PtyManager {
         mut reader: Box<dyn Read + Send>,
         terminal_events: TerminalEventHub,
         exit_code_tracker: Arc<ExitCodeTracker>,
+        cwd_tracker: Arc<CwdTracker>,
         terminal_id: String,
         pending_buf: Arc<Mutex<Vec<u8>>>,
         done_flag: Arc<AtomicBool>,
@@ -3017,6 +3025,12 @@ impl PtyManager {
             crate::trackers::OscTitleTracker::new(id.clone(), terminal_events.clone());
         let mut osc_program_status_tracker =
             crate::trackers::OscProgramStatusTracker::new(id.clone(), terminal_events.clone());
+        // OSC 7 folds into the shared cwd tracker; OSC 9/99/777 leave as
+        // `Notify` events through the same hub as every other terminal event.
+        let mut osc_cwd_tracker =
+            crate::trackers::OscCwdTracker::new(id.clone(), Arc::clone(&cwd_tracker));
+        let mut osc_notify_tracker =
+            crate::trackers::OscNotifyTracker::new(id.clone(), terminal_events.clone());
         // Clone writer Arc for DA filter and OSC 7501 probe replies
         let da_writer = instance.writer.clone();
 
@@ -3048,6 +3062,8 @@ impl PtyManager {
                     // Scan raw OSC bytes because sequences can straddle
                     // read boundaries and carry non-ASCII status glyphs or UTF-8 messages.
                     osc_title_tracker.observe(&buffer[..n]);
+                    osc_cwd_tracker.observe(&buffer[..n]);
+                    osc_notify_tracker.observe(&buffer[..n]);
                     let status_writer = da_writer.clone();
                     osc_program_status_tracker.observe(&buffer[..n], move |reply| {
                         let mut writer_guard = status_writer.blocking_lock();

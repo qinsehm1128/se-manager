@@ -91,6 +91,7 @@ import {
   useAcpSessionReopenTimeout,
   useAcpTurnIdleTimeout,
   useAcpTurnTimeout,
+  useAppSettingsStore,
   useConfirmTerminalClose,
   useConfirmTerminalTerminate,
   useDefaultProjectColor,
@@ -368,6 +369,27 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'behavior.openLinks',
     descriptionKey: 'behavior.openLinksHint',
     keywords: ['url', 'links', 'browser']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.confirmMultilinePaste',
+    descriptionKey: 'behavior.clipboard',
+    anchorId: 'confirmMultilinePaste',
+    keywords: ['multiline', 'paste', 'clipboard', '粘贴']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.copyOnSelect',
+    descriptionKey: 'behavior.clipboard',
+    anchorId: 'copyOnSelect',
+    keywords: ['selection', 'copy', 'clipboard', '复制']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.allowOsc52',
+    descriptionKey: 'behavior.clipboard',
+    anchorId: 'allowOsc52',
+    keywords: ['osc52', 'osc 52', 'clipboard', '剪贴板']
   },
   {
     categoryId: 'behavior',
@@ -781,9 +803,9 @@ function UpdatesSettingsSection(): React.JSX.Element {
           {/* Release Channel */}
           {!isAurUpdater && (
             <div className="space-y-2">
-              <label className="block text-xs font-medium text-muted-foreground">
+              <div className="block text-xs font-medium text-muted-foreground">
                 {tSettings('updates.releaseChannel')}
-              </label>
+              </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {(['stable', 'insider', 'nightly'] as const).map((channel) => {
                   const active = updateChannel === channel
@@ -1089,6 +1111,7 @@ export default function AppPreferences(): React.JSX.Element {
   const terminalScreenReaderMode = useTerminalScreenReaderMode()
   const terminalImages = useTerminalImages()
   const shellIntegration = useShellIntegration()
+  const preferences = useAppSettingsStore((state) => state.settings)
   const defaultShell = useDefaultShell()
   const defaultProjectColor = useDefaultProjectColor() as ProjectColor
   const maxTerminals = useMaxTerminalsPerProject()
@@ -1447,6 +1470,7 @@ export default function AppPreferences(): React.JSX.Element {
             {tSettings('page.title')}
           </h1>
           <button
+            type="button"
             onClick={() => {
               navigate('/')
             }}
@@ -1892,6 +1916,27 @@ export default function AppPreferences(): React.JSX.Element {
                 </h2>
               </div>
 
+              <SettingsGroup title={tSettings('behavior.clipboard')}>
+                {(['confirmMultilinePaste', 'copyOnSelect', 'allowOsc52'] as const).map((key) => {
+                  const label = tSettings(`behavior.${key}`)
+                  const update = (value: boolean) => updateSetting(key, value)
+                  return (
+                    <SettingsRow
+                      key={key}
+                      label={label}
+                      htmlFor={key}
+                      onReset={resetTo(preferences[key], DEFAULT_APP_SETTINGS[key], update)}
+                    >
+                      <Switch
+                        id={key}
+                        checked={preferences[key]}
+                        aria-label={label}
+                        onCheckedChange={update}
+                      />
+                    </SettingsRow>
+                  )
+                })}
+              </SettingsGroup>
               <SettingsGroup title={tSettings('behavior.terminalClose')}>
                 <SettingsRow
                   label={tSettings('behavior.confirmTerminalTerminate')}

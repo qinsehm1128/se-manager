@@ -5,6 +5,7 @@ import { logFrontendError } from '@/lib/log-api'
 
 export interface UseTerminalClipboardOptions {
   terminal: Terminal | null
+  copyOnSelect?: boolean
   pasteText?: (text: string) => Promise<void> | void
   onImagePaste?: () => Promise<void> | void
 }
@@ -40,7 +41,7 @@ function sanitizeEscapeSequences(text: string): string {
 export function useTerminalClipboard(
   options: UseTerminalClipboardOptions
 ): UseTerminalClipboardReturn {
-  const { terminal, pasteText, onImagePaste } = options
+  const { terminal, pasteText, onImagePaste, copyOnSelect } = options
   const [hasSelection, setHasSelection] = useState<boolean>(false)
   // Use a ref to track the current terminal instance for async operations
   const terminalRef = useRef<Terminal | null>(terminal)
@@ -64,18 +65,38 @@ export function useTerminalClipboard(
     setHasSelection(terminal.hasSelection())
 
     // Subscribe to selection change events
+    let timer: ReturnType<typeof setTimeout> | undefined
     const disposable = terminal.onSelectionChange(() => {
       setHasSelection(terminal.hasSelection())
+      clearTimeout(timer)
+      if (copyOnSelect && terminal.hasSelection()) {
+        // Coalesce dragging; don't overwrite the clipboard on every mouse move.
+        timer = setTimeout(async () => {
+          const text = terminal.getSelection()
+          if (!text || text.length > MAX_CLIPBOARD_SIZE) return
+          try {
+            if ((await clipboardApi.writeText(text)).success) return
+          } catch {
+            /* permission denied */
+          }
+          void logFrontendError({
+            level: 'warn',
+            source: 'terminal-selection',
+            message: 'Auto-copy failed'
+          })
+        }, 120)
+      }
     })
 
     cleanupFn = () => disposable.dispose()
 
     return () => {
+      clearTimeout(timer)
       if (cleanupFn) {
         cleanupFn()
       }
     }
-  }, [terminal])
+  }, [terminal, copyOnSelect])
 
   // Copy current terminal selection to clipboard
   const copySelection = useCallback(async (): Promise<void> => {

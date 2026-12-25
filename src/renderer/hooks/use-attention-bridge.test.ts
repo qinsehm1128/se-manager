@@ -36,6 +36,7 @@ import { useWorkspaceStore } from '@/stores/workspace-store'
 import {
   _resetAttentionAudioContextForTesting,
   handleLongCommand,
+  handleTerminalNotify,
   jumpToNextAttention,
   notifyAttentionWithFallback,
   playAttentionSound,
@@ -97,6 +98,18 @@ describe('useAttentionBridge', () => {
     _resetAttentionAudioContextForTesting()
     useAttentionStore.getState().reset()
     useAgentHookStateStore.getState().reset()
+  })
+
+  it('routes live OSC notifications to the owning terminal and coalesces floods', () => {
+    useTerminalStore.setState({
+      terminals: [{ id: 'term-1', ptyId: 'pty', name: 'Shell', projectId: 'proj-1', shell: 'zsh' }]
+    })
+    handleTerminalNotify('missing', null, 'ignored')
+    handleTerminalNotify('pty', 'Build', 'finished')
+    handleTerminalNotify('pty', null, 'flood')
+    expect(Object.values(useAttentionStore.getState().items)).toMatchObject([
+      { id: 'shell-notify:term-1', title: 'Build', detail: 'finished', projectId: 'proj-1' }
+    ])
   })
 
   it('only notifies for long commands outside the viewed terminal', () => {
