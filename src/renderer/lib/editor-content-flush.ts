@@ -2,6 +2,10 @@ export type EditorContentFlusher = () => void | Promise<void>
 
 const flushersByPath = new Map<string, EditorContentFlusher>()
 
+export function hasEditorContentFlusher(path: string): boolean {
+  return flushersByPath.has(path)
+}
+
 export function registerEditorContentFlusher(path: string, flush: EditorContentFlusher): void {
   flushersByPath.set(path, flush)
 }

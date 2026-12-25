@@ -1044,7 +1044,11 @@ export interface FilesystemApi {
       error?: string
     }) => void
   ) => () => void
-  writeFile: (filePath: string, content: string) => Promise<IpcResult<void>>
+  writeFile: (
+    filePath: string,
+    content: string,
+    expectedContent?: string
+  ) => Promise<IpcResult<void>>
   createFile: (filePath: string, content?: string) => Promise<IpcResult<void>>
   createDirectory: (dirPath: string) => Promise<IpcResult<void>>
   deletePath: (path: string, options?: { recursive?: boolean }) => Promise<IpcResult<void>>

@@ -33,6 +33,7 @@ mod editor_workspaces;
 /// launcher arguments before Tauri starts.
 pub mod external_open;
 mod file_pasteboard;
+mod fs_checked_write;
 mod fs_copy;
 /// Batch resolution of reported file paths (diff headers, stack traces,
 /// terminal links) into existing absolute paths.
@@ -4861,6 +4862,7 @@ pub fn run() {
             // OS "open with" hand-off + precise path resolution
             commands::take_pending_external_files,
             commands::fs_resolve_existing_paths,
+            fs_checked_write::fs_write_checked,
             fs_copy::fs_copy_entries,
             file_pasteboard::pasteboard_write_file_paths,
             file_pasteboard::pasteboard_read_file_paths,

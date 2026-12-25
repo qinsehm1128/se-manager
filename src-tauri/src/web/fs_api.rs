@@ -96,6 +96,16 @@ pub struct MkdirRequest {
 #[serde(rename_all = "camelCase")]
 pub struct WriteRequest {
     pub path: String,
+    pub content: Option<String>,
+    // Distinct wire shape: an older server must reject a checked request,
+    // rather than ignoring its precondition and truncating the file.
+    pub checked: Option<CheckedWrite>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedWrite {
+    pub expected_content: String,
     pub content: String,
 }
 
@@ -513,14 +523,25 @@ pub async fn write(
             return (StatusCode::OK, Json(IpcBody::<()>::err(msg, code)));
         }
     };
-    let content = req.content;
-    let result = tokio::task::spawn_blocking(move || fs::write(&path, content.as_bytes()))
-        .await
-        .map_err(|e| format!("write task failed: {e}"));
+    tracing::debug!(
+        checked = req.checked.is_some(),
+        "filesystem write requested"
+    );
+    let result = tokio::task::spawn_blocking(move || match (req.checked, req.content) {
+        (Some(check), None) => {
+            crate::fs_checked_write::checked_write(&path, &check.expected_content, &check.content)
+        }
+        (None, Some(content)) => fs::write(&path, content.as_bytes()).map_err(|_| "WRITE_ERROR"),
+        _ => Err("INVALID_REQUEST"),
+    })
+    .await
+    .unwrap_or(Err("WRITE_ERROR"));
     let body = match result {
-        Ok(Ok(())) => IpcBody::<()>::ok(()),
-        Ok(Err(e)) => IpcBody::<()>::err(format!("{e}"), "WRITE_ERROR"),
-        Err(e) => IpcBody::<()>::err(format!("write task failed: {e}"), "WRITE_ERROR"),
+        Ok(()) => IpcBody::<()>::ok(()),
+        Err(code) => {
+            tracing::warn!(code, "filesystem write rejected");
+            IpcBody::<()>::err(code.to_string(), code)
+        }
     };
     (StatusCode::OK, Json(body))
 }
@@ -1788,6 +1809,24 @@ mod tests {
         assert!(body.success, "write should succeed: {:?}", body.error);
         let written = fs::read_to_string(&target).expect("file written");
         assert_eq!(written, "# hello");
+    }
+
+    #[tokio::test]
+    async fn checked_write_rechecks_the_disk_version() -> std::io::Result<()> {
+        let dir = TempDir::new("checked-write");
+        let path = dir.path().join("file.txt");
+        fs::write(&path, "base")?;
+        for (content, success) in [("one", true), ("two", false)] {
+            let req = serde_json::json!({ "path": path, "checked": {"expectedContent": "base", "content": content} });
+            let resp = post_json(test_state(), "/fs/write", &req).await;
+            let body: IpcBody<()> = body_as_json(resp.into_body()).await;
+            assert_eq!(body.success, success);
+            if !success {
+                assert_eq!(body.code.as_deref(), Some("FILE_CHANGED"));
+            }
+        }
+        assert_eq!(fs::read_to_string(path)?, "one");
+        Ok(())
     }
 
     #[tokio::test]

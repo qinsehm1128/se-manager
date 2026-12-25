@@ -534,6 +534,7 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 
 | op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
 |---|---|---|---|---|---|---|
+| se.fs.writeChecked | fs_write_checked — fs_checked_write.rs; HTTP `POST /fs/write` — web/fs_api.rs | D | global | per-call | OPEN | `(path, expectedContent, content)` → `()` or FILE_CHANGED. Main window FS scope or loopback-only HTTP (`{path,checked:{expectedContent,content}}`); no plugin project fence. Editor pauses auto-save on conflict until manual resolution. |
 | se.fs.copyEntries | fs_copy_entries — fs_copy.rs:117 | W | global | none | OPEN | `(sources[], targetDir)` → created paths. Never overwrites (adds " copy", " copy 2"). Arbitrary paths, blocking copy. |
 | se.fs.watch | fs_watcher_set_roots — fs_watcher.rs:617 | W | project | none | OPEN | `(roots[])` → `()`; restarts the watcher. Excludes node_modules/target/dist/__pycache__/`.git/{objects,refs,…}`. |
 | se.fs.watch (covered) | fs_watcher_subscribe — fs_watcher.rs:608 | W | project | none | INTERNAL | `Channel<Vec<FileChangeEvent>>` install — single process-wide sink (last subscriber wins). |

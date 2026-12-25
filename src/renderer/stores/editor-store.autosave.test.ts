@@ -78,7 +78,7 @@ describe('editor-store auto-save wiring (GH-539)', () => {
 
     await vi.advanceTimersByTimeAsync(1)
     expect(filesystemApi.writeFile).toHaveBeenCalledTimes(1)
-    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited')
+    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited', 'original')
     expect(useEditorStore.getState().openFiles.get(path)?.isDirty).toBe(false)
   })
 
@@ -119,6 +119,6 @@ describe('editor-store auto-save wiring (GH-539)', () => {
     const saved = await useEditorStore.getState().saveFile(path)
 
     expect(saved).toBe(true)
-    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited')
+    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited', 'original')
   })
 })

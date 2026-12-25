@@ -79,7 +79,7 @@ describe('editor-auto-save (GH-539)', () => {
 
     vi.advanceTimersByTime(1)
     expect(mocks.saveFile).toHaveBeenCalledTimes(1)
-    expect(mocks.saveFile).toHaveBeenCalledWith('/project/a.txt')
+    expect(mocks.saveFile).toHaveBeenCalledWith('/project/a.txt', true)
     expect(getPendingAutoSaveCount()).toBe(0)
     expect(mocks.toast.error).not.toHaveBeenCalled()
   })
@@ -226,13 +226,13 @@ describe('editor-auto-save (GH-539)', () => {
 
     vi.advanceTimersByTime(1000)
     expect(mocks.saveFile).toHaveBeenCalledTimes(1)
-    expect(mocks.saveFile).toHaveBeenCalledWith('/project/a.txt')
+    expect(mocks.saveFile).toHaveBeenCalledWith('/project/a.txt', true)
 
     // The busy file's timer deferred and re-scheduled; once idle it saves.
     mocks.openFiles.set('/project/b.txt', { isDirty: true, operationStatus: 'idle' })
     vi.advanceTimersByTime(1000)
     expect(mocks.saveFile).toHaveBeenCalledTimes(2)
-    expect(mocks.saveFile).toHaveBeenCalledWith('/project/b.txt')
+    expect(mocks.saveFile).toHaveBeenCalledWith('/project/b.txt', true)
   })
 
   it('cancelAutoSave clears only the pending timer for that file', () => {
@@ -245,7 +245,7 @@ describe('editor-auto-save (GH-539)', () => {
 
     vi.advanceTimersByTime(1000)
     expect(mocks.saveFile).toHaveBeenCalledTimes(1)
-    expect(mocks.saveFile).toHaveBeenCalledWith('/project/b.txt')
+    expect(mocks.saveFile).toHaveBeenCalledWith('/project/b.txt', true)
   })
 
   it('cancelAllAutoSaves clears every pending timer', () => {

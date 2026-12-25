@@ -975,13 +975,22 @@ export function createTauriFilesystemApi(): PreviewFilesystemApi {
       return () => cleanupTauriListener(unlisten)
     },
 
-    async writeFile(filePath: string, content: string): Promise<IpcResult<void>> {
-      // Web/remote mode: route through the same-origin server (`POST /fs/write`,
-      // which truncates+overwrites — matches desktop `writeTextFile`).
+    async writeFile(
+      filePath: string,
+      content: string,
+      expectedContent?: string
+    ): Promise<IpcResult<void>> {
       if (!isTauriContext()) {
-        return webServerFilesystem.writeFile(filePath, content)
+        return webServerFilesystem.writeFile(filePath, content, expectedContent)
       }
       try {
+        if (expectedContent !== undefined) {
+          return await invoke<IpcResult<void>>('fs_write_checked', {
+            path: filePath,
+            content,
+            expectedContent
+          })
+        }
         await writeTextFile(filePath, content)
         return { success: true, data: undefined }
       } catch (err) {

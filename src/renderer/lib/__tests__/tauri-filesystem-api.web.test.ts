@@ -491,6 +491,30 @@ describe('tauriFilesystemApi (web branch)', () => {
     )
   })
 
+  it.each([
+    true,
+    false
+  ])('requires checked writes even for empty files (desktop %s)', async (desktop) => {
+    mockIsTauriContext.mockReturnValue(desktop)
+    const changed = { success: false, error: 'changed', code: 'FILE_CHANGED' }
+    if (desktop) mockInvoke.mockResolvedValueOnce(changed)
+    else mockFetch.mockResolvedValueOnce(jsonResponse(changed))
+    expect(await tauriFilesystemApi.writeFile('/file', 'text', '')).toMatchObject(changed)
+    if (desktop)
+      expect(mockInvoke).toHaveBeenCalledWith('fs_write_checked', {
+        path: '/file',
+        content: 'text',
+        expectedContent: ''
+      })
+    else
+      expect(mockFetch).toHaveBeenCalledWith(
+        `${window.location.origin}/fs/write`,
+        expect.objectContaining({
+          body: JSON.stringify({ path: '/file', checked: { expectedContent: '', content: 'text' } })
+        })
+      )
+  })
+
   it('writeFile creates a new file via /fs/write on web', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ success: true }))
 

@@ -491,7 +491,7 @@ export function useCodeMirror(
     if (!view) return
 
     const currentContent = view.state.doc.toString()
-    if (currentContent === content) return
+    if (currentContent === content.replace(/\r\n/g, '\n')) return
 
     isExternalUpdate.current = true
     view.dispatch({

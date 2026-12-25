@@ -9,9 +9,12 @@ import {
   clearAutoSaveFailure,
   scheduleAutoSave
 } from '@/lib/editor-auto-save'
+import { checkedEditorSave } from '@/lib/editor-checked-save'
 import { flushEditorContent } from '@/lib/editor-content-flush'
+import { editorLineEndings, mergeEditorText } from '@/lib/editor-merge'
 import { markEditorSelfSave } from '@/lib/editor-self-save'
 import { getPreviewKind, isDiskPreview } from '@/lib/file-preview'
+import { logFrontendError } from '@/lib/log-api'
 import { scheduleGitStatusRefreshForPath } from '@/lib/schedule-git-status-refresh'
 
 const EDITOR_TAB_LIMIT = 15
@@ -91,6 +94,8 @@ export interface EditorFileState {
   cursorPosition: { line: number; col: number }
   scrollTop: number
   operationStatus: 'idle' | 'saving' | 'reloading' | 'saved'
+  autoSavePaused?: boolean
+  saveRequest?: symbol
 }
 
 export interface EditorState {
@@ -101,7 +106,7 @@ export interface EditorState {
   closeFile: (path: string) => void
   closeFileIfIdle: (path: string) => boolean
   updateContent: (path: string, content: string) => void
-  saveFile: (path: string) => Promise<boolean>
+  saveFile: (path: string, auto?: boolean) => Promise<boolean>
   saveAllDirty: () => Promise<void>
   setViewMode: (path: string, mode: EditorViewMode) => void
   updateCursorPosition: (path: string, line: number, col: number) => void
@@ -246,6 +251,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!file) return
 
     const newFiles = new Map(openFiles)
+    content = editorLineEndings(file.originalContent, content)
     const isDirty = content !== file.originalContent
     newFiles.set(path, {
       ...file,
@@ -266,42 +272,83 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
-  saveFile: async (path: string): Promise<boolean> => {
+  saveFile: async (path: string, auto = false): Promise<boolean> => {
     await flushEditorContent(path)
 
     const { openFiles } = get()
     const file = openFiles.get(path)
-    if (!file) return false
+    if (
+      !file ||
+      file.operationStatus === 'saving' ||
+      file.operationStatus === 'reloading' ||
+      (auto && file.autoSavePaused) ||
+      isDiskPreview(getPreviewKind(path))
+    )
+      return false
 
     const snapshotContent = file.content
+    const saveRequest = Symbol(path)
+    const currentRequest = () => get().openFiles.get(path)?.saveRequest === saveRequest
     const newFiles = new Map(get().openFiles)
-    newFiles.set(path, { ...file, operationStatus: 'saving' })
+    newFiles.set(path, { ...file, operationStatus: 'saving', saveRequest })
     set({ openFiles: newFiles })
 
     try {
-      const result = await filesystemApi.writeFile(path, snapshotContent)
-      if (!result.success) {
+      const result = await checkedEditorSave(
+        path,
+        file.originalContent,
+        snapshotContent,
+        auto,
+        currentRequest
+      )
+      if (!currentRequest()) return false
+      if (!result.saved) {
         const resetFiles = new Map(get().openFiles)
         const current = resetFiles.get(path)
         if (current) {
-          resetFiles.set(path, { ...current, operationStatus: 'idle' })
+          resetFiles.set(path, {
+            ...current,
+            operationStatus: 'idle',
+            saveRequest: undefined,
+            autoSavePaused: current.autoSavePaused || result.pause
+          })
           set({ openFiles: resetFiles })
+          if (result.pause) {
+            cancelAutoSave(path)
+            if (auto)
+              toast.warning(
+                runtimeT(
+                  'workspace',
+                  'tabs.savePaused',
+                  'Auto save paused. Save manually to resolve changes.'
+                ),
+                { description: path.split(/[\\/]/).pop() }
+              )
+          }
         }
         return false
       }
 
+      // Include edits still in CodeMirror/BlockNote debounce before replacing the buffer.
+      await flushEditorContent(path)
+      if (!currentRequest()) return false
       const updatedFiles = new Map(get().openFiles)
       const current = updatedFiles.get(path)
       if (!current) return false
 
-      // Only mark clean if buffer hasn't changed since the snapshot
-      const bufferUnchanged = current.content === snapshotContent
+      // Rebase edits typed during I/O. If they overlap, retain both the
+      // draft and its old baseline so the next save cannot undo the merge.
+      const rebased = mergeEditorText(snapshotContent, current.content, result.content)
+      const clean = rebased === result.content
       updatedFiles.set(path, {
         ...current,
-        originalContent: current.content,
-        isDirty: !bufferUnchanged,
+        content: rebased ?? current.content,
+        originalContent: rebased === null ? snapshotContent : result.content,
+        isDirty: !clean,
+        autoSavePaused: false,
+        saveRequest: undefined,
         lastModified: Date.now(),
-        operationStatus: 'saved'
+        operationStatus: clean ? 'saved' : 'idle'
       })
       set({ openFiles: updatedFiles })
       markEditorSelfSave(path)
@@ -319,12 +366,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
       }, 1500)
 
-      return true
+      return clean
     } catch {
+      void logFrontendError({ source: 'editor.save', message: 'Editor save failed' })
+      if (!currentRequest()) return false
       const resetFiles = new Map(get().openFiles)
       const current = resetFiles.get(path)
       if (current) {
-        resetFiles.set(path, { ...current, operationStatus: 'idle' })
+        resetFiles.set(path, { ...current, operationStatus: 'idle', saveRequest: undefined })
         set({ openFiles: resetFiles })
       }
       return false

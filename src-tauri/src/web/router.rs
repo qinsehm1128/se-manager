@@ -174,7 +174,10 @@ fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
     .merge(classified_routes(
         Router::<AppState>::new()
             .route("/fs/mkdir", post(fs_api::mkdir))
-            .route("/fs/write", post(fs_api::write))
+            .route(
+                "/fs/write",
+                post(fs_api::write).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+            )
             .route("/fs/ls", get(fs_api::ls))
             .route("/fs/browse", get(fs_api::browse))
             .route("/fs/read", get(fs_api::read))

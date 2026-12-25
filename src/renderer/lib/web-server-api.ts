@@ -276,7 +276,14 @@ export const webServerFilesystem = {
     return postJson<void>('/fs/write', { path: filePath, content })
   },
 
-  async writeFile(filePath: string, content: string): Promise<IpcResult<void>> {
+  async writeFile(
+    filePath: string,
+    content: string,
+    expectedContent?: string
+  ): Promise<IpcResult<void>> {
+    if (expectedContent !== undefined) {
+      return postJson<void>('/fs/write', { path: filePath, checked: { expectedContent, content } })
+    }
     return postJson<void>('/fs/write', { path: filePath, content })
   },
 

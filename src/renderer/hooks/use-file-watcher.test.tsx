@@ -172,7 +172,7 @@ describe('useFileWatcher', () => {
       expect(mocks.toast).not.toHaveBeenCalled()
     })
 
-    it('prompts before reloading a dirty file changed externally', () => {
+    it('offers checked save rather than reloading a dirty file changed externally', () => {
       setOpenedFile('/project/notes.md', { isDirty: true })
       mocks.consumeEditorSelfSave.mockReturnValue(false)
 
@@ -182,7 +182,7 @@ describe('useFileWatcher', () => {
       expect(mocks.toast).toHaveBeenCalledWith(
         'File changed externally',
         expect.objectContaining({
-          action: expect.objectContaining({ label: 'Reload' })
+          action: expect.objectContaining({ label: 'Save' })
         })
       )
       expect(mocks.reloadFile).not.toHaveBeenCalled()
@@ -211,6 +211,14 @@ describe('useFileWatcher', () => {
   })
 
   describe('unlink events close tabs', () => {
+    it('preserves dirty drafts on unlink', () => {
+      setOpenedFile('/project/notes.md', { isDirty: true })
+      renderWatcher()
+      mocks.handlers.deleted?.({ type: 'unlink', path: '/project/notes.md' })
+      expect(mocks.closeFileIfIdle).not.toHaveBeenCalled()
+      expect(mocks.removeTab).not.toHaveBeenCalled()
+      expect(mocks.toast).toHaveBeenCalledOnce()
+    })
     it('closes and removes the workspace tab when an open file is deleted', () => {
       setOpenedFile('/project/notes.md')
 
