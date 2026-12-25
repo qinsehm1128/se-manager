@@ -626,6 +626,14 @@ Source of truth: `src-tauri/src/lib.rs:3757-4120` invoke_handler; implementation
 
 Class totals: R 38 · W 68 · D 8 · SEC 2. Confirm: per-call 16 · grant 9 · none 91.
 
+#### Desktop capabilities added by platform settings
+
+| op id | source cmd (file:line) | class | scope | confirm | exposure | notes |
+|---|---|---|---|---|---|---|
+| se.system.desktopCapabilitiesState | desktop_capabilities_state `desktop_capabilities.rs` | R | global | none | OPEN-REDACTED | Returns only current agent assertion and configured hotkey; desktop-only, browser/se-server returns unsupported. |
+| se.system.setAgentSleepPrevention | set_agent_sleep_prevention `desktop_capabilities.rs` | W | global | grant | OPEN | Toggles an independent host idle-sleep assertion; composes with remote desktop and is released on app teardown. Desktop-only. |
+| se.system.setQuickTerminalGlobalHotkey | set_quick_terminal_global_hotkey `desktop_capabilities.rs` | W | global | grant | OPEN | Registers new shortcut before unregistering old; conflict leaves old registration intact. Emits `quick-terminal:global-hotkey`; desktop-only. |
+
 #### Could not locate / negative results
 
 - **No backend event** for tunnel start/stop progress, worktree create/archive/merge progress, or workspace-manifest mutation. Only `git_clone` has a progress channel.

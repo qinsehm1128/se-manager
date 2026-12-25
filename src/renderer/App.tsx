@@ -8,6 +8,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { FloatingDocPreview } from '@/components/editor/FloatingDocPreview'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
 import { RemoteDesktopBanner } from '@/components/RemoteDesktopBanner'
+import { DesktopAgentSleepGuard } from '@/components/settings/DesktopCapabilitiesSettings'
 import { Toaster as Sonner } from '@/components/ui/sonner'
 import { Toaster } from '@/components/ui/toaster'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -80,6 +81,7 @@ function MainRoot(): React.JSX.Element {
             <PortableAppEffects />
             <ConversationHostStatus />
             <ConversationRecoveryPanel />
+            <DesktopAgentSleepGuard />
             <Toaster />
             <Sonner />
             {/* In-app confirmations (never native NSAlert sheets: they deadlock macOS). */}

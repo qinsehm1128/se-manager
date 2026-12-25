@@ -15,6 +15,7 @@ pub mod cli;
 mod cli_session;
 mod commands;
 pub mod doctor;
+mod desktop_capabilities;
 pub mod github;
 pub mod plugin_capability_gateway;
 pub mod plugin_capability_registry;
@@ -3574,6 +3575,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
 
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_autostart::MacosLauncher;
+        builder = builder.plugin(
+            tauri_plugin_autostart::Builder::new()
+                .macos_launcher(MacosLauncher::LaunchAgent)
+                .build(),
+        );
+    }
+
     // MCP Bridge in all builds
     builder = builder.plugin(tauri_plugin_mcp_bridge::init());
 
@@ -4507,6 +4518,9 @@ pub fn run() {
             remote::desktop::get_remote_desktop_settings,
             remote::desktop::set_remote_desktop_settings,
             remote::desktop::remote_desktop_emergency_stop,
+            desktop_capabilities::desktop_capabilities_state,
+            desktop_capabilities::set_agent_sleep_prevention,
+            desktop_capabilities::set_quick_terminal_global_hotkey,
             // Quit mode for "Quit and End All Terminals"
             set_quit_ends_core_sessions,
             // Graceful GUI restart (update install, "Restart GUI")

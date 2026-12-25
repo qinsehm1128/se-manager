@@ -212,6 +212,11 @@ export interface AppSettings {
    * is an agent process (~140 MB for Claude) even when Agent Chat is never
    * used. Opening the Agent launcher still warms it on demand. */
   acpPrewarm: boolean
+  /** Desktop-only preference; the OS assertion is held only while an agent turn is active. */
+  desktopPreventSleep: boolean
+  /** Desktop-only preference; actual login-item state is read from the OS. */
+  desktopStartAtLogin: boolean
+  desktopQuickTerminalHotkey: string
 }
 
 /** Whole-UI zoom bounds â€” match the native View menu semantics (0.5xâ€“3.0x, 10% steps). */
@@ -469,7 +474,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   acpSessionReopenTimeoutSecs: null,
   acpFirstPromptWarmupSecs: null,
   acpPreferLocalNpmInstall: true,
-  acpPrewarm: false
+  acpPrewarm: false,
+  desktopPreventSleep: false,
+  desktopStartAtLogin: false,
+  desktopQuickTerminalHotkey: ''
 }
 
 // Persistence key for app settings

@@ -305,6 +305,17 @@
     "systemHotkeyConflictsTitle": "macOS System Hotkey Conflicts ({{count}})",
     "systemHotkeyConflictsHint": "macOS Mission Control shortcuts intercept these chords before Se receives them. Disable them in System Settings → Keyboard → Keyboard Shortcuts → Mission Control."
   },
+  "desktop": {
+    "title": "Desktop",
+    "startAtLogin": "Start at login",
+    "startAtLoginHint": "Open Se when you sign in. The real system state is used.",
+    "preventSleep": "Prevent sleep while agents work",
+    "preventSleepHint": "Prevents idle sleep only while an agent turn is active.",
+    "quickTerminalHotkey": "Quick terminal global hotkey",
+    "quickTerminalHotkeyHint": "Register, replace, or clear a system-wide shortcut.",
+    "save": "Save",
+    "clear": "Clear"
+  },
   "updates": {
     "description": "Manage application updates and version information.",
     "currentVersion": "Current Version",

@@ -8,6 +8,7 @@ import { FloatingDocPreview } from '@/components/editor/FloatingDocPreview'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
 import { BrandMigrationBanner } from '@/components/migration/BrandMigrationBanner'
 import { RemoteDesktopBanner } from '@/components/RemoteDesktopBanner'
+import { DesktopAgentSleepGuard } from '@/components/settings/DesktopCapabilitiesSettings'
 import { Toaster as Sonner } from '@/components/ui/sonner'
 import { Toaster } from '@/components/ui/toaster'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -70,6 +71,7 @@ function MainRoot(): React.JSX.Element {
             <PortableAppEffects />
             <ConversationHostStatus />
             <ConversationRecoveryPanel />
+            <DesktopAgentSleepGuard />
             {/* Desktop-only: legacy brand data lives on the local disk / keychain.
                 Renders nothing until the host reports something to merge. */}
             <BrandMigrationBanner />

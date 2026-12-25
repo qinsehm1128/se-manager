@@ -178,6 +178,8 @@ impl WakeThrottle {
 
 static WAKE_THROTTLE: Mutex<WakeThrottle> = Mutex::new(WakeThrottle::new());
 static PREVENT_DISPLAY_SLEEP: AtomicBool = AtomicBool::new(false);
+static PREVENT_AGENT_SLEEP: AtomicBool = AtomicBool::new(false);
+static PREVENT_DISPLAY_SLEEP_EFFECTIVE: AtomicBool = AtomicBool::new(false);
 
 fn should_dismiss_screensaver(locked: Option<bool>) -> bool {
     // Fail-closed: only dismiss the screensaver when we positively know the
@@ -317,8 +319,20 @@ pub(crate) fn wake_display_now(reason: &'static str) -> bool {
 
 /// Holds or releases `kIOPMAssertionTypePreventUserIdleDisplaySleep` on state transitions.
 pub(crate) fn set_prevent_display_sleep(active: bool) {
+    PREVENT_DISPLAY_SLEEP.store(active, Ordering::Release);
+    sync_prevent_display_sleep();
+}
+
+pub(crate) fn set_prevent_agent_sleep(active: bool) {
+    PREVENT_AGENT_SLEEP.store(active, Ordering::Release);
+    sync_prevent_display_sleep();
+}
+
+fn sync_prevent_display_sleep() {
+    let active = PREVENT_DISPLAY_SLEEP.load(Ordering::Acquire)
+        || PREVENT_AGENT_SLEEP.load(Ordering::Acquire);
     set_prevent_display_sleep_with(
-        &PREVENT_DISPLAY_SLEEP,
+        &PREVENT_DISPLAY_SLEEP_EFFECTIVE,
         active,
         native_set_prevent_display_sleep,
     );

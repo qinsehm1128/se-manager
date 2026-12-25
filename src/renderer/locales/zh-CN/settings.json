@@ -305,6 +305,17 @@
     "systemHotkeyConflictsTitle": "macOS 系统快捷键冲突（{{count}}）",
     "systemHotkeyConflictsHint": "macOS 调度中心快捷键会在 Se 收到之前拦截这些组合键。请前往「系统设置 → 键盘 → 键盘快捷键 → 调度中心」将其关闭。"
   },
+  "desktop": {
+    "title": "桌面",
+    "startAtLogin": "登录时启动",
+    "startAtLoginHint": "登录后打开 Se，以系统实际状态为准。",
+    "preventSleep": "Agent 工作时防休眠",
+    "preventSleepHint": "仅在 Agent 工作时阻止空闲休眠。",
+    "quickTerminalHotkey": "快捷终端全局热键",
+    "quickTerminalHotkeyHint": "注册、更换或清除系统级快捷键。",
+    "save": "保存",
+    "clear": "清除"
+  },
   "updates": {
     "description": "管理应用更新和版本信息。",
     "currentVersion": "当前版本",

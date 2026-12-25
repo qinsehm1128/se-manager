@@ -42,6 +42,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { desktopCapabilitiesApi } from '@/lib/desktop-capabilities-api'
 import { claimFileOpens } from '@/lib/file-open-target'
 import { formatRelativeTime } from '@/lib/git-time'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -140,6 +141,25 @@ export default function QuickTerminalsPage(): React.JSX.Element {
     refresh()
     return quickTerminalApi.onChanged(refresh)
   }, [load])
+
+  useEffect(() => {
+    if (!isTauriContext()) return
+    let unlisten: (() => void) | undefined
+    void desktopCapabilitiesApi
+      .onQuickTerminalHotkey(() => {
+        const record = selectedRef.current
+        if (record)
+          void useQuickWorkspaceStore
+            .getState()
+            .load(record)
+            .then(() => addQuickTerminalTab(record.id))
+        else void createInRef.current({ kind: 'workspace' })
+      })
+      .then((dispose) => {
+        unlisten = dispose
+      })
+    return () => unlisten?.()
+  }, [])
 
   const openProjects = useMemo(
     () => projects.filter((project) => !project.isArchived && project.path),

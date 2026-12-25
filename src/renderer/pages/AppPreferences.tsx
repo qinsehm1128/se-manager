@@ -39,6 +39,7 @@ import { AgentHooksSettings } from '@/components/settings/AgentHooksSettings'
 import { CliResumeDefaultsSettings } from '@/components/settings/CliResumeDefaultsSettings'
 import { CoreRuntimeSettings } from '@/components/settings/CoreRuntimeSettings'
 import { DataMigrationSettings } from '@/components/settings/DataMigrationSettings'
+import { DesktopCapabilitiesSettings } from '@/components/settings/DesktopCapabilitiesSettings'
 import { MacosPermissionsSettings } from '@/components/settings/MacosPermissionsSettings'
 import { OpenInAndLinksSettings } from '@/components/settings/OpenInAndLinksSettings'
 import { RemoteAccessCenter } from '@/components/settings/RemoteAccessCenter'
@@ -401,6 +402,24 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'behavior.terminalFileOpenTarget',
     descriptionKey: 'behavior.terminalFileOpenTargetHint',
     keywords: ['terminal', 'chat', 'file link', 'floating', 'preview']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'desktop.startAtLogin',
+    descriptionKey: 'desktop.startAtLoginHint',
+    keywords: ['login', 'startup', 'autostart', 'launch', '开机', '登录']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'desktop.preventSleep',
+    descriptionKey: 'desktop.preventSleepHint',
+    keywords: ['sleep', 'idle', 'agent', '休眠', '防休眠']
+  },
+  {
+    categoryId: 'shortcuts',
+    labelKey: 'desktop.quickTerminalHotkey',
+    descriptionKey: 'desktop.quickTerminalHotkeyHint',
+    keywords: ['global', 'hotkey', 'quick terminal', '快捷终端', '全局热键']
   },
   {
     categoryId: 'project-defaults',
@@ -1969,6 +1988,8 @@ export default function AppPreferences(): React.JSX.Element {
                   </select>
                 </SettingsRow>
               </SettingsGroup>
+
+              <DesktopCapabilitiesSettings />
 
               <SettingsGroup title={tSettings('behavior.autoSave')}>
                 <SettingsRow
