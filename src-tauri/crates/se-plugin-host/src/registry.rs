@@ -81,9 +81,15 @@ pub(crate) struct RegistryEntry {
     pub(crate) config_overrides: ConfigValues,
     #[serde(deserialize_with = "required_option")]
     pub(crate) quarantine: Option<Quarantine>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Stored in [`GIT_ORIGINS`].
+    #[serde(skip)]
     pub(crate) git_source: Option<GitSource>,
 }
+
+/// Where plugins installed from git came from, by `source_path`. A file of its
+/// own, because versions that do not know it reject unknown registry fields and
+/// would then load no plugin at all.
+const GIT_ORIGINS: &str = "git-origins.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -214,13 +220,40 @@ impl Store {
         }
         self.validate(&registry)?;
         registry.retain_config_revisions();
+        let mut origins = self.git_origins();
+        for entry in &mut registry.plugins {
+            entry.git_source = origins.remove(&entry.source_path);
+        }
         Ok(registry)
+    }
+
+    /// Losing these only means that a plugin has to be installed again to update.
+    fn git_origins(&self) -> BTreeMap<PathBuf, GitSource> {
+        let read = read_optional(&self.root.join(GIT_ORIGINS)).and_then(|bytes| {
+            bytes.map_or(Ok(BTreeMap::new()), |bytes| {
+                serde_json::from_slice(&bytes).map_err(|_| corrupt("git origins are malformed"))
+            })
+        });
+        read.unwrap_or_else(|error| {
+            log::warn!("operation=plugin_git_origins_read error={error}");
+            BTreeMap::new()
+        })
     }
 
     pub(crate) fn write(&self, registry: &Registry) -> Result<()> {
         self.validate(registry)?;
         // Never replace an existing corrupt registry, even if a caller supplies an empty one.
-        self.read()?;
+        let current = self.read()?;
+        // Written first and for both versions, so either registry finds its origins.
+        let origins: BTreeMap<_, _> = current
+            .plugins
+            .iter()
+            .chain(&registry.plugins)
+            .filter_map(|entry| Some((entry.source_path.clone(), entry.git_source.clone()?)))
+            .collect();
+        if origins != self.git_origins() {
+            persist(&self.fs, &self.root.join(GIT_ORIGINS), &origins)?;
+        }
         let mut registry = registry.clone();
         registry.retain_config_revisions();
         persist(&self.fs, &self.root.join("registry.json"), &registry)
@@ -896,6 +929,38 @@ mod tests {
             sha256: "a".repeat(64), package: None, desired_enabled: true,
             config_revision: 1, config_overrides: ConfigValues::new(), quarantine: None, git_source: None,
         }
+    }
+
+    #[test]
+    fn git_origins_stay_out_of_the_registry_that_older_versions_read() {
+        let temp = Scratch::new();
+        let store = Store::open(temp.0.clone()).unwrap();
+        let mut entry = valid_entry(&store);
+        entry.git_source = Some(GitSource {
+            url: "https://example.invalid/a.git".into(),
+            commit: "c".repeat(40),
+            git_ref: None,
+        });
+        let mut registry = Registry {
+            plugins: vec![entry.clone()],
+            ..Registry::default()
+        };
+        store.write(&registry).unwrap();
+        let written = fs::read_to_string(store.root.join("registry.json")).unwrap();
+        assert!(!written.contains("example.invalid") && !written.contains("gitSource"));
+        assert_eq!(
+            store.read().unwrap().plugins[0].git_source,
+            entry.git_source
+        );
+
+        // An older version replaced the plugin: its origin no longer applies.
+        registry.plugins[0].source_path = store.root.join("local.dylib");
+        registry.plugins[0].git_source = None;
+        store.write(&registry).unwrap();
+        assert_eq!(store.read().unwrap().plugins[0].git_source, None);
+
+        fs::write(store.root.join(GIT_ORIGINS), b"{").unwrap();
+        assert_eq!(store.read().unwrap().plugins.len(), 1);
     }
 
     #[test]

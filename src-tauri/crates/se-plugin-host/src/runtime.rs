@@ -119,6 +119,9 @@ pub struct PluginHost {
     watcher_stop: Arc<AtomicBool>,
 }
 
+/// How long a development build must stay unchanged before it is loaded.
+const RELOAD_SETTLE: Duration = Duration::from_secs(1);
+
 impl PluginHost {
     pub async fn open(
         profile_root: PathBuf,
@@ -144,7 +147,7 @@ impl PluginHost {
                 )
             })?;
         let root = store.root.clone();
-        git::cleanup_stale_sources(&root).await?;
+        git::cleanup_stale_sources(&root).await;
         let mut registry = store.read()?;
         let boot_id = Uuid::new_v4().to_string();
         let (journal, recovery) = Journal::open(root.clone(), boot_id.clone())?;
@@ -215,7 +218,7 @@ impl PluginHost {
         let weak_watcher = Arc::downgrade(&host);
         tokio::spawn(async move {
             let mut fingerprints = HashMap::<String, u64>::new();
-            let mut pending = HashMap::<String, u64>::new();
+            let mut changed = HashMap::<String, std::time::Instant>::new();
             let mut tick = tokio::time::interval(Duration::from_millis(250));
             loop {
                 tick.tick().await;
@@ -244,15 +247,18 @@ impl PluginHost {
                     let Ok(Ok(fingerprint)) = fingerprint else {
                         continue;
                     };
-                    let changed = fingerprints.get(&id).is_some_and(|old| *old != fingerprint);
-                    fingerprints.insert(id.clone(), fingerprint);
-                    let stable = pending.get(&id).is_some_and(|old| *old == fingerprint);
-                    if changed && !stable {
-                        pending.insert(id.clone(), fingerprint);
-                        continue;
+                    if fingerprints
+                        .insert(id.clone(), fingerprint)
+                        .is_some_and(|old| old != fingerprint)
+                    {
+                        changed.insert(id.clone(), std::time::Instant::now());
                     }
-                    pending.remove(&id);
-                    if changed || stable {
+                    // A build may pause while it writes; an unfinished one must not load.
+                    if changed
+                        .get(&id)
+                        .is_some_and(|at| at.elapsed() >= RELOAD_SETTLE)
+                    {
+                        changed.remove(&id);
                         log::info!(target: "se_manager::plugin", "operation=plugin_hot_reload_detected plugin_id={id}");
                         if let Err(error) = host
                             .reload(ReloadRequest {
@@ -262,6 +268,10 @@ impl PluginHost {
                             .await
                         {
                             log::warn!(target: "se_manager::plugin", "operation=plugin_hot_reload_failed plugin_id={id} code={}", error.code);
+                            if error.code == PLUGIN_BUSY {
+                                changed.insert(id.clone(), std::time::Instant::now());
+                                continue;
+                            }
                             let mut state = host.state.lock().await;
                             state.errors.insert(id.clone(), error);
                             host.emit(
@@ -478,37 +488,32 @@ impl PluginHost {
             .and_then(std::sync::Weak::upgrade)
             .ok_or_else(|| error(PLUGIN_DISABLED, "plugin host is closed"))?;
         validate_git_install_request(&request)?;
-        let (source, commit) =
-            git::clone(&host.root, &request.url, request.git_ref.as_deref()).await?;
-        let mut source_cleanup = git::cleanup_guard(&source);
-        let source_path = source.to_string_lossy().into_owned();
+        let git::Checkout {
+            dir,
+            artifact,
+            commit,
+        } = git::clone(&host.root, &request.url, request.git_ref.as_deref()).await?;
         let git_source = GitSource {
-            url: request.url,
+            url: request.url.trim().to_owned(),
             commit,
             git_ref: request.git_ref,
         };
-        let result = tokio::spawn({
-            let host = host.clone();
-            let request = InstallRequest { path: source_path };
-            async move {
-                let deadline = std::time::Instant::now() + host.options.control_timeout;
-                crate::validation::CONTROL_DEADLINE
-                    .scope(
-                        deadline,
-                        host.install_inner_with_source(request, Some(git_source)),
-                    )
-                    .await
-            }
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + host.options.control_timeout;
+            let request = InstallRequest {
+                path: artifact.to_string_lossy().into_owned(),
+            };
+            let result = crate::validation::CONTROL_DEADLINE
+                .scope(
+                    deadline,
+                    host.install_inner_with_source(request, Some(git_source)),
+                )
+                .await;
+            dir.remove().await;
+            result
         })
         .await
-        .map_err(io)?;
-        // The install already has its answer; leftovers are removed at the next start.
-        if let Err(cleanup_error) = git::cleanup_repository(&source).await {
-            log::warn!(target: "se_manager::plugin", "operation=plugin_git_source_cleanup_failed error={cleanup_error}");
-        } else {
-            source_cleanup.disarm();
-        }
-        result
+        .map_err(io)?
     }
 
     async fn install_inner(&self, request: InstallRequest) -> Result<PluginInfo, PluginError> {
@@ -537,14 +542,9 @@ impl PluginHost {
             ));
         }
         let artifact_path = loader::package(&self.root, &artifact, &manifest)?;
-        let source_path = if git_source.is_some() {
-            git::repository_root(Path::new(&request.path))
-        } else {
-            Path::new(&request.path)
-                .canonicalize()
-                .map_err(io)
-                .unwrap_or_else(|_| artifact.source.clone())
-        };
+        let source_path = Path::new(&request.path)
+            .canonicalize()
+            .unwrap_or_else(|_| artifact.source.clone());
         let mut registry = state.registry.clone();
         let config_revision = registry.allocate_config_revision()?;
         let entry = RegistryEntry {
@@ -561,10 +561,7 @@ impl PluginHost {
             config_revision,
             config_overrides: ConfigValues::new(),
             quarantine: None,
-            git_source: git_source.map(|mut source| {
-                source.url = git::sanitize_source_url(&source.url);
-                source
-            }),
+            git_source,
         };
         registry.plugins.push(entry.clone());
         self.store.write(&registry)?;
@@ -640,67 +637,52 @@ impl PluginHost {
 
     async fn reload_inner(&self, request: ReloadRequest) -> Result<PluginInfo, PluginError> {
         validate_reload_request(&request)?;
-        let (old, old_registry) = {
+        let seen = {
             let state = self.control_lock().await?;
             self.ensure_open(&state)?;
-            let index = index(&state, &request.id)?;
-            (
-                state.registry.plugins[index].clone(),
-                state.registry.clone(),
-            )
+            state.registry.plugins[index(&state, &request.id)?].clone()
         };
-        let mut git_source = old.git_source.clone();
-        let mut source_cleanup = None;
-        let source = if request.path.is_none() {
-            if let Some(origin) = &old.git_source {
-                let (artifact, commit) =
-                    git::clone(&self.root, &origin.url, origin.git_ref.as_deref()).await?;
-                source_cleanup = Some(git::cleanup_guard(&artifact));
-                if let Some(origin) = &mut git_source {
-                    origin.commit = commit;
-                }
-                artifact
-            } else {
-                old.source_path.clone()
+        let mut git_source = seen.git_source.clone();
+        let mut checkout = None;
+        let source = match (&request.path, &mut git_source) {
+            (Some(path), _) => PathBuf::from(path),
+            (None, None) => seen.source_path.clone(),
+            (None, Some(origin)) => {
+                let cloned = git::clone(&self.root, &origin.url, origin.git_ref.as_deref()).await?;
+                origin.commit.clone_from(&cloned.commit);
+                checkout.insert(cloned).artifact.clone()
             }
-        } else {
-            request
-                .path
-                .as_ref()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| old.source_path.clone())
         };
         let deadline = std::time::Instant::now() + self.options.control_timeout;
-        crate::validation::CONTROL_DEADLINE
+        let result = crate::validation::CONTROL_DEADLINE
             .scope(
                 deadline,
-                self.reload_prepared(
-                    request,
-                    old,
-                    old_registry,
-                    git_source,
-                    source,
-                    source_cleanup,
-                ),
+                self.reload_prepared(request, seen, git_source, source),
             )
-            .await
+            .await;
+        if let Some(checkout) = checkout {
+            checkout.dir.remove().await;
+        }
+        result
     }
 
+    /// `seen` is the entry the source was fetched for, which took place without
+    /// the lock: everything else may have changed since and must be kept.
     async fn reload_prepared(
         &self,
         request: ReloadRequest,
-        old: RegistryEntry,
-        old_registry: Registry,
+        seen: RegistryEntry,
         git_source: Option<GitSource>,
         source: PathBuf,
-        source_cleanup: Option<git::CleanupGuard>,
     ) -> Result<PluginInfo, PluginError> {
-        let _source_cleanup = source_cleanup;
         let mut state = self.control_lock().await?;
         self.ensure_open(&state)?;
         let index = index(&state, &request.id)?;
-        if state.registry.plugins[index].git_source != old.git_source
-            || state.registry.plugins[index].source_path != old.source_path
+        let old_registry = state.registry.clone();
+        let old = old_registry.plugins[index].clone();
+        if old.git_source != seen.git_source
+            || old.source_path != seen.source_path
+            || old.sha256 != seen.sha256
         {
             return Err(error(
                 PLUGIN_BUSY,
@@ -2698,6 +2680,39 @@ mod tests {
             .code,
             PLUGIN_CONFIG_CONFLICT
         );
+        host.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reload_keeps_changes_made_while_its_source_was_fetched() {
+        let root = tempfile::tempdir().unwrap();
+        let host = PluginHost::open(root.path().into(), HostOptions::default())
+            .await
+            .unwrap();
+        install_fixture(&host, root.path(), manifest("test.fetch", &[], &[])).await;
+        enabled(&host, "test.fetch", true).await.unwrap();
+        let seen = host.state.lock().await.registry.plugins[0].clone();
+        enabled(&host, "test.fetch", false).await.unwrap();
+        install_fixture(&host, root.path(), manifest("test.other", &[], &[])).await;
+
+        let mut updated = manifest("test.fetch", &[], &[]);
+        updated.version = "2.0.0".into();
+        let path = root.path().join(format!("fetched.{}", loader::extension()));
+        loader::register_fixture(&path, updated, fixture_api());
+        let request = || ReloadRequest {
+            id: "test.fetch".into(),
+            path: None,
+        };
+        let reloaded = host
+            .reload_prepared(request(), seen.clone(), None, path.clone())
+            .await
+            .unwrap();
+        assert_eq!(reloaded.manifest.version, "2.0.0");
+        assert!(!reloaded.desired_enabled);
+        assert_eq!(host.list().await.unwrap().plugins.len(), 2);
+        // That reload changed the source, so one prepared for the old source is too late.
+        let late = host.reload_prepared(request(), seen, None, path).await;
+        assert_eq!(late.unwrap_err().code, PLUGIN_BUSY);
         host.shutdown().await.unwrap();
     }
 

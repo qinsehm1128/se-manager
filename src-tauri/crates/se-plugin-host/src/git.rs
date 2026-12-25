@@ -1,31 +1,54 @@
 use se_plugin_protocol::{PluginError, PLUGIN_INVALID_REQUEST, PLUGIN_IO, PLUGIN_TIMEOUT};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
-use tokio::time::timeout;
+use tokio::process::{Child, Command};
 use uuid::Uuid;
 
-const MAX_CLONED_BYTES: u64 = 256 * 1024 * 1024;
+/// Everything a clone may take on disk, its `.git` directory included.
+const MAX_CLONED_BYTES: u64 = 512 * 1024 * 1024;
 const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn error(code: &str, message: impl Into<String>) -> PluginError {
     PluginError::new(code, message)
 }
 
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
+) -> Result<T, PluginError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| error(PLUGIN_IO, e.to_string()))?
+}
+
+/// Accepts https, ssh and `git@host:path` addresses that hold no secret: the
+/// address is logged, stored and visible in the arguments of the git process.
 pub(crate) fn validate_url(url: &str) -> Result<String, PluginError> {
     let value = url.trim();
-    let allowed = (value.starts_with("https://")
-        || value.starts_with("ssh://")
-        || (value.starts_with("git@") && value.contains(':')))
-        && !value.starts_with('-')
-        && !value.chars().any(char::is_whitespace)
-        && !value.contains("ext::")
-        && !value.contains("file://");
-    if !allowed {
+    let authority = |rest: &str| rest.split('/').next().unwrap_or_default().to_owned();
+    let plain = !value
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#'));
+    let allowed = if let Some(rest) = value.strip_prefix("https://") {
+        let authority = authority(rest);
+        !authority.is_empty() && !authority.contains('@')
+    } else if let Some(rest) = value.strip_prefix("ssh://") {
+        let authority = authority(rest);
+        let (user, host) = authority.rsplit_once('@').unwrap_or(("", &authority));
+        !user.contains(':') && !user.starts_with('-') && !host.is_empty() && !host.starts_with('-')
+    } else {
+        value
+            .strip_prefix("git@")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(host, path)| {
+                !host.is_empty() && !host.starts_with('-') && !path.is_empty()
+            })
+    };
+    if !plain || !allowed {
         return Err(error(
             PLUGIN_INVALID_REQUEST,
-            "git URL must use https or ssh",
+            "git URL must use https or ssh and hold no password, token or query",
         ));
     }
     Ok(value.to_owned())
@@ -44,113 +67,86 @@ pub(crate) fn validate_ref(reference: Option<&str>) -> Result<(), PluginError> {
     Ok(())
 }
 
-pub(crate) fn redact_source_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let end = rest.find('/').unwrap_or(rest.len());
-    match rest[..end].rfind('@') {
-        Some(at) => format!("{scheme}://***@{}", &rest[at + 1..]),
-        None => url.to_owned(),
-    }
-}
-
-pub(crate) fn sanitize_source_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let authority_end = rest.find('/').unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let authority = authority
-        .rsplit_once('@')
-        .map_or_else(|| authority.to_owned(), |(_, host)| host.to_owned());
-    format!("{scheme}://{}{}", authority, &rest[authority_end..])
-}
-
-fn directory_size(path: &Path) -> Result<u64, PluginError> {
+/// Bytes below `path`, counted until the limit is passed. Git removes temporary
+/// files while this runs, so an entry that vanishes counts as nothing.
+fn directory_size(path: &Path) -> u64 {
     let mut total: u64 = 0;
-    for entry in std::fs::read_dir(path).map_err(|e| error(PLUGIN_IO, e.to_string()))? {
-        let entry = entry.map_err(|e| error(PLUGIN_IO, e.to_string()))?;
-        let name = entry.file_name();
-        if name == ".git" || name == "node_modules" {
+    for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+        let Ok(metadata) = entry.metadata() else {
             continue;
-        }
-        let metadata = entry
-            .metadata()
-            .map_err(|e| error(PLUGIN_IO, e.to_string()))?;
-        if metadata.is_dir() {
-            total = total.saturating_add(directory_size(&entry.path())?);
-        } else if metadata.is_file() {
-            total = total.saturating_add(metadata.len());
-        }
-        if total > MAX_CLONED_BYTES {
-            return Err(error(
-                PLUGIN_INVALID_REQUEST,
-                "git repository exceeds size limit",
-            ));
-        }
-    }
-    Ok(total)
-}
-
-async fn cleanup(path: &Path) -> Result<(), PluginError> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(io_error) => Err(error(PLUGIN_IO, io_error.to_string())),
-    })
-    .await
-    .map_err(|join_error| {
-        error(
-            PLUGIN_IO,
-            format!("git source cleanup failed: {join_error}"),
-        )
-    })?
-}
-
-pub(crate) async fn cleanup_repository(path: &Path) -> Result<(), PluginError> {
-    cleanup(&repository_root(path)).await
-}
-
-pub(crate) struct CleanupGuard(Option<PathBuf>);
-
-impl CleanupGuard {
-    pub(crate) fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for CleanupGuard {
-    fn drop(&mut self) {
-        let Some(path) = self.0.take() else {
-            return;
         };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                if let Err(error) = cleanup(&path).await {
-                    log::warn!(target: "se_manager::plugin", "operation=plugin_git_source_cleanup_failed error={error}");
-                }
-            });
+        total = total.saturating_add(if metadata.is_dir() {
+            directory_size(&entry.path())
         } else {
-            match fs::remove_dir_all(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => log::warn!(
-                    target: "se_manager::plugin",
-                    "operation=plugin_git_source_cleanup_failed error={error}"
-                ),
-            }
+            metadata.len()
+        });
+        if total > MAX_CLONED_BYTES {
+            break;
+        }
+    }
+    total
+}
+
+fn remove(path: &Path) -> Result<(), PluginError> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(error(PLUGIN_IO, e.to_string())),
+        _ => Ok(()),
+    }
+}
+
+fn remove_or_warn(path: &Path) {
+    if let Err(error) = remove(path) {
+        log::warn!(target: "se_manager::plugin", "operation=plugin_git_source_cleanup_failed error={error}");
+    }
+}
+
+/// The directory created for one clone, removed when dropped. It is only ever
+/// this exact directory: looking upwards for a `.git` could find, and delete,
+/// a repository that the plugin directory happens to be in.
+#[derive(Debug)]
+pub(crate) struct CloneDir {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl CloneDir {
+    fn create(root: &Path) -> Result<Self, PluginError> {
+        let parent = root.join("git-sources");
+        fs::create_dir_all(&parent).map_err(|e| error(PLUGIN_IO, e.to_string()))?;
+        let path = parent.join(format!("{}-repo", Uuid::new_v4()));
+        fs::create_dir(&path).map_err(|e| error(PLUGIN_IO, e.to_string()))?;
+        Ok(Self { path, armed: true })
+    }
+
+    pub(crate) async fn remove(mut self) {
+        let path = self.path.clone();
+        // Leftovers of a failure are removed at the next start.
+        if let Err(error) = blocking(move || remove(&path)).await {
+            log::warn!(target: "se_manager::plugin", "operation=plugin_git_source_cleanup_failed error={error}");
+        }
+        self.armed = false;
+    }
+}
+
+impl Drop for CloneDir {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let path = std::mem::take(&mut self.path);
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => drop(handle.spawn_blocking(move || remove_or_warn(&path))),
+            Err(_) => remove_or_warn(&path),
         }
     }
 }
 
-pub(crate) fn cleanup_guard(path: &Path) -> CleanupGuard {
-    CleanupGuard(Some(repository_root(path)))
-}
-
-pub(crate) async fn cleanup_stale_sources(root: &Path) -> Result<(), PluginError> {
-    cleanup(&root.join("git-sources")).await
+/// Clones that an earlier run left behind.
+pub(crate) async fn cleanup_stale_sources(root: &Path) {
+    let sources = root.join("git-sources");
+    if let Err(error) = blocking(move || remove(&sources)).await {
+        log::warn!(target: "se_manager::plugin", "operation=plugin_git_source_cleanup_failed error={error}");
+    }
 }
 
 fn find_plugin_source(root: &Path) -> Result<PathBuf, PluginError> {
@@ -240,13 +236,6 @@ pub(crate) fn plugin_source(root: &Path) -> Result<PathBuf, PluginError> {
     find_plugin_source(root)
 }
 
-pub(crate) fn repository_root(source: &Path) -> PathBuf {
-    source
-        .ancestors()
-        .find(|path| path.join(".git").exists())
-        .map_or_else(|| source.to_path_buf(), Path::to_path_buf)
-}
-
 pub(crate) fn directory_fingerprint(path: &Path) -> Result<u64, PluginError> {
     let artifact = if path.is_dir() {
         find_plugin_source(path)?
@@ -262,11 +251,18 @@ pub(crate) fn directory_fingerprint(path: &Path) -> Result<u64, PluginError> {
     Ok(metadata.len().wrapping_mul(31).wrapping_add(modified))
 }
 
+#[derive(Debug)]
+pub(crate) struct Checkout {
+    pub(crate) dir: CloneDir,
+    pub(crate) artifact: PathBuf,
+    pub(crate) commit: String,
+}
+
 pub(crate) async fn clone(
     root: &Path,
     url: &str,
     reference: Option<&str>,
-) -> Result<(PathBuf, String), PluginError> {
+) -> Result<Checkout, PluginError> {
     let url = validate_url(url)?;
     validate_ref(reference)?;
     clone_validated(root, &url, reference, "https:ssh", CLONE_TIMEOUT).await
@@ -278,140 +274,222 @@ async fn clone_validated(
     reference: Option<&str>,
     allowed_protocols: &str,
     clone_timeout: Duration,
-) -> Result<(PathBuf, String), PluginError> {
-    let parent = root.join("git-sources");
-    tokio::task::spawn_blocking({
-        let parent = parent.clone();
-        move || fs::create_dir_all(parent).map_err(|e| error(PLUGIN_IO, e.to_string()))
-    })
-    .await
-    .map_err(|e| error(PLUGIN_IO, e.to_string()))??;
-    let destination = parent.join(format!("{}-{}", Uuid::new_v4(), "repo"));
-    let mut cleanup_guard = cleanup_guard(&destination);
+) -> Result<Checkout, PluginError> {
+    let root = root.to_path_buf();
+    let dir = blocking(move || CloneDir::create(&root)).await?;
+    match fill(&dir.path, url, reference, allowed_protocols, clone_timeout).await {
+        Ok((artifact, commit)) => Ok(Checkout {
+            dir,
+            artifact,
+            commit,
+        }),
+        Err(error) => {
+            log::warn!(target: "se_manager::plugin", "operation=plugin_git_clone_finish result={}", error.code);
+            dir.remove().await;
+            Err(error)
+        }
+    }
+}
+
+fn git() -> Command {
     let mut command = Command::new("git");
     command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // Set when the app was started from a git hook; they point at another repository.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        command.env_remove(name);
+    }
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    command
+}
+
+async fn stop(child: &mut Child) {
+    if let Err(error) = child.kill().await {
+        log::warn!(target: "se_manager::plugin", "operation=plugin_git_clone_kill_failed error={error}");
+    }
+}
+
+async fn check_size(dir: &Path) -> Result<(), PluginError> {
+    let dir = dir.to_path_buf();
+    blocking(move || {
+        if directory_size(&dir) > MAX_CLONED_BYTES {
+            return Err(error(
+                PLUGIN_INVALID_REQUEST,
+                "git repository exceeds size limit",
+            ));
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn fill(
+    dir: &Path,
+    url: &str,
+    reference: Option<&str>,
+    allowed_protocols: &str,
+    clone_timeout: Duration,
+) -> Result<(PathBuf, String), PluginError> {
+    let mut command = git();
+    command
         .arg("-c")
-        .arg(if cfg!(target_os = "windows") {
+        .arg(if cfg!(windows) {
             "core.hooksPath=NUL"
         } else {
             "core.hooksPath=/dev/null"
         })
-        .arg("clone")
-        .arg("--depth")
-        .arg("1")
-        .arg("--no-tags")
-        .arg("--no-recurse-submodules")
-        .arg("--quiet");
+        .args(["clone", "--depth", "1", "--no-tags"])
+        .args(["--no-recurse-submodules", "--quiet"]);
     if let Some(reference) = reference {
         command.arg("--branch").arg(reference);
     }
     command
         .arg("--")
-        .arg(&url)
-        .arg(&destination)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg(url)
+        .arg(dir)
         .env("GIT_ALLOW_PROTOCOL", allowed_protocols)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
+        .stdout(Stdio::null());
     log::info!(
-        "operation=plugin_git_clone_start url={} ref={}",
-        redact_source_url(&url),
+        target: "se_manager::plugin",
+        "operation=plugin_git_clone_start url={url} ref={}",
         reference.unwrap_or("default")
     );
-    let mut child = command
-        .spawn()
-        .map_err(|e| error(PLUGIN_IO, format!("git clone failed: {e}")))?;
-    let status = match timeout(clone_timeout, child.wait()).await {
-        Ok(status) => status.map_err(|e| error(PLUGIN_IO, format!("git clone failed: {e}")))?,
-        Err(_) => {
-            if let Err(error) = child.kill().await {
-                log::warn!(target: "se_manager::plugin", "operation=plugin_git_clone_kill_failed error={error}");
+    let failed = |e: std::io::Error| error(PLUGIN_IO, format!("git clone failed: {e}"));
+    let mut child = command.spawn().map_err(failed)?;
+    let deadline = tokio::time::Instant::now() + clone_timeout;
+    let mut check = tokio::time::interval(Duration::from_secs(1));
+    let status = loop {
+        tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => {
+                stop(&mut child).await;
+                return Err(error(PLUGIN_TIMEOUT, "git clone timed out"));
             }
-            if let Err(error) = child.wait().await {
-                log::warn!(target: "se_manager::plugin", "operation=plugin_git_clone_wait_failed error={error}");
+            status = child.wait() => break status.map_err(failed)?,
+            _ = check.tick() => {
+                if let Err(error) = check_size(dir).await {
+                    stop(&mut child).await;
+                    return Err(error);
+                }
             }
-            cleanup(&destination).await?;
-            return Err(error(PLUGIN_TIMEOUT, "git clone timed out"));
         }
     };
     if !status.success() {
-        cleanup(&destination).await?;
         return Err(error(
             PLUGIN_IO,
             "git clone failed; check the repository URL and configured Git credentials",
         ));
     }
-    let checked = tokio::task::spawn_blocking({
-        let destination = destination.clone();
-        move || {
-            if directory_size(&destination)? > MAX_CLONED_BYTES {
-                return Err(error(
-                    PLUGIN_INVALID_REQUEST,
-                    "git repository exceeds size limit",
-                ));
-            }
-            find_plugin_source(&destination)
-        }
-    })
-    .await
-    .map_err(|e| error(PLUGIN_IO, e.to_string()))?;
-    let checked = match checked {
-        Ok(path) => path,
-        Err(error) => {
-            cleanup(&destination).await?;
-            return Err(error);
-        }
-    };
-    if !checked.exists() {
-        cleanup(&destination).await?;
-        return Err(error(
-            PLUGIN_INVALID_REQUEST,
-            "git repository exceeds size limit",
-        ));
-    }
-    let commit = Command::new("git")
+    check_size(dir).await?;
+    let source = dir.to_path_buf();
+    let artifact = blocking(move || find_plugin_source(&source)).await?;
+    let commit = git()
         .args(["rev-parse", "HEAD"])
-        .current_dir(&destination)
+        .current_dir(dir)
         .output()
         .await
         .map_err(|e| error(PLUGIN_IO, format!("cannot read git commit: {e}")))?;
     if !commit.status.success() {
-        cleanup(&destination).await?;
         return Err(error(PLUGIN_IO, "cannot read git commit"));
     }
     let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
-    log::info!("operation=plugin_git_clone_finish result=ok");
-    cleanup_guard.disarm();
-    Ok((checked, commit))
+    log::info!(target: "se_manager::plugin", "operation=plugin_git_clone_finish result=ok");
+    Ok((artifact, commit))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn commit(repository: &Path, name: &str) {
+        fs::write(repository.join(name), name).unwrap();
+        let author = [
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+        ];
+        for args in [
+            vec!["init", "--quiet"],
+            vec!["add", name],
+            [&author[..], &["commit", "--quiet", "-m", name]].concat(),
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repository)
+                .status();
+            assert!(status.unwrap().success());
+        }
+    }
+
     #[test]
-    fn accepts_only_https_and_ssh_and_redacts_credentials() {
-        assert!(validate_url("https://example.invalid/a.git").is_ok());
-        assert!(validate_url("ssh://git@example.invalid/a.git").is_ok());
-        assert!(validate_url("git@example.invalid:a.git").is_ok());
+    fn accepts_only_https_and_ssh_without_secrets() {
+        for value in [
+            "https://example.invalid/a.git",
+            "ssh://git@example.invalid/a.git",
+            "ssh://example.invalid:2222/a.git",
+            "git@example.invalid:a.git",
+        ] {
+            assert_eq!(validate_url(value).unwrap(), value);
+        }
         for value in [
             "/tmp/repo",
             "file:///tmp/repo",
             "ext::sh -c x",
             "--upload-pack=x",
             "http://example.invalid/a",
+            "https://",
+            "https://token@example.invalid/a",
+            "https://user:secret@example.invalid/a",
+            "https://example.invalid/a?access_token=secret",
+            "https://example.invalid/a#secret",
+            "ssh://git:secret@example.invalid/a",
+            "ssh://-oProxyCommand=x/a",
+            "git@-oProxyCommand=x:a",
         ] {
-            assert!(validate_url(value).is_err());
+            let error = validate_url(value).unwrap_err();
+            assert!(!error.message.contains("secret"), "{value}");
         }
-        assert_eq!(
-            redact_source_url("https://user:secret@example.invalid/a"),
-            "https://***@example.invalid/a"
-        );
-        assert_eq!(
-            sanitize_source_url("https://user:secret@example.invalid/a"),
-            "https://example.invalid/a"
-        );
+    }
+
+    #[test]
+    fn the_size_limit_counts_every_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [".git", "node_modules", "src"] {
+            fs::create_dir(root.path().join(name)).unwrap();
+            fs::write(root.path().join(name).join("file"), [0; 10]).unwrap();
+        }
+        assert_eq!(directory_size(root.path()), 30);
+    }
+
+    #[tokio::test]
+    async fn cleanup_never_touches_a_repository_around_the_plugins() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join(".git")).unwrap();
+        fs::write(home.path().join("keep.txt"), b"mine").unwrap();
+        let root = home.path().join("plugins");
+        let missing = "file:///does/not/exist";
+        let failed = clone_validated(&root, missing, None, "file", Duration::from_secs(10)).await;
+        assert!(failed.is_err());
+        // A cancelled clone has nothing but the guard to clean up after it.
+        let cancelled = CloneDir::create(&root).unwrap();
+        let path = cancelled.path.clone();
+        drop(cancelled);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(root.join("git-sources").is_dir());
+        assert!(home.path().join(".git").is_dir());
+        assert_eq!(fs::read(home.path().join("keep.txt")).unwrap(), b"mine");
     }
 
     #[test]
@@ -453,70 +531,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clones_after_validation_records_commit_and_cleans_source() {
+    async fn clones_record_the_commit_and_remove_their_directory() {
         let repository = tempfile::tempdir().unwrap();
-        std::process::Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(repository.path())
-            .status()
-            .unwrap();
-        fs::write(repository.path().join("plugin.seplugin"), b"fixture").unwrap();
-        std::process::Command::new("git")
-            .args(["add", "plugin.seplugin"])
-            .current_dir(repository.path())
-            .status()
-            .unwrap();
-        std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "user.name=Plugin Test",
-                "commit",
-                "--quiet",
-                "-m",
-                "fixture",
-            ])
-            .current_dir(repository.path())
-            .status()
-            .unwrap();
+        commit(repository.path(), "plugin.seplugin");
         let root = tempfile::tempdir().unwrap();
         let url = format!("file://{}", repository.path().display());
-        let (source, commit) =
-            clone_validated(root.path(), &url, None, "file", Duration::from_secs(10))
-                .await
-                .unwrap();
-        assert_eq!(commit.len(), 40);
-        assert!(source.ends_with("plugin.seplugin"));
-        let clone_root = repository_root(&source);
-        cleanup_repository(&source).await.unwrap();
-        assert!(!clone_root.exists());
-        fs::write(repository.path().join("updated.txt"), b"second commit").unwrap();
-        std::process::Command::new("git")
-            .args(["add", "updated.txt"])
-            .current_dir(repository.path())
-            .status()
-            .unwrap();
-        std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "user.name=Plugin Test",
-                "commit",
-                "--quiet",
-                "-m",
-                "updated fixture",
-            ])
-            .current_dir(repository.path())
-            .status()
-            .unwrap();
-        let (_, updated_commit) =
-            clone_validated(root.path(), &url, None, "file", Duration::from_secs(10))
-                .await
-                .unwrap();
-        assert_ne!(commit, updated_commit);
-        cleanup(&root.path().join("git-sources")).await.unwrap();
+        let clone = || clone_validated(root.path(), &url, None, "file", Duration::from_secs(10));
+        let first = clone().await.unwrap();
+        assert_eq!(first.commit.len(), 40);
+        assert_eq!(first.artifact, first.dir.path.join("plugin.seplugin"));
+        let path = first.dir.path.clone();
+        first.dir.remove().await;
+        assert!(!path.exists());
+        commit(repository.path(), "updated.txt");
+        let second = clone().await.unwrap();
+        assert_ne!(first.commit, second.commit);
+        second.dir.remove().await;
     }
 
     #[tokio::test]
