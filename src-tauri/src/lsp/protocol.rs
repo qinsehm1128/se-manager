@@ -44,6 +44,9 @@ pub(super) struct Peer {
     reader: tokio::task::JoinHandle<()>,
     pub incremental: bool,
     pub pull: bool,
+    /// npm starts servers through a `.cmd` file, so the child is only a wrapper.
+    #[cfg(windows)]
+    _job: Option<crate::pty::windows::KillOnCloseJob>,
 }
 
 impl Drop for Peer {
@@ -78,6 +81,11 @@ impl Peer {
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let mut child = cmd.spawn().map_err(|_| "LSP_SPAWN_FAILED")?;
+        #[cfg(windows)]
+        let job = child.raw_handle().and_then(|process| {
+            // SAFETY: the child was just started and keeps this handle open.
+            unsafe { crate::pty::windows::KillOnCloseJob::assign(process) }
+        });
         let input = child.stdin.take().ok_or("LSP_STDIN")?;
         let mut stdout = BufReader::new(child.stdout.take().ok_or("LSP_STDOUT")?);
         let (tx, output) = mpsc::channel(8);
@@ -95,6 +103,8 @@ impl Peer {
             reader,
             incremental: false,
             pull: program.pull,
+            #[cfg(windows)]
+            _job: job,
         })
     }
 

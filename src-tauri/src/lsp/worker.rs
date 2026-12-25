@@ -56,22 +56,32 @@ struct Session {
     pulls: HashMap<u64, (String, u64)>,
     serial: u64,
     ready: bool,
+    idle: Arc<AtomicBool>,
 }
 
 pub(super) fn start(launch: Launch) -> Worker {
     let (tx, mut rx) = mpsc::channel(32);
     let (stop, stopped) = oneshot::channel();
+    let idle = Arc::new(AtomicBool::new(false));
+    let session = Session {
+        idle: idle.clone(),
+        ..Session::default()
+    };
     let task = tokio::spawn(async move {
         tokio::select! {
             _ = stopped => {},
-            _ = supervise(launch, &mut rx) => {},
+            _ = supervise(launch, session, &mut rx) => {},
         }
     });
-    Worker { tx, stop, task }
+    Worker {
+        tx,
+        stop,
+        task,
+        idle,
+    }
 }
 
-async fn supervise(launch: Launch, rx: &mut mpsc::Receiver<Job>) {
-    let mut session = Session::default();
+async fn supervise(launch: Launch, mut session: Session, rx: &mut mpsc::Receiver<Job>) {
     let mut programs = launch.programs.iter().peekable();
     let mut attempt = 0;
     while let Some(program) = programs.peek() {
@@ -146,6 +156,7 @@ impl Session {
                     if job.reply.is_closed() { continue; }
                     idle = Instant::now() + IDLE;
                     self.handle(&mut peer,launch.language,job).await?;
+                    self.idle.store(self.docs.is_empty(), Ordering::Relaxed);
                 }
                 _ = tokio::time::sleep_until(next) => {
                     if Instant::now() >= idle { return Ok(()); }

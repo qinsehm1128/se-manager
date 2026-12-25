@@ -9,7 +9,10 @@ use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock,
+    },
     time::Duration,
 };
 use tauri::Emitter;
@@ -243,10 +246,29 @@ struct Worker {
     tx: mpsc::Sender<Job>,
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
+    /// Set while none of its files is open.
+    idle: Arc<AtomicBool>,
 }
+
+const MAX_WORKERS: usize = 24;
 
 type Workers = HashMap<(PathBuf, &'static str), Worker>;
 static WORKERS: LazyLock<Mutex<Workers>> = LazyLock::new(Mutex::default);
+
+/// A server without open files gives its place to a project that needs one.
+fn make_room(workers: &mut Workers) -> Result<()> {
+    if workers.len() < MAX_WORKERS {
+        return Ok(());
+    }
+    let idle = workers
+        .iter()
+        .find(|(_, w)| w.idle.load(Ordering::Relaxed))
+        .map(|(key, _)| key.clone())
+        .ok_or("LSP_BUSY")?;
+    // Dropping the worker closes its stop channel, which ends the task.
+    workers.remove(&idle);
+    Ok(())
+}
 
 pub async fn shutdown() {
     let workers = std::mem::take(&mut *WORKERS.lock());
@@ -284,7 +306,7 @@ async fn dispatch(
         return Err("INVALID_LSP_REQUEST");
     }
     let (tx, rx) = oneshot::channel();
-    let (sender, job) = tokio::task::spawn_blocking(move || {
+    let (sender, job) = tokio::task::spawn_blocking(move || -> Result<_> {
         let (root, uri) = validate(&req, &registry, default.as_deref())?;
         let key = (root.clone(), server.language);
         let running = WORKERS
@@ -311,9 +333,7 @@ async fn dispatch(
             {
                 return Ok((None, None));
             }
-            if workers.len() >= 24 {
-                return Err("LSP_BUSY");
-            }
+            make_room(&mut workers)?;
             workers.insert(key.clone(), worker::start(launch));
         }
         Ok((

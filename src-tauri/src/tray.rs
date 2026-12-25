@@ -126,6 +126,8 @@ impl TrayStatusCoordinator {
         if inner.applied.as_ref() == Some(&inner.latest) {
             return None;
         }
+        // Until this one is applied, even a return to the old status needs a refresh.
+        inner.applied = None;
         Some(inner.latest.clone())
     }
 
@@ -194,9 +196,7 @@ fn format_overflow_label(is_zh: bool, hidden_count: usize) -> String {
 
 fn is_valid_id(id: &str) -> bool {
     let trimmed = id.trim();
-    !trimmed.is_empty()
-        && trimmed.len() <= MAX_ID_BYTES
-        && !trimmed.chars().any(char::is_control)
+    !trimmed.is_empty() && trimmed.len() <= MAX_ID_BYTES && !trimmed.chars().any(char::is_control)
 }
 
 /// Normalize, sanitize, deduplicate, and scope-check a tray status snapshot.
@@ -412,10 +412,16 @@ pub fn build_tray_menu<R: tauri::Runtime>(
     labels: &TrayMenuLabels,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
     let snapshot = global_coordinator().latest_snapshot();
-    let plan = plan_tray_menu(&snapshot, labels);
-    let menu = build_tauri_menu_from_plan(app, &plan)?;
-    global_coordinator().mark_applied(snapshot, plan.jump_targets);
-    Ok(menu)
+    build_tauri_menu_from_plan(app, &plan_tray_menu(&snapshot, labels))
+}
+
+/// Rebuild the visible tray menu, for example in another language.
+#[cfg(desktop)]
+pub fn refresh_tray_menu<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    labels: &TrayMenuLabels,
+) -> Result<(), String> {
+    apply_snapshot_to_tray(app, global_coordinator().latest_snapshot(), labels)
 }
 
 #[cfg(desktop)]
@@ -513,14 +519,25 @@ pub fn update_tray_status(
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(TRAY_REFRESH_COALESCE_MS)).await;
-                    if let Some(pending) = global_coordinator().take_pending_for_apply() {
+                    let app = app_handle.clone();
+                    // The language switch runs there too, so refreshes never overlap.
+                    let scheduled = app_handle.run_on_main_thread(move || {
+                        let Some(pending) = global_coordinator().take_pending_for_apply() else {
+                            return;
+                        };
                         let labels = crate::current_tray_labels();
-                        if let Err(error) = apply_snapshot_to_tray(&app_handle, pending, &labels) {
+                        if let Err(error) = apply_snapshot_to_tray(&app, pending, &labels) {
                             log::warn!(
                                 target: "se_manager::tray",
                                 "coalesced tray refresh failed: {error}"
                             );
                         }
+                    });
+                    if let Err(error) = scheduled {
+                        log::warn!(
+                            target: "se_manager::tray",
+                            "tray refresh could not be scheduled: {error}"
+                        );
                     }
                 });
                 Ok(true)
@@ -740,5 +757,24 @@ mod tests {
             Some("t-2".to_string())
         );
         assert!(coord.resolve_jump_target("tray-jump:needs:99").is_none());
+    }
+
+    #[test]
+    fn a_status_that_returns_while_another_is_applied_is_shown_again() {
+        let coord = TrayStatusCoordinator::new();
+        let first = TrayStatusSnapshot {
+            needs_you: vec![entry("t-1", Some("p-1"), "Agent 1")],
+            working: Vec::new(),
+        };
+        let second = TrayStatusSnapshot::default();
+        assert_eq!(coord.stage_update(first.clone()), CoalesceAction::Schedule);
+        assert_eq!(coord.take_pending_for_apply(), Some(first.clone()));
+        coord.mark_applied(first.clone(), HashMap::new());
+
+        assert_eq!(coord.stage_update(second.clone()), CoalesceAction::Schedule);
+        assert_eq!(coord.take_pending_for_apply(), Some(second.clone()));
+        assert_eq!(coord.stage_update(first.clone()), CoalesceAction::Schedule);
+        coord.mark_applied(second, HashMap::new());
+        assert_eq!(coord.take_pending_for_apply(), Some(first));
     }
 }

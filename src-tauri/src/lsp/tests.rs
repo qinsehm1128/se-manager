@@ -309,3 +309,37 @@ fn accepts_a_worktree_inside_a_project_as_root() {
     std::fs::write(tree.join(".git"), "gitdir: elsewhere").unwrap();
     assert!(validate(&req, &reg, Some(temp.path())).is_ok());
 }
+
+#[tokio::test]
+async fn closing_the_last_file_marks_a_server_idle() {
+    let fake = Fake::start().await;
+    fake.query(Action::Sync, "one", 1).await.unwrap();
+    fake.query(Action::Diagnostics, "", 1).await.unwrap();
+    assert!(!fake.worker.idle.load(Ordering::Relaxed));
+    fake.query(Action::Close, "", 1).await.unwrap();
+    // The reply to a second request proves that the first one is finished.
+    fake.query(Action::Diagnostics, "", 1).await.unwrap();
+    assert!(fake.worker.idle.load(Ordering::Relaxed));
+    fake.stop().await;
+}
+
+#[tokio::test]
+async fn a_full_registry_gives_up_only_a_server_without_open_files() {
+    let mut workers = Workers::new();
+    for index in 0..MAX_WORKERS {
+        assert!(make_room(&mut workers).is_ok());
+        let worker = worker::start(Launch {
+            root: PathBuf::new(),
+            language: "rust",
+            programs: Vec::new(),
+            search: OsString::new(),
+        });
+        workers.insert((PathBuf::from(index.to_string()), "rust"), worker);
+    }
+    assert_eq!(make_room(&mut workers), Err("LSP_BUSY"));
+    let key = (PathBuf::from("7"), "rust");
+    workers[&key].idle.store(true, Ordering::Relaxed);
+    assert!(make_room(&mut workers).is_ok());
+    assert_eq!(workers.len(), MAX_WORKERS - 1);
+    assert!(!workers.contains_key(&key));
+}

@@ -2226,7 +2226,7 @@ export class HostEventSubscriptionManager {
     )
   }
 
-  /** Host events carry ids only: never notification text, output or key data. */
+  /** Host events name what happened and where: never notification text, output or key data. */
   private listenToHost(): void {
     const stops = [
       terminalApi.onLongCommandFinished?.((terminalId, exitCode, durationMs) => {

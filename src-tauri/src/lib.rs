@@ -913,19 +913,11 @@ fn set_native_ui_language(app: tauri::AppHandle, language: String) -> Result<(),
 
     #[cfg(desktop)]
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let menu = build_tray_menu(&app).map_err(|error| {
+        tray::refresh_tray_menu(&app, &current_tray_labels()).inspect_err(|error| {
             log::error!(
-                "[native-ui] build_tray_menu failed for language={}: {error}",
+                "[native-ui] tray refresh failed for language={}: {error}",
                 language
             );
-            error.to_string()
-        })?;
-        tray.set_menu(Some(menu)).map_err(|error| {
-            log::error!(
-                "[native-ui] tray.set_menu failed for language={}: {error}",
-                language
-            );
-            error.to_string()
         })?;
         let _ = tray.set_tooltip(Some("Se Manager"));
     }

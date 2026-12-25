@@ -266,6 +266,40 @@ unsafe fn create_kill_on_close_job(process: *mut c_void) -> *mut c_void {
     job
 }
 
+/// Ends a process and everything it started when dropped.
+#[cfg(target_os = "windows")]
+pub struct KillOnCloseJob(*mut c_void);
+
+// SAFETY: a job handle belongs to the process; any thread may use and close it.
+#[cfg(target_os = "windows")]
+unsafe impl Send for KillOnCloseJob {}
+
+#[cfg(target_os = "windows")]
+impl KillOnCloseJob {
+    /// Returns `None`, after logging why, when the process cannot be tracked.
+    ///
+    /// # Safety
+    /// `process` must be an open process handle.
+    pub unsafe fn assign(process: std::os::windows::io::RawHandle) -> Option<Self> {
+        // SAFETY: the caller guarantees a valid process handle.
+        let job = unsafe { create_kill_on_close_job(process.cast()) };
+        (!job.is_null()).then_some(Self(job))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        // SAFETY: the handle is owned by this value and closed only here.
+        if unsafe { winapi::um::handleapi::CloseHandle(self.0) } == 0 {
+            log::warn!(
+                "closing a job object failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+}
+
 /// Spawn a command using Windows ConPTY with proper flags to hide console window
 ///
 /// This function uses the Windows ConPTY API directly to spawn processes
