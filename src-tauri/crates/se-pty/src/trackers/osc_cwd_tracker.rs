@@ -382,14 +382,25 @@ mod tests {
         }
     }
 
+    /// Only directories that exist are reported.
+    fn directory(name: &str) -> (tempfile::TempDir, String) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join(name);
+        std::fs::create_dir(&path).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        (root, path)
+    }
+
     #[tokio::test]
     async fn tracker_folds_local_reports_into_the_cwd_tracker_and_emits_once() {
         let (mut tracker, cwd, mut rx) = tracker();
-        tracker.observe(b"\x1b]7;file://localhost/tmp\x07");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp"));
-        assert_eq!(cwd.get_cwd("term-1").as_deref(), Some("/tmp"));
+        let (_root, dir) = directory("proj");
+        let report = format!("\x1b]7;file://localhost{dir}\x07");
+        tracker.observe(report.as_bytes());
+        assert_eq!(next_cwd(&mut rx), Some(dir.clone()));
+        assert_eq!(cwd.get_cwd("term-1"), Some(dir));
         // Repeated identical report: state refreshed, no second event.
-        tracker.observe(b"\x1b]7;file://localhost/tmp\x07");
+        tracker.observe(report.as_bytes());
         assert_eq!(next_cwd(&mut rx), None);
         assert!(cwd.osc_trusted("term-1"));
     }
@@ -414,19 +425,22 @@ mod tests {
     #[tokio::test]
     async fn tracker_reassembles_a_report_split_across_chunks() {
         let (mut tracker, _, mut rx) = tracker();
+        let (_root, dir) = directory("a b");
         tracker.observe(b"\x1b]7;file://localh");
         assert_eq!(next_cwd(&mut rx), None);
-        tracker.observe(b"ost/tmp\x1b\\");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp"));
+        tracker.observe(format!("ost{}\x1b\\", dir.replace(' ', "%20")).as_bytes());
+        assert_eq!(next_cwd(&mut rx), Some(dir));
     }
 
     #[tokio::test]
     async fn tracker_reassembles_a_split_percent_escape() {
         let (mut tracker, _, mut rx) = tracker();
-        tracker.observe(b"\x1b]7;file:///tmp");
+        let (_root, dir) = directory("a b");
+        let start = dir.strip_suffix(" b").unwrap();
+        tracker.observe(format!("\x1b]7;file://{start}%2").as_bytes());
         assert_eq!(next_cwd(&mut rx), None);
-        tracker.observe(b"\x07");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp"));
+        tracker.observe(b"0b\x07");
+        assert_eq!(next_cwd(&mut rx), Some(dir));
     }
 
     #[tokio::test]

@@ -6,24 +6,23 @@ import { useProjectStore } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
+/** Mouse reports are user input, but their coordinates only fit the terminal they came from. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences start with ESC.
+const MOUSE_REPORT = /^(?:\x1b\[(?:M[\s\S]{3}|<[\d;]+[Mm]))+$/
+
 /**
- * What a terminal sends by itself: answers to queries (device attributes, cursor
- * position, modes, colors), focus changes and mouse reports. They describe one
- * terminal; any other would receive them as typed text.
+ * What a terminal sends by itself: focus changes and answers to queries, possibly
+ * several at once. Only a guess, for input whose origin xterm does not tell.
  */
 const TERMINAL_REPORT =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences start with ESC.
-  /\x1b(?:\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*(?:[ -/]*[@-~])|\d+(?:;\d+)*(?:c|n|R|t|\$y))|[\]P][\s\S]*)/
+  /^(?:\x1b\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*[ -/]*[@-~]|\d+(?:;\d+)*(?:c|n|R|t|\$y))|\x1b[\]P][\s\S]+)+$/
 
 export function isTerminalReport(data: string): boolean {
-  // xterm emits one bracketed-paste event as a single onData value. Its body is
-  // user input even when the pasted text happens to contain a report-shaped
-  // escape sequence.
-  if (data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')) return false
   return TERMINAL_REPORT.test(data)
 }
 
-export type TerminalInputOrigin = 'user' | 'terminal'
+export type TerminalInputOrigin = 'user' | 'terminal' | 'unknown'
 
 /**
  * Send terminal keyboard input or paste data to the focused PTY, or fan it out
@@ -35,13 +34,11 @@ export type TerminalInputOrigin = 'user' | 'terminal'
 export async function writeTerminalInput(
   sourcePtyId: string,
   data: string,
-  origin: TerminalInputOrigin = 'user'
+  origin: TerminalInputOrigin = 'unknown'
 ): Promise<IpcResult<void>> {
-  if (
-    !useBroadcastInputStore.getState().enabled ||
-    origin === 'terminal' ||
-    isTerminalReport(data)
-  ) {
+  const staysHere =
+    origin === 'user' ? MOUSE_REPORT.test(data) : origin === 'terminal' || isTerminalReport(data)
+  if (staysHere || !useBroadcastInputStore.getState().enabled) {
     return terminalApi.write(sourcePtyId, data)
   }
 

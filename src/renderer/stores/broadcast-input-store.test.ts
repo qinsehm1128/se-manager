@@ -139,6 +139,20 @@ describe('broadcast-input-store & writeTerminalInput', () => {
     expect(mockTerminalWrite.mock.calls).toEqual([['pty-1', merged]])
   })
 
+  it('trusts the origin that xterm tells over the shape of the data', async () => {
+    useBroadcastInputStore.getState().setEnabled(true)
+    // Ctrl+F3 looks like a cursor report, Alt+] like the start of an OSC answer.
+    for (const key of ['\x1b[1;5R', '\x1b]', 'see \x1b[0n']) {
+      mockTerminalWrite.mockClear()
+      await writeTerminalInput('pty-1', key, 'user')
+      expect(mockTerminalWrite).toHaveBeenCalledWith('pty-2', key)
+    }
+    mockTerminalWrite.mockClear()
+    await writeTerminalInput('pty-1', '\x1b[<0;10;5M', 'user')
+    await writeTerminalInput('pty-1', 'an answer of unknown shape', 'terminal')
+    expect(mockTerminalWrite.mock.calls.map(([ptyId]) => ptyId)).toEqual(['pty-1', 'pty-1'])
+  })
+
   it('still treats keys and pastes as input', () => {
     for (const key of [
       '\x1b',
