@@ -245,7 +245,7 @@ jobs:
     name: Rust Checks
     if: github.event.action != 'edited'
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -311,9 +311,19 @@ jobs:
       - name: Legacy brand residue gate
         run: bash scripts/check-brand-residue.sh
 
+      # Builds the real plugin packages that the plugin tests below load.
+      - name: Plugin end-to-end tests
+        run: bash scripts/test-plugins.sh
+
+      # The catalog_50000 tests assert wall-clock limits, so they run alone
+      # instead of competing with the rest of the suite for the runner's cores.
       - name: Cargo test
         working-directory: src-tauri
-        run: cargo test --locked
+        env:
+          SE_PLUGIN_TEST_ARTIFACTS: ${{ github.workspace }}/src-tauri/target/plugin-test-artifacts
+        run: |
+          cargo test --locked --no-fail-fast --features se-manager/mcp-test-fixture -- --skip catalog_50000
+          cargo test --locked -p se-agent-session --lib catalog_50000 -- --test-threads=1
 
       - name: Cargo clippy
         working-directory: src-tauri
@@ -411,7 +421,7 @@ jobs:
     name: Rust Windows Smoke Check
     if: github.event.action != 'edited'
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
