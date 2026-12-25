@@ -107,6 +107,7 @@ import {
   useOrphanDetectionTimeout,
   useResumeAgentSessionsOnRestore,
   useSidebarFontSize,
+  useTabBarPosition,
   useTerminalBufferSize,
   useTerminalFileOpenTarget,
   useTerminalFontFamily,
@@ -150,6 +151,7 @@ import {
   SIDEBAR_FONT_SIZE_MAX,
   SIDEBAR_FONT_SIZE_MIN,
   SYMBOL_FONT_OPTIONS,
+  type TabBarPosition,
   TERMINAL_RENDERER_OPTIONS,
   UI_CONTRAST_MAX,
   UI_CONTRAST_MIN,
@@ -314,6 +316,23 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'appearance.floatingBallGlow',
     descriptionKey: 'appearance.floatingBallGlowHint',
     keywords: ['floating ball', 'glow', 'brightness', 'orb', '悬浮球', '发光', '亮度']
+  },
+  {
+    categoryId: 'appearance',
+    labelKey: 'appearance.tabBarPosition',
+    descriptionKey: 'appearance.tabBarPositionHint',
+    keywords: [
+      'tab',
+      'tabs',
+      'tab bar',
+      'side',
+      'vertical',
+      'left',
+      'top',
+      '标签',
+      '标签栏',
+      '侧边'
+    ]
   },
   {
     categoryId: 'appearance',
@@ -1066,6 +1085,7 @@ export default function AppPreferences(): React.JSX.Element {
   const uiContrast = useUiContrast()
   const floatingBallVisible = useFloatingBallVisible()
   const floatingBallGlow = useFloatingBallGlow()
+  const tabBarPosition = useTabBarPosition()
   const languagePreference = useUiLanguage()
   const bufferSize = useTerminalBufferSize()
   const terminalRenderer = useTerminalRenderer()
@@ -1229,6 +1249,12 @@ export default function AppPreferences(): React.JSX.Element {
 
   const handleFloatingBallGlowChange = (value: number) => {
     updateSetting('floatingBallGlow', value)
+  }
+
+  const handleTabBarPositionChange = (value: string) => {
+    if (value === 'top' || value === 'left') {
+      updateSetting('tabBarPosition', value as TabBarPosition)
+    }
   }
 
   const handleLanguageChange = (value: string) => {
@@ -1597,6 +1623,27 @@ export default function AppPreferences(): React.JSX.Element {
                       {floatingBallGlow}%
                     </span>
                   </div>
+                </SettingsRow>
+
+                <SettingsRow
+                  label={tSettings('appearance.tabBarPosition')}
+                  onReset={resetTo(
+                    tabBarPosition,
+                    DEFAULT_APP_SETTINGS.tabBarPosition,
+                    handleTabBarPositionChange
+                  )}
+                  htmlFor="tab-bar-position"
+                >
+                  <select
+                    id="tab-bar-position"
+                    aria-label={tSettings('appearance.tabBarPosition')}
+                    value={tabBarPosition}
+                    onChange={(e) => handleTabBarPositionChange(e.target.value)}
+                    className="h-8 rounded-md border border-input/80 bg-secondary/35 px-2.5 text-xs text-foreground outline-none transition-[border-color,background-color] duration-150 focus-visible:border-ring/70 focus-visible:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-ring/35"
+                  >
+                    <option value="top">{tSettings('options.tabBarPosition.top')}</option>
+                    <option value="left">{tSettings('options.tabBarPosition.left')}</option>
+                  </select>
                 </SettingsRow>
 
                 <SettingsRow

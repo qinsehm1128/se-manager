@@ -88,6 +88,7 @@ export const useFloatingBallVisible = () =>
   useAppSettingsStore((state) => state.settings.floatingBallVisible)
 export const useFloatingBallGlow = () =>
   useAppSettingsStore((state) => state.settings.floatingBallGlow)
+export const useTabBarPosition = () => useAppSettingsStore((state) => state.settings.tabBarPosition)
 export const useUiLanguage = () => useAppSettingsStore((state) => state.settings.uiLanguage)
 export const useAcpTurnTimeout = () =>
   useAppSettingsStore((state) => state.settings.acpTurnTimeoutSecs)

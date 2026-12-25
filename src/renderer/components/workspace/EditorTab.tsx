@@ -5,6 +5,7 @@ import { getColorClasses } from '@/lib/colors'
 import { cn } from '@/lib/utils'
 import type { ProjectColor } from '@/types/project'
 import { type TabBulkCloseHandlers, TabContextMenu } from './tab-context-menu'
+import type { TabBarOrientation } from './tab-tone'
 
 function getBasename(filePath: string): string {
   const parts = filePath.split(/[\\/]/)
@@ -28,6 +29,7 @@ interface EditorTabProps extends TabBulkCloseHandlers {
   onCopyPath?: () => void
   tabColor?: ProjectColor
   onSetTabColor?: (color: ProjectColor | undefined) => void
+  orientation?: TabBarOrientation
 }
 
 export function EditorTab({
@@ -43,7 +45,8 @@ export function EditorTab({
   onCloseAll,
   onCopyPath,
   tabColor,
-  onSetTabColor
+  onSetTabColor,
+  orientation = 'horizontal'
 }: EditorTabProps): React.JSX.Element {
   const { t } = useTranslation('workspace')
   const fileName = getBasename(filePath)
@@ -77,9 +80,13 @@ export function EditorTab({
           }
         }}
         className={cn(
-          'group flex h-full min-w-[100px] cursor-pointer items-center border-r border-border border-b-2 border-b-transparent px-3 transition-colors duration-150 ease-[var(--ease-out)]',
+          orientation === 'vertical'
+            ? 'group flex h-8 w-full min-w-0 cursor-pointer items-center border-b border-border/50 px-2.5 transition-colors duration-150 ease-[var(--ease-out)]'
+            : 'group flex h-full min-w-[100px] cursor-pointer items-center border-r border-border border-b-2 border-b-transparent px-3 transition-colors duration-150 ease-[var(--ease-out)]',
           isActive
-            ? 'bg-background border-b-primary'
+            ? orientation === 'vertical'
+              ? 'bg-background'
+              : 'bg-background border-b-primary'
             : 'hover:bg-secondary/40 text-muted-foreground'
         )}
       >

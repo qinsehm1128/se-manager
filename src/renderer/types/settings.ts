@@ -42,8 +42,13 @@ export const TOC_SETTINGS_KEY = 'settings/toc'
 
 export type TerminalUrlOpenMode = 'system' | 'se'
 export type DocumentOpenTarget = 'floating' | 'editor-tab'
+export type TabBarPosition = 'top' | 'left'
 export type UiLanguage = 'en' | 'zh-CN'
 export type UiLanguagePreference = 'system' | UiLanguage
+
+export function isTabBarPosition(value: unknown): value is TabBarPosition {
+  return value === 'top' || value === 'left'
+}
 
 export function isUiLanguagePreference(value: unknown): value is UiLanguagePreference {
   return value === 'system' || value === 'en' || value === 'zh-CN'
@@ -178,6 +183,8 @@ export interface AppSettings {
   floatingBallVisible: boolean
   /** Floating ball brightness and luminous glow intensity, 0–100. */
   floatingBallGlow: number
+  /** Workspace pane tab bar position: top (default) or left side rail. */
+  tabBarPosition: TabBarPosition
   /** User-selected interface language, or follow the operating system. */
   uiLanguage: UiLanguagePreference
   /** ACP turn hard-cap timeout in seconds, or null = use the env var / Rust
@@ -460,6 +467,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   uiContrast: UI_CONTRAST_DEFAULT,
   floatingBallVisible: true,
   floatingBallGlow: FLOATING_BALL_GLOW_DEFAULT,
+  tabBarPosition: 'top',
   uiLanguage: 'system',
   acpTurnTimeoutSecs: null,
   editorAutoSave: false,

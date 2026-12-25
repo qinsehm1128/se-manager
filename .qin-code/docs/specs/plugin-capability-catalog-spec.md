@@ -797,7 +797,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 |---|---|---|---|---|---|---|---|
 | mcp.gatewayModes | stores/mcp-gateway-store.ts; shared/types/mcp-gateway.types.ts | R/W | `mcp/gateway-modes` preference doc | grant | OPEN | renderer | Allowlist `{internal,aggregator}` values grouped/entry/direct. Legacy `mcp/gateway-mode` migrates only to internal; aggregator defaults grouped. Never exposes connection/token/runtime state or changes authorization. |
 | settings.get | app-settings-store.ts:14 (+ `settings` :6) | R | settings/app doc | none | OPEN | renderer | Single settings blob. |
-| settings.set | app-settings-store.ts:25 (`updateSettings`) / :20 (`updateSetting`) | W | settings/app doc | none | OPEN | renderer | Field-whitelisted patch. |
+| settings.set | app-settings-store.ts:25 (`updateSettings`) / :20 (`updateSetting`) | W | settings/app doc | none | OPEN | renderer | Field-whitelisted patch (includes `tabBarPosition`: `'top' \| 'left'`, default `'top'`). |
 | settings.reset | app-settings-store.ts:30 | W | settings/app doc | per-call | OPEN | renderer | Whole-blob revert to defaults. |
 | theme.set | theme-picker-store.ts:15-58 (`applyColorTheme` :47, :53) + hooks/use-color-theme.ts:19-44 | W | theme selection | none | OPEN | renderer | Resolves light/dark effective id. |
 | theme.list | theme-picker-store.ts:4-14 (state) | R | theme catalog | none | OPEN | renderer | Built-ins plus custom list. |

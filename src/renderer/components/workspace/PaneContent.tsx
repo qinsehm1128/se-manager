@@ -28,6 +28,7 @@ import { agentHooksApi } from '@/lib/agent-hooks-api'
 import { resolveConversationSessionId } from '@/lib/conversation-binding'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
+import { useTabBarPosition } from '@/stores/app-settings-store'
 import { useBroadcastInputStore } from '@/stores/broadcast-input-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalActions, useTerminalStore } from '@/stores/terminal-store'
@@ -42,6 +43,7 @@ import { useCanvasEnabled } from './canvas/TerminalCanvas'
 import { TerminalCanvasCard } from './canvas/TerminalCanvasCard'
 import { DropZoneOverlay } from './DropZoneOverlay'
 import { SplitPaneLanding } from './SplitPaneLanding'
+import { resolveEffectiveTabBarPosition, useIsPhoneWidth } from './tab-bar-layout'
 import { WorkspaceTabBar } from './WorkspaceTabBar'
 
 /** Dispatched by SplitPaneLanding Quick Open File to open the Command Palette cleanly across all OSes. */
@@ -162,6 +164,14 @@ export function PaneContent({
   const { setTerminalPtyId } = useTerminalActions()
   const { isDragging, previewTarget } = usePaneDnd()
   const isMobileWebShell = useMobileWebShell()
+  const isPhoneWidth = useIsPhoneWidth()
+  const tabBarPositionSetting = useTabBarPosition()
+  const effectiveTabBarPosition = resolveEffectiveTabBarPosition(
+    tabBarPositionSetting,
+    isMobileWebShell,
+    isPhoneWidth
+  )
+  const tabBarOrientation = effectiveTabBarPosition === 'left' ? 'vertical' : 'horizontal'
 
   const isFullscreenPane = fullscreenPaneId === pane.id
   const isHiddenByZoom = Boolean(fullscreenPaneId && fullscreenPaneId !== pane.id)
@@ -541,11 +551,13 @@ export function PaneContent({
     <div
       data-pane-id={pane.id}
       data-canvas-shell=""
+      data-tab-bar-position={effectiveTabBarPosition}
       data-zoomed={isFullscreenPane ? 'true' : undefined}
       data-zoom-hidden={isHiddenByZoom ? 'true' : undefined}
       data-broadcast-target={isBroadcastTarget ? 'true' : undefined}
       className={cn(
-        'flex flex-col h-full relative',
+        'flex h-full relative',
+        effectiveTabBarPosition === 'left' ? 'flex-row' : 'flex-col',
         isActivePane &&
           hasMultiplePanes &&
           !isFullscreenPane &&
@@ -576,10 +588,14 @@ export function PaneContent({
           onRenameTerminal={onRenameTerminal}
           onCloseEditorTab={onCloseEditorTab}
           defaultShell={defaultShell}
+          orientation={tabBarOrientation}
         />
       )}
 
-      <div data-canvas-shell="" className="flex-1 overflow-hidden bg-terminal-bg relative h-full">
+      <div
+        data-canvas-shell=""
+        className="flex-1 min-w-0 overflow-hidden bg-terminal-bg relative h-full"
+      >
         {isBroadcastTarget && <BroadcastTargetBadge />}
         <div
           data-canvas-shell=""

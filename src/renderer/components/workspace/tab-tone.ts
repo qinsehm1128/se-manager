@@ -12,9 +12,21 @@ import { cn } from '@/lib/utils'
  * both the top accent line and label contrast soften so the focused pane is
  * unmistakable at a glance. Inactive tabs stay muted until hovered.
  */
-export function tabToneClass(isActive: boolean, isFocusedPane = true): string {
+export type TabBarOrientation = 'horizontal' | 'vertical'
+
+export function tabToneClass(
+  isActive: boolean,
+  isFocusedPane = true,
+  orientation: TabBarOrientation = 'horizontal'
+): string {
   if (!isActive) {
     return 'text-muted-foreground hover:bg-secondary/40 hover:text-foreground'
+  }
+  if (orientation === 'vertical') {
+    if (!isFocusedPane) {
+      return 'z-[1] -mr-px bg-background/75 text-muted-foreground shadow-[inset_1px_0_0_0_hsl(var(--border)/0.75)]'
+    }
+    return 'z-[1] -mr-px bg-background text-foreground shadow-[inset_1px_0_0_0_hsl(var(--primary)/0.55)]'
   }
   if (!isFocusedPane) {
     return 'z-[1] -mb-px bg-background/75 text-muted-foreground shadow-[inset_0_1px_0_0_hsl(var(--border)/0.75)]'
@@ -22,16 +34,25 @@ export function tabToneClass(isActive: boolean, isFocusedPane = true): string {
   return 'z-[1] -mb-px bg-background text-foreground shadow-[inset_0_1px_0_0_hsl(var(--primary)/0.55)]'
 }
 
-/** Top 2px sliding indicator class for active tabs, softened on unfocused split panes. */
-export function tabActiveIndicatorClass(isFocusedPane = true): string {
+/** Active 2px sliding indicator class (top bar for horizontal, left bar for vertical). */
+export function tabActiveIndicatorClass(
+  isFocusedPane = true,
+  orientation: TabBarOrientation = 'horizontal'
+): string {
   return cn(
-    'inset-x-0 top-0 bottom-auto z-10 h-[2px] rounded-none transition-colors duration-150',
+    orientation === 'vertical'
+      ? 'inset-y-0 left-0 right-auto z-10 w-[2px] h-auto rounded-none transition-colors duration-150'
+      : 'inset-x-0 top-0 bottom-auto z-10 h-[2px] rounded-none transition-colors duration-150',
     isFocusedPane ? 'bg-accent' : 'bg-border/60'
   )
 }
 
-/** Strip that hosts `tabToneClass` tabs. */
+/** Horizontal strip that hosts `tabToneClass` tabs. */
 export const TAB_STRIP_CLASS = 'flex h-9 items-center border-b border-border/70 bg-sidebar'
+
+/** Vertical side rail that hosts `tabToneClass` tabs. */
+export const TAB_STRIP_VERTICAL_CLASS =
+  'flex h-full w-44 shrink-0 flex-col border-r border-border/70 bg-sidebar'
 
 /** Close button inside a tab: visible on the active tab, on hover otherwise. */
 export function tabCloseButtonClass(isActive: boolean): string {
