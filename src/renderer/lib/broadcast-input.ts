@@ -2,6 +2,7 @@ import type { IpcResult } from '@shared/types/ipc.types'
 import { terminalApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
 import { getVisibleBroadcastTargets, useBroadcastInputStore } from '@/stores/broadcast-input-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
@@ -12,11 +13,17 @@ import { useWorkspaceStore } from '@/stores/workspace-store'
  */
 const TERMINAL_REPORT =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences start with ESC.
-  /^\x1b(?:\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*(?:c|n|u|R|\$y)|\d+;\d+R|0n|\d+;\d+\$y|[468];\d+;\d+t)|[\]P][\s\S]*)$/
+  /\x1b(?:\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*(?:[ -/]*[@-~])|\d+(?:;\d+)*(?:c|n|R|t|\$y))|[\]P][\s\S]*)/
 
 export function isTerminalReport(data: string): boolean {
+  // xterm emits one bracketed-paste event as a single onData value. Its body is
+  // user input even when the pasted text happens to contain a report-shaped
+  // escape sequence.
+  if (data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')) return false
   return TERMINAL_REPORT.test(data)
 }
+
+export type TerminalInputOrigin = 'user' | 'terminal'
 
 /**
  * Send terminal keyboard input or paste data to the focused PTY, or fan it out
@@ -27,15 +34,30 @@ export function isTerminalReport(data: string): boolean {
  */
 export async function writeTerminalInput(
   sourcePtyId: string,
-  data: string
+  data: string,
+  origin: TerminalInputOrigin = 'user'
 ): Promise<IpcResult<void>> {
-  if (!useBroadcastInputStore.getState().enabled || isTerminalReport(data)) {
+  if (
+    !useBroadcastInputStore.getState().enabled ||
+    origin === 'terminal' ||
+    isTerminalReport(data)
+  ) {
     return terminalApi.write(sourcePtyId, data)
   }
 
   const workspace = useWorkspaceStore.getState()
   const terminals = useTerminalStore.getState().terminals
-  const targets = getVisibleBroadcastTargets(workspace.root, workspace.fullscreenPaneId, terminals)
+  const activeProjectId = useProjectStore.getState().activeProjectId
+  const sourceTerminal = terminals.find((terminal) => terminal.ptyId === sourcePtyId)
+  if (activeProjectId && sourceTerminal?.projectId !== activeProjectId) {
+    return terminalApi.write(sourcePtyId, data)
+  }
+  const targets = getVisibleBroadcastTargets(
+    workspace.root,
+    workspace.fullscreenPaneId,
+    terminals,
+    activeProjectId
+  )
 
   const includesSource = targets.some((target) => target.ptyId === sourcePtyId)
   if (!includesSource || targets.length <= 1) {

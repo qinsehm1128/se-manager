@@ -81,3 +81,16 @@ it('accepts split OSC 52 only for permitted live writes; rejects queries, oversi
   expect(mocks.readText).not.toHaveBeenCalled()
   terminal.dispose()
 })
+
+it('does not let a replay become live merely because xterm parses it asynchronously', async () => {
+  const terminal = new Terminal({ allowProposedApi: true })
+  const send = (data: string) => new Promise<void>((resolve) => terminal.write(data, resolve))
+  let replaying = true
+  useAppSettingsStore.getState().updateSetting('allowOsc52', true)
+  installOscClipboard(terminal, () => !replaying)
+  await send('\x1b]52;c;YQ==\x07')
+  replaying = false
+  await send('\x1b]52;c;Yg==\x07')
+  expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith('b')
+  terminal.dispose()
+})

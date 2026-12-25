@@ -132,6 +132,13 @@ describe('broadcast-input-store & writeTerminalInput', () => {
     }
   })
 
+  it('keeps merged terminal reports out of every other terminal', async () => {
+    useBroadcastInputStore.getState().setEnabled(true)
+    const merged = '\x1b[?1;2c\x1b[0n'
+    await writeTerminalInput('pty-1', merged)
+    expect(mockTerminalWrite.mock.calls).toEqual([['pty-1', merged]])
+  })
+
   it('still treats keys and pastes as input', () => {
     for (const key of [
       '\x1b',
@@ -152,6 +159,15 @@ describe('broadcast-input-store & writeTerminalInput', () => {
     await writeTerminalInput('pty-quick', 'pwd\r')
     expect(mockTerminalWrite).toHaveBeenCalledTimes(1)
     expect(mockTerminalWrite).toHaveBeenCalledWith('pty-quick', 'pwd\r')
+  })
+
+  it('enforces active-project ownership again at the write boundary', async () => {
+    useBroadcastInputStore.getState().setEnabled(true)
+    useTerminalStore.setState({
+      terminals: [makeTerminal('t1', 'pty-1'), makeTerminal('t2', 'pty-2', { projectId: 'proj-b' })]
+    })
+    await writeTerminalInput('pty-1', 'echo isolated\r')
+    expect(mockTerminalWrite.mock.calls).toEqual([['pty-1', 'echo isolated\r']])
   })
 
   it('keeps broadcast enabled on pane focus switch, but auto-disables on tab switch or project switch', () => {

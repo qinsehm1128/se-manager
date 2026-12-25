@@ -969,6 +969,9 @@ function ConnectedTerminalComponent({
   const instanceId = instanceIdRef.current
   const containerRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
+  // xterm fires coreService.onUserInput immediately before onData for keyboard,
+  // paste, mouse and Kitty input. Programmatic replies only fire onData.
+  const userInputPendingRef = useRef(false)
   const fitAddonRef = useRef<FitAddon | null>(null)
   const searchAddonRef = useRef<SearchAddon | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -1433,6 +1436,8 @@ function ConnectedTerminalComponent({
 
   // Handle input from xterm to PTY
   const handleTerminalData = useCallback(async (data: string): Promise<void> => {
+    const origin = userInputPendingRef.current ? 'user' : 'terminal'
+    userInputPendingRef.current = false
     const ptyId = ptyIdRef.current
     if (!ptyId) return
     // A phone owns this terminal's geometry, so the desktop must not type into
@@ -1471,7 +1476,7 @@ function ConnectedTerminalComponent({
     }
 
     try {
-      const result = await writeTerminalInput(ptyId, data)
+      const result = await writeTerminalInput(ptyId, data, origin)
       if (!result.success && onErrorRef.current) {
         onErrorRef.current(result.error)
       }
@@ -2373,6 +2378,21 @@ function ConnectedTerminalComponent({
     }
     pasteContainer?.addEventListener('paste', handlePasteCapture, { capture: true })
 
+    // `onUserInput` is internal in xterm 6.1.0-beta.315, but it is the only
+    // source that distinguishes generated terminal replies from user input
+    // after xterm has assembled a multi-byte key or paste sequence. Keep the
+    // conservative parser fallback in broadcast-input for runtimes without it.
+    const coreSurface = terminal as unknown as {
+      _core?: {
+        coreService?: {
+          onUserInput?: (listener: () => void) => IDisposable
+        }
+      }
+    }
+    const userInputDisposable = coreSurface._core?.coreService?.onUserInput?.(() => {
+      userInputPendingRef.current = true
+    })
+
     // Listen for input from xterm
     const dataDisposable = terminal.onData(handleTerminalData)
 
@@ -2389,7 +2409,7 @@ function ConnectedTerminalComponent({
     // stitches them back together.
     //
     // `null` means "not holding" — the ordinary write-through state.
-    let replayHold: Uint8Array[] | null = null
+    let replayHold: Array<{ data: Uint8Array; replay: boolean }> | null = null
     let replayHoldBytes = 0
     let replayHoldOverflowed = false
 
@@ -2410,7 +2430,7 @@ function ConnectedTerminalComponent({
       if (!held || held.length === 0) return
       for (const chunk of held) {
         try {
-          const failure = writeToTerminal(terminal, chunk)
+          const failure = writeToTerminal(terminal, chunk.data, !chunk.replay)
           if (failure) throw failure
         } catch (error) {
           // A disposed terminal is the realistic cause, and the remaining
@@ -2432,7 +2452,7 @@ function ConnectedTerminalComponent({
       if (id === ptyIdRef.current && terminalRef.current) {
         outputEpochScrollMemoryRef.current.markOutput()
         if (replayHold) {
-          replayHold.push(data)
+          replayHold.push({ data, replay })
           replayHoldBytes += data.length
           if (replayHoldBytes >= MAX_REPLAY_HOLD_BYTES) {
             replayHoldOverflowed = true
@@ -3139,6 +3159,8 @@ function ConnectedTerminalComponent({
       webglScrollRepairRef.current?.dispose()
       webglScrollRepairRef.current = null
       dataDisposable.dispose()
+      userInputDisposable?.dispose()
+      userInputPendingRef.current = false
       if (cleanupDataListenerRef.current) {
         cleanupDataListenerRef.current()
         cleanupDataListenerRef.current = null
