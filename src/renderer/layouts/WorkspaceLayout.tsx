@@ -129,6 +129,7 @@ import { browserTabHide, browserTabShow } from '@/lib/browser-api'
 import { runCloseFlush } from '@/lib/close-flush'
 import { getColorClasses } from '@/lib/colors'
 import { isSaveFileShortcut, requestSaveEditorFile } from '@/lib/editor-save'
+import { showOpenedFile } from '@/lib/file-open-target'
 import { closeFloatingItem } from '@/lib/floating-close'
 import { requestConfirm, requestPrompt } from '@/lib/in-app-confirm'
 import { logFrontendError } from '@/lib/log-api'
@@ -172,6 +173,7 @@ import {
 import { useCommandHistoryStore } from '@/stores/command-history-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerStore, useFileExplorerVisible } from '@/stores/file-explorer-store'
+import { useFloatingDocStore } from '@/stores/floating-doc-store'
 import {
   canShortcutRunInContext,
   formatKeyForDisplay,
@@ -188,6 +190,7 @@ import {
   useProjects,
   useProjectsLoaded
 } from '@/stores/project-store'
+import { useRecentFilesStore } from '@/stores/recent-files-store'
 import { useSidebarVisible } from '@/stores/sidebar-store'
 import { flushSpatialLayout } from '@/stores/spatial-layout'
 import {
@@ -395,6 +398,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
   const hiddenBrowserTabForModalRef = useRef<string | null>(null)
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false)
+  const [isPaletteFilesOnly, setIsPaletteFilesOnly] = useState(false)
   const [isTerminalSwitcherOpen, setIsTerminalSwitcherOpen] = useState(false)
   const [isShortcutMenuOpen, setIsShortcutMenuOpen] = useState(false)
   const [isPortsPanelOpen, setIsPortsPanelOpen] = useState(false)
@@ -485,7 +489,9 @@ export default function WorkspaceLayout(): React.JSX.Element {
       if (!targetTerminalId) return
       dispatchTerminalAgentViewAction({ terminalId: targetTerminalId, action: 'toggle' })
     }
+    // Sent by the "open file" actions of an empty pane.
     const handleOpenCommandPalette = (): void => {
+      setIsPaletteFilesOnly(true)
       setIsCommandPaletteOpen(true)
     }
 
@@ -2173,6 +2179,48 @@ export default function WorkspaceLayout(): React.JSX.Element {
     })
   }, [mergeDialog])
 
+  const handleOpenPaletteFile = useCallback(
+    async (path: string): Promise<void> => {
+      try {
+        if (isMobileWebShell) {
+          // The phone shell shows panes on some of its pages only.
+          await useFloatingDocStore.getState().openDocument(path, { mode: 'fullscreen' })
+          return
+        }
+        await useEditorStore.getState().openFile(path)
+        // The tab limit can refuse a file without an error.
+        if (!useEditorStore.getState().openFiles.has(path)) throw new Error('Too many open files')
+        if (location.pathname.startsWith('/quick-terminals/')) {
+          showOpenedFile(path)
+          return
+        }
+        if (isWorkspaceRoute) selectSSHProfile(null)
+        else ensureWorkspaceVisible()
+        useWorkspaceStore.getState().addEditorTab(path)
+      } catch (error) {
+        useRecentFilesStore.getState().remove(path)
+        void logFrontendError({
+          source: 'WorkspaceLayout.openPaletteFile',
+          level: 'warn',
+          message: 'Opening a file from the command palette failed'
+        })
+        toast.error(
+          runtimeT('settings', 'floatingDoc.openFailed', 'Could not open {{path}}', { path }),
+          {
+            description: error instanceof Error ? error.message : String(error)
+          }
+        )
+      }
+    },
+    [
+      ensureWorkspaceVisible,
+      isMobileWebShell,
+      isWorkspaceRoute,
+      location.pathname,
+      selectSSHProfile
+    ]
+  )
+
   const handleSelectMemoryHit = useCallback(
     (hit: GlobalMemorySearchHit) => {
       const matchedProject = useProjectStore
@@ -2434,6 +2482,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur()
         }
+        setIsPaletteFilesOnly(false)
         setIsCommandPaletteOpen(true)
         return
       }
@@ -3285,6 +3334,8 @@ export default function WorkspaceLayout(): React.JSX.Element {
         <Suspense fallback={null}>
           <CommandPalette
             isOpen={isCommandPaletteOpen}
+            filesOnly={isPaletteFilesOnly}
+            onOpenFile={(path) => void handleOpenPaletteFile(path)}
             onClose={() => setIsCommandPaletteOpen(false)}
             projects={projects}
             onSwitchProject={activateProject}
@@ -3521,7 +3572,10 @@ export default function WorkspaceLayout(): React.JSX.Element {
           <MobileChatShell
             onNewChat={handleOpenAgentChat}
             canNewChat
-            onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+            onOpenCommandPalette={() => {
+              setIsPaletteFilesOnly(false)
+              setIsCommandPaletteOpen(true)
+            }}
             onOpenGitChanges={() => setGitSheetOpen(true)}
             onOpenGitHistory={() => handleAddGitHistoryTab()}
             onNewTerminal={() => handleAddTerminal(undefined)}

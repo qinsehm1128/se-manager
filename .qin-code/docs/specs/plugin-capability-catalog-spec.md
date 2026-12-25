@@ -833,6 +833,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 |---|---|---|---|---|---|---|---|
 | editor.open_file | editor-store.ts:118 (sig :97, action :488) | R/W | one file in editor | none | OPEN | renderer | Reads via fs_* (A/B) and opens a tab; path checks belong to fs.read. |
 | editor.floating_preview | floating-doc-store.ts + FloatingDocPreview.tsx | R/W | floating document preview | none | OPEN | renderer | Manages floating doc list/mode (`collapsed`/`floating`/`fullscreen`), Markdown/HTML live preview and source editing, and workspace tab promotion. |
+| editor.recent_files | recent-files-store.ts (`paths`), persisted as `settings/recent-files` by use-recent-files.ts | R | recent files | none | OPEN | renderer | Up to 100 absolute paths of all projects, latest first. Discloses local paths. |
 | settings.external_file_routing | types/settings.ts + external-file-router.ts | R/W | settings/app doc | none | OPEN | renderer | Configures `externalFileDefaultProjectId`, `externalFileOpenTarget`, and `terminalFileOpenTarget` (covered by `settings.set` / `settings.changed`). |
 | terminal.open/select | terminal-store.ts:169 (`addTerminal`) / :166 (`selectTerminal`) | W | terminal list | none | OPEN | renderer | Spawn itself is `terminal_spawn` (A/B). |
 | terminal.close/reopen | terminal-store.ts:191 / :192 / :193 | W | one terminal view | none | OPEN | renderer | View lifecycle, not process kill. |
@@ -882,19 +883,19 @@ No orphan scope-C command was found. An exhaustive `#[tauri::command]` ↔ handl
 
 | exposure | count |
 |---|---|
-| OPEN | 93 |
+| OPEN | 94 |
 | OPEN-REDACTED | 4 |
 | SECRET-EXCLUDED | 5 |
 | INTERNAL | 8 |
-| **total** | **110** |
+| **total** | **111** |
 
 | provider | count |
 |---|---|
 | rust-main | 64 |
-| renderer | 46 |
+| renderer | 47 |
 | mcp-core | 0 |
 | plugin-core | 0 |
-| **total** | **110** |
+| **total** | **111** |
 
 Counts above are Part C rows with an explicit provider, not canonical registry IDs. For example, `ui.rail.get/set` occupies one row, while `workspace.layout.reset` extends an existing operation.
 
