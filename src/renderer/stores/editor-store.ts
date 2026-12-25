@@ -11,6 +11,7 @@ import {
 } from '@/lib/editor-auto-save'
 import { checkedEditorSave } from '@/lib/editor-checked-save'
 import { flushEditorContent } from '@/lib/editor-content-flush'
+import { detectLanguage, getDefaultViewMode } from '@/lib/editor-file-kind'
 import { editorLineEndings, mergeEditorText } from '@/lib/editor-merge'
 import { markEditorSelfSave } from '@/lib/editor-self-save'
 import { getPreviewKind, isDiskPreview } from '@/lib/file-preview'
@@ -24,47 +25,7 @@ const previewRequests = new Map<string, symbol>()
 // File-tree rename/delete owns these paths until its disk and buffer updates finish.
 export const changingEditorPaths = new Set<string>()
 
-function getExtname(filePath: string): string {
-  const name = filePath.split(/[\\/]/).pop() || filePath
-  const dotIndex = name.lastIndexOf('.')
-  if (dotIndex <= 0) return ''
-  return name.slice(dotIndex)
-}
-
-function detectLanguage(filePath: string): string {
-  const ext = getExtname(filePath).slice(1).toLowerCase()
-  const map: Record<string, string> = {
-    ts: 'typescript',
-    tsx: 'typescript',
-    js: 'javascript',
-    jsx: 'javascript',
-    json: 'json',
-    css: 'css',
-    scss: 'css',
-    html: 'html',
-    htm: 'html',
-    md: 'markdown',
-    yaml: 'yaml',
-    yml: 'yaml',
-    xml: 'xml',
-    svg: 'xml',
-    sh: 'shell',
-    bash: 'shell',
-    py: 'python',
-    rs: 'rust',
-    go: 'go',
-    toml: 'toml'
-  }
-  return map[ext] || ''
-}
-
 export type EditorViewMode = 'code' | 'markdown' | 'preview'
-
-function getDefaultViewMode(filePath: string): EditorViewMode {
-  const ext = getExtname(filePath).slice(1).toLowerCase()
-  if (ext === 'md') return 'markdown'
-  return getPreviewKind(filePath) ? 'preview' : 'code'
-}
 
 /**
  * Reads what a tab needs from disk. Images and media have no text buffer: the

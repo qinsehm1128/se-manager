@@ -234,7 +234,7 @@ bool se_agent_set_prevent_idle_sleep(bool active) {
     if (active) {
         IOPMAssertionID created = kIOPMNullAssertionID;
         if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep,
-                                       kIOPMAssertionLevelOn, CFSTR("Termul agent working"),
+                                       kIOPMAssertionLevelOn, CFSTR("Se Manager agent working"),
                                        &created) != kIOReturnSuccess) return false;
         assertion = created;
     } else {

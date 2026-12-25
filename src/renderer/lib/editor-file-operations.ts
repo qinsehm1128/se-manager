@@ -2,6 +2,7 @@ import type { DirectoryEntry } from '@shared/types/filesystem.types'
 import { filesystemApi } from '@/lib/api'
 import { cancelAutoSave, scheduleAutoSave } from '@/lib/editor-auto-save'
 import { flushEditorContent } from '@/lib/editor-content-flush'
+import { renamedEditorFile } from '@/lib/editor-file-kind'
 import { boardTabId, editorTabId, fileTabIds } from '@/lib/workspace-file-tabs'
 import { changingEditorPaths, useEditorStore } from '@/stores/editor-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
@@ -56,7 +57,7 @@ function moveBuffers(paths: Map<string, string>): void {
     if (!file) continue
     cancelAutoSave(from)
     openFiles.delete(from)
-    openFiles.set(to, { ...file, filePath: to })
+    openFiles.set(to, renamedEditorFile(file, from, to))
     if (activeFilePath === from) activeFilePath = to
     if (file.isDirty && !file.autoSavePaused) scheduleAutoSave(to)
   }
