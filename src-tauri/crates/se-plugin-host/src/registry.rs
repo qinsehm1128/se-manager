@@ -173,7 +173,8 @@ impl Store {
         }
         let lock = options.open(&lock_path).map_err(io_error)?;
         lock.try_lock_exclusive().map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
+            // Windows has its own code for a held lock; it is not `WouldBlock`.
+            if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
                 PluginError::new(PLUGIN_BUSY, "another Plugin Core owns this profile")
             } else {
                 io_error(error)

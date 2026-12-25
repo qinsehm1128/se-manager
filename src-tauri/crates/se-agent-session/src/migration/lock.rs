@@ -86,7 +86,7 @@ impl HostMigrationLock {
             )
         })?;
         if let Err(error) = FileExt::try_lock_exclusive(&file) {
-            if error.kind() == std::io::ErrorKind::WouldBlock {
+            if is_contended(&error) {
                 log::warn!(
                     "[conversation-migration] active host lock contention pid={} root_digest={}",
                     std::process::id(),
@@ -292,7 +292,7 @@ fn acquire_control_lock(lock_path: &Path, blocking: bool) -> Result<MigrationCon
         FileExt::try_lock_exclusive(&file)
     };
     if let Err(error) = lock_result {
-        if error.kind() == std::io::ErrorKind::WouldBlock {
+        if is_contended(&error) {
             log::warn!(
                 "[conversation-migration] control lock contention pid={}",
                 std::process::id()
@@ -317,6 +317,12 @@ fn acquire_control_lock(lock_path: &Path, blocking: bool) -> Result<MigrationCon
         file,
         acquired_at: Instant::now(),
     })
+}
+
+/// Whether another handle holds the lock. Windows reports that with its own
+/// error code, which does not map to `WouldBlock`.
+fn is_contended(error: &std::io::Error) -> bool {
+    error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
 fn host_root_digest(root: &Path) -> String {
