@@ -53,6 +53,7 @@ const TERMINAL_STYLE_MAC_BINDINGS: Record<string, SchemeBinding> = {
 // user custom overrides layered on top.
 const EXTENDED_WORKSPACE_BINDINGS: Record<string, SchemeBinding> = {
   jumpToNextAttention: { mac: 'cmd+shift+u', other: 'ctrl+shift+u' },
+  openAttentionInbox: { mac: 'cmd+shift+y', other: 'ctrl+shift+y' },
   toggleTerminalChatView: { mac: 'cmd+alt+j', other: 'ctrl+alt+j' },
   toggleFloatingTerminal: { mac: 'cmd+alt+a', other: 'ctrl+alt+a' },
   equalizePaneSizes: { mac: 'cmd+shift+0', other: 'ctrl+shift+0' },

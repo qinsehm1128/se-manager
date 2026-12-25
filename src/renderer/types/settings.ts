@@ -892,6 +892,15 @@ export const DEFAULT_KEYBOARD_SHORTCUTS: KeyboardShortcutsConfig = {
     allowInTextField: true,
     runsInChatPrompt: true
   },
+  openAttentionInbox: {
+    id: 'openAttentionInbox',
+    category: 'navigation',
+    label: 'Open Attention Inbox',
+    description: 'Toggle the attention inbox popover',
+    defaultKey: 'ctrl+shift+y',
+    allowInTextField: true,
+    runsInChatPrompt: true
+  },
   toggleTerminalChatView: {
     id: 'toggleTerminalChatView',
     category: 'terminal',

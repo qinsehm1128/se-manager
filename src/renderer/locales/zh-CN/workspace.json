@@ -285,7 +285,15 @@
     "ageNow": "刚刚",
     "ageMinutes": "{{count}}分钟",
     "ageHours": "{{count}}小时",
-    "ageDays": "{{count}}天"
+    "ageDays": "{{count}}天",
+    "approve": "批准",
+    "deny": "拒绝",
+    "approveItem": "批准 {{title}}",
+    "denyItem": "拒绝 {{title}}",
+    "approvalFailed": "发送审批结果失败",
+    "listAria": "待处理列表",
+    "kbdNav": "↑↓ 移动 · Enter 跳转",
+    "kbdApproval": "Y 批准 · N 拒绝"
   },
   "agentStatus": {
     "title": "Agent 状态",

@@ -285,7 +285,15 @@
     "ageNow": "now",
     "ageMinutes": "{{count}}m",
     "ageHours": "{{count}}h",
-    "ageDays": "{{count}}d"
+    "ageDays": "{{count}}d",
+    "approve": "Approve",
+    "deny": "Deny",
+    "approveItem": "Approve {{title}}",
+    "denyItem": "Deny {{title}}",
+    "approvalFailed": "Could not send approval response",
+    "listAria": "Attention items",
+    "kbdNav": "↑↓ Move · Enter Jump",
+    "kbdApproval": "Y Approve · N Deny"
   },
   "agentStatus": {
     "title": "Agent Status",

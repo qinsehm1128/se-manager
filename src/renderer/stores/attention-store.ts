@@ -11,6 +11,8 @@ export interface AttentionItem {
   projectId: string
   terminalId?: string
   sessionId?: string
+  /** Live ACP permission request ID when backed by `useAcpStore.pendingPermissions`. */
+  permissionRequestId?: string
   worktreeId?: string
   worktreePath?: string
   title: string
@@ -31,6 +33,7 @@ export interface UpsertAttentionInput {
   projectId: string
   terminalId?: string
   sessionId?: string
+  permissionRequestId?: string
   worktreeId?: string
   worktreePath?: string
   title: string
@@ -288,6 +291,7 @@ export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
       projectId: input.projectId,
       terminalId: input.terminalId,
       sessionId: input.sessionId,
+      permissionRequestId: input.permissionRequestId,
       worktreeId: input.worktreeId,
       worktreePath: input.worktreePath,
       title: input.title,

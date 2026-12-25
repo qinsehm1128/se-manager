@@ -468,6 +468,10 @@
         "label": "Jump to Next Attention",
         "description": "Jump to the next terminal or agent waiting for your input"
       },
+      "openAttentionInbox": {
+        "label": "Open Attention Inbox",
+        "description": "Toggle the attention inbox popover"
+      },
       "lastTerminal": {
         "label": "Last Terminal",
         "description": "Jump back to the previously active terminal, wherever it lives"

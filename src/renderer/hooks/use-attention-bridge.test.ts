@@ -7,13 +7,17 @@ const {
   mockToast,
   mockIsTauriContext,
   mockSetBadgeCount,
-  mockLogFrontendError
+  mockLogFrontendError,
+  mockUpdateTrayStatus,
+  mockOnTrayJumpToTerminal
 } = vi.hoisted(() => ({
   mockSendDesktopNotification: vi.fn().mockResolvedValue(undefined),
   mockToast: vi.fn(),
   mockIsTauriContext: vi.fn(() => false),
   mockSetBadgeCount: vi.fn().mockResolvedValue(undefined),
-  mockLogFrontendError: vi.fn().mockResolvedValue(undefined)
+  mockLogFrontendError: vi.fn().mockResolvedValue(undefined),
+  mockUpdateTrayStatus: vi.fn().mockResolvedValue(true),
+  mockOnTrayJumpToTerminal: vi.fn(() => vi.fn())
 }))
 
 vi.mock('@/lib/tauri-notification-api', () => ({
@@ -28,6 +32,11 @@ vi.mock('@/lib/log-api', () => ({
   logFrontendError: mockLogFrontendError
 }))
 
+vi.mock('@/lib/tray-status-api', () => ({
+  updateTrayStatus: mockUpdateTrayStatus,
+  onTrayJumpToTerminal: mockOnTrayJumpToTerminal
+}))
+
 vi.mock('@/lib/tauri-runtime', () => ({
   isTauriContext: mockIsTauriContext
 }))
@@ -38,6 +47,7 @@ vi.mock('@/lib/tauri-window', () => ({
   })
 }))
 
+import { useAcpStore } from '@/features/agent-session/stores/acp-store'
 import { useAgentHookStateStore } from '@/stores/agent-hook-state-store'
 import {
   DEFAULT_ATTENTION_SOUND_PREFS,
@@ -49,10 +59,12 @@ import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import {
   _resetAttentionAudioContextForTesting,
+  buildTrayStatusSnapshot,
   jumpToNextAttention,
   notifyAttentionWithFallback,
   playAttentionSound,
   syncDockBadge,
+  TOGGLE_ATTENTION_INBOX_EVENT,
   useAttentionBridge
 } from './use-attention-bridge'
 
@@ -88,6 +100,7 @@ describe('useAttentionBridge', () => {
     mockIsTauriContext.mockReturnValue(false)
     useAttentionStore.getState().reset()
     useAgentHookStateStore.getState().reset()
+    useAcpStore.setState({ pendingPermissions: {}, sessions: {} })
     useProjectStore.setState({
       projects: [
         { id: 'proj-1', name: 'Repo One', color: 'blue', path: '/repo' },
@@ -110,6 +123,7 @@ describe('useAttentionBridge', () => {
     _resetAttentionAudioContextForTesting()
     useAttentionStore.getState().reset()
     useAgentHookStateStore.getState().reset()
+    useAcpStore.setState({ pendingPermissions: {}, sessions: {} })
   })
 
   it('bridges needs_approval and busy->idle(ready) hook transitions into attention-store', () => {
@@ -510,5 +524,116 @@ describe('useAttentionBridge', () => {
     })
     expect(useAttentionStore.getState().items['error:term-2']).toBeUndefined()
     hasFocusSpy.mockRestore()
+  })
+
+  it('syncs deduplicated Needs You and Working snapshot to desktop tray and handles tray jump clicks', () => {
+    mockIsTauriContext.mockReturnValue(true)
+    let trayJumpHandler: ((target: { terminalId: string; projectId?: string }) => void) | null =
+      null
+    mockOnTrayJumpToTerminal.mockImplementationOnce((cb) => {
+      trayJumpHandler = cb
+      return vi.fn()
+    })
+
+    useTerminalStore.setState({
+      terminals: [
+        {
+          id: 'term-1',
+          name: 'Claude 1',
+          projectId: 'proj-1',
+          shell: 'zsh',
+          agentState: 'working'
+        },
+        {
+          id: 'term-2',
+          name: 'Claude 2',
+          projectId: 'proj-2',
+          shell: 'zsh',
+          agentState: 'working'
+        }
+      ],
+      activeTerminalId: 'term-1'
+    })
+    useAttentionStore.getState().upsertItem({
+      id: 'approval:term-2',
+      kind: 'approval',
+      projectId: 'proj-2',
+      terminalId: 'term-2',
+      title: 'Claude 2',
+      toolName: 'Bash'
+    })
+
+    const snap = buildTrayStatusSnapshot()
+    expect(snap.needsYou.map((e) => e.terminalId)).toEqual(['term-2'])
+    expect(snap.working.map((e) => e.terminalId)).toEqual(['term-1'])
+
+    renderHook(() => useAttentionBridge())
+    expect(mockUpdateTrayStatus).toHaveBeenCalledWith(snap)
+
+    // Tray click jumps to term-2 and switches active project
+    act(() => {
+      trayJumpHandler?.({ terminalId: 'term-2', projectId: 'proj-2' })
+    })
+    expect(useProjectStore.getState().activeProjectId).toBe('proj-2')
+    expect(useTerminalStore.getState().activeTerminalId).toBe('term-2')
+  })
+
+  it('dispatches TOGGLE_ATTENTION_INBOX_EVENT when openAttentionInbox shortcut is pressed', () => {
+    renderHook(() => useAttentionBridge())
+    const toggleSpy = vi.fn()
+    window.addEventListener(TOGGLE_ATTENTION_INBOX_EVENT, toggleSpy)
+
+    try {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Y',
+            ctrlKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true
+          })
+        )
+      })
+      expect(toggleSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener(TOGGLE_ATTENTION_INBOX_EVENT, toggleSpy)
+    }
+  })
+
+  it('bridges live ACP pendingPermissions into attention-store and removes them when resolved', () => {
+    renderHook(() => useAttentionBridge())
+
+    act(() => {
+      useAcpStore.setState({
+        sessions: {
+          'sess-acp': { id: 'sess-acp', projectId: 'proj-2', title: 'ACP Chat' } as never
+        },
+        pendingPermissions: {
+          'req-1': {
+            requestId: 'req-1',
+            agentId: 'claude-code',
+            sessionId: 'sess-acp',
+            toolCall: { title: 'Run pytest' },
+            options: [
+              { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
+            ]
+          }
+        }
+      })
+    })
+
+    const item = useAttentionStore.getState().items['acp-approval:req-1']
+    expect(item).toBeDefined()
+    expect(item.kind).toBe('approval')
+    expect(item.permissionRequestId).toBe('req-1')
+    expect(item.projectId).toBe('proj-2')
+    expect(item.toolName).toBe('Run pytest')
+
+    act(() => {
+      useAcpStore.setState({ pendingPermissions: {} })
+    })
+    expect(useAttentionStore.getState().items['acp-approval:req-1']).toBeUndefined()
   })
 })

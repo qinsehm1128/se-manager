@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Bell,
   BellOff,
+  Check,
   CheckCheck,
   CheckCircle2,
   ChevronDown,
@@ -15,11 +16,19 @@ import {
   VolumeX,
   X
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/shallow'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { jumpToAttentionItem } from '@/hooks/use-attention-bridge'
+import {
+  pickPrimaryAllowOption,
+  pickRejectOption
+} from '@/features/agent-session/chat/tool-call-format'
+import type { PendingPermission } from '@/features/agent-session/stores/acp-store'
+import * as acpStoreModule from '@/features/agent-session/stores/acp-store'
+import { jumpToAttentionItem, TOGGLE_ATTENTION_INBOX_EVENT } from '@/hooks/use-attention-bridge'
+import { toast } from '@/hooks/use-toast'
+import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import {
   type AttentionItem,
@@ -46,7 +55,57 @@ const useSafeProjects: () => Project[] = projectStoreHook
   ? () => projectStoreHook((state) => state.projects)
   : () => EMPTY_PROJECTS
 
+const EMPTY_PENDING_PERMISSIONS: Record<string, PendingPermission> = {}
+function resolveAcpStoreHook(): typeof acpStoreModule.useAcpStore | null {
+  try {
+    return typeof acpStoreModule.useAcpStore === 'function' ? acpStoreModule.useAcpStore : null
+  } catch {
+    return null
+  }
+}
+const acpStoreHook = resolveAcpStoreHook()
+const useSafePendingPermissions: () => Record<string, PendingPermission> = acpStoreHook
+  ? () => acpStoreHook((state) => state.pendingPermissions ?? EMPTY_PENDING_PERMISSIONS)
+  : () => EMPTY_PENDING_PERMISSIONS
+
 const MAX_COLLAPSED_OTHER_ITEMS = 5
+
+/**
+ * Resolve the live ACP `PendingPermission` for an attention approval item.
+ * Only items backed by an active ACP permission can be approved/denied inline;
+ * observation-only CLI hook approvals return `null` so keyboard shortcuts never
+ * fake-approve or inject raw terminal input.
+ */
+export function resolveActionableApproval(
+  item: AttentionItem | undefined,
+  pendingPermissions: Readonly<Record<string, PendingPermission>>
+): PendingPermission | null {
+  if (item?.kind !== 'approval') return null
+  if (item.permissionRequestId) {
+    return pendingPermissions[item.permissionRequestId] ?? null
+  }
+  if (item.sessionId) {
+    const matches = Object.values(pendingPermissions).filter((p) => p.sessionId === item.sessionId)
+    return matches.length === 1 ? matches[0] : null
+  }
+  return null
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return target.isContentEditable
+}
+
+function isAuxControlTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return Boolean(target.closest('[data-attention-aux-control="true"]'))
+}
+
+function optionDomId(itemId: string): string {
+  return `attention-option-${itemId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+}
 
 export interface AttentionInboxPopoverProps {
   /** Optional custom jump handler (defaults to `jumpToAttentionItem`). */
@@ -85,11 +144,12 @@ function formatAge(timestamp: number, t: TFunction<'workspace'>): string {
 }
 
 /**
- * Compact "Needs You" Attention Queue inbox popover (P0-5).
+ * Compact "Needs You" Attention Queue inbox popover (P0-5 / 3.18).
  *
- * - Permissions/questions stay pinned at the top and are never collapsed.
- * - Non-pinned items cap at 5 with a "Show N more" toggle.
- * - Supports one-click jump, dismiss, per-project mute, and sound volume/mute controls.
+ * - Opens via trigger button or global shortcut (`openAttentionInbox`).
+ * - Supports Up/Down/Home/End navigation with a clear focus indicator, Enter to jump.
+ * - Actionable ACP approvals can be approved (`Y`) or denied (`N`) through `useAcpStore.respondPermission`,
+ *   guarded against key-repeat, modifiers, input focus, and Enter mis-approvals.
  */
 export function AttentionInboxPopover({
   onJump,
@@ -101,11 +161,32 @@ export function AttentionInboxPopover({
   const { t } = useTranslation('workspace')
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [showAllOther, setShowAllOther] = useState(false)
+  const [focusedIndex, setFocusedIndex] = useState(0)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
+  const inFlightApprovalsRef = useRef<Set<string>>(new Set())
+
   const open = controlledOpen ?? uncontrolledOpen
-  const setOpen = (next: boolean): void => {
-    setUncontrolledOpen(next)
-    onOpenChange?.(next)
-  }
+  const openRef = useRef(open)
+  openRef.current = open
+
+  const setOpen = useCallback(
+    (next: boolean): void => {
+      setUncontrolledOpen(next)
+      onOpenChange?.(next)
+    },
+    [onOpenChange]
+  )
+
+  useEffect(() => {
+    const handleToggle = (): void => {
+      setOpen(!openRef.current)
+    }
+    window.addEventListener(TOGGLE_ATTENTION_INBOX_EVENT, handleToggle)
+    return () => {
+      window.removeEventListener(TOGGLE_ATTENTION_INBOX_EVENT, handleToggle)
+    }
+  }, [setOpen])
 
   const { items, mutedScopeIds, soundPrefs } = useAttentionStore(
     useShallow((state) => ({
@@ -123,6 +204,7 @@ export function AttentionInboxPopover({
     }))
   )
   const projects = useSafeProjects()
+  const pendingPermissions = useSafePendingPermissions()
 
   const projectNames = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
@@ -169,36 +251,196 @@ export function AttentionInboxPopover({
   const hiddenOtherCount = Math.max(0, otherItems.length - MAX_COLLAPSED_OTHER_ITEMS)
   const totalUnread = orderedItems.length
 
-  const handleJump = (item: AttentionItem): void => {
-    if (onJump) {
-      onJump(item)
-    } else {
-      jumpToAttentionItem(item)
+  const visibleItems = useMemo(
+    () => [...pinnedItems, ...visibleOtherItems],
+    [pinnedItems, visibleOtherItems]
+  )
+
+  useEffect(() => {
+    if (!open) return
+    if (visibleItems.length === 0) {
+      setFocusedIndex(0)
+      return
     }
-    setOpen(false)
-  }
+    setFocusedIndex((prev) => Math.min(Math.max(0, prev), visibleItems.length - 1))
+  }, [open, visibleItems.length])
+
+  useEffect(() => {
+    if (!open) return
+    const focused = visibleItems[focusedIndex]
+    if (!focused) return
+    const node = rowRefs.current.get(focused.id)
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest' })
+    }
+  }, [open, focusedIndex, visibleItems])
+
+  const focusedItem = visibleItems[focusedIndex]
+  const focusedApproval = useMemo(
+    () => resolveActionableApproval(focusedItem, pendingPermissions),
+    [focusedItem, pendingPermissions]
+  )
+
+  const handleJump = useCallback(
+    (item: AttentionItem): void => {
+      if (onJump) {
+        onJump(item)
+      } else {
+        jumpToAttentionItem(item)
+      }
+      setOpen(false)
+    },
+    [onJump, setOpen]
+  )
+
+  const handleApprovalDecision = useCallback(
+    async (
+      item: AttentionItem,
+      permission: PendingPermission,
+      decision: 'approve' | 'deny'
+    ): Promise<void> => {
+      if (inFlightApprovalsRef.current.has(permission.requestId)) return
+      const respond = acpStoreHook?.getState().respondPermission
+      if (typeof respond !== 'function') return
+
+      let optionId: string | undefined
+      if (decision === 'approve') {
+        const allowOption = pickPrimaryAllowOption(permission.options)
+        if (!allowOption) return
+        optionId = allowOption.optionId
+      } else {
+        const rejectOption = pickRejectOption(permission.options)
+        optionId = rejectOption?.optionId
+      }
+
+      inFlightApprovalsRef.current.add(permission.requestId)
+      try {
+        await respond(permission.requestId, optionId)
+        useAttentionStore.getState().removeItem(item.id)
+      } catch (error) {
+        void logFrontendError({
+          level: 'warn',
+          source: 'attention-inbox-approval',
+          message: `Approval ${decision} failed: ${error instanceof Error ? error.message : String(error)}`
+        })
+        toast({
+          title: t('attention.approvalFailed'),
+          variant: 'destructive'
+        })
+      } finally {
+        inFlightApprovalsRef.current.delete(permission.requestId)
+      }
+    },
+    [t]
+  )
+
+  const handlePopoverKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (!open || visibleItems.length === 0) return
+      if (isEditableTarget(event.target)) return
+
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setFocusedIndex((prev) => (prev + 1) % visibleItems.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setFocusedIndex((prev) => (prev - 1 + visibleItems.length) % visibleItems.length)
+        return
+      }
+      if (event.key === 'Home') {
+        event.preventDefault()
+        setFocusedIndex(0)
+        return
+      }
+      if (event.key === 'End') {
+        event.preventDefault()
+        setFocusedIndex(visibleItems.length - 1)
+        return
+      }
+
+      if (isAuxControlTarget(event.target)) return
+
+      const current = visibleItems[focusedIndex]
+      if (!current) return
+
+      if (event.key === 'Enter') {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+        event.preventDefault()
+        handleJump(current)
+        return
+      }
+
+      // Keyboard approval / denial requires an explicit non-repeated unmodified Y/N
+      // on a focused item backed by a live ACP PendingPermission.
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      const lowerKey = event.key.toLowerCase()
+      if (lowerKey !== 'y' && lowerKey !== 'n') return
+
+      const livePermission = resolveActionableApproval(current, pendingPermissions)
+      if (!livePermission) return
+
+      event.preventDefault()
+      void handleApprovalDecision(current, livePermission, lowerKey === 'y' ? 'approve' : 'deny')
+    },
+    [open, visibleItems, focusedIndex, handleJump, pendingPermissions, handleApprovalDecision]
+  )
+
+  const indexById = useMemo(() => {
+    const map = new Map<string, number>()
+    visibleItems.forEach((item, index) => {
+      map.set(item.id, index)
+    })
+    return map
+  }, [visibleItems])
 
   const renderRow = (item: AttentionItem) => {
     const isMuted = mutedScopeIds.includes(item.projectId)
     const projectName = projectNames.get(item.projectId)
     const isUrgent = item.pinned || isUrgentAttentionKind(item.kind)
+    const rowIndex = indexById.get(item.id) ?? -1
+    const isFocused = rowIndex === focusedIndex
+    const actionableApproval = resolveActionableApproval(item, pendingPermissions)
+    const canApprove = Boolean(
+      actionableApproval && pickPrimaryAllowOption(actionableApproval.options)
+    )
 
     return (
       <div
         key={item.id}
+        id={optionDomId(item.id)}
+        ref={(node) => {
+          if (node) {
+            rowRefs.current.set(item.id, node)
+          } else {
+            rowRefs.current.delete(item.id)
+          }
+        }}
+        role="option"
+        tabIndex={-1}
+        aria-selected={isFocused}
+        data-focused={isFocused ? 'true' : 'false'}
         data-testid={`attention-item-${item.id}`}
         data-attention-kind={item.kind}
+        onMouseEnter={() => {
+          if (rowIndex >= 0) setFocusedIndex(rowIndex)
+        }}
         className={cn(
           'group flex items-start gap-2 rounded-sm border-l-2 px-2 py-1.5 transition-colors hover:bg-secondary/60',
           isUrgent
             ? 'border-l-warning bg-warning/5'
             : item.kind === 'error' || item.kind === 'exited'
               ? 'border-l-destructive bg-transparent'
-              : 'border-l-connection bg-transparent'
+              : 'border-l-connection bg-transparent',
+          isFocused && 'bg-accent/80 ring-2 ring-ring ring-inset'
         )}
       >
         <button
           type="button"
+          onFocus={() => {
+            if (rowIndex >= 0) setFocusedIndex(rowIndex)
+          }}
           onClick={() => handleJump(item)}
           className="flex min-w-0 flex-1 items-start gap-2 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
@@ -227,9 +469,40 @@ export function AttentionInboxPopover({
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+          {actionableApproval && (
+            <>
+              {canApprove && (
+                <button
+                  type="button"
+                  data-attention-aux-control="true"
+                  onClick={() => void handleApprovalDecision(item, actionableApproval, 'approve')}
+                  title={`${t('attention.approve')} (Y)`}
+                  aria-label={t('attention.approveItem', { title: item.title })}
+                  data-testid={`attention-approve-${item.id}`}
+                  className="inline-flex h-5 items-center gap-0.5 rounded-sm bg-primary/15 px-1.5 text-3xs font-medium text-primary transition-colors hover:bg-primary/25 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <Check className="size-3" aria-hidden="true" />
+                  <span className="font-mono">Y</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-attention-aux-control="true"
+                onClick={() => void handleApprovalDecision(item, actionableApproval, 'deny')}
+                title={`${t('attention.deny')} (N)`}
+                aria-label={t('attention.denyItem', { title: item.title })}
+                data-testid={`attention-deny-${item.id}`}
+                className="inline-flex h-5 items-center gap-0.5 rounded-sm bg-destructive/15 px-1.5 text-3xs font-medium text-destructive transition-colors hover:bg-destructive/25 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <X className="size-3" aria-hidden="true" />
+                <span className="font-mono">N</span>
+              </button>
+            </>
+          )}
           {item.projectId && (
             <button
               type="button"
+              data-attention-aux-control="true"
               onClick={() => toggleMuteScope(item.projectId)}
               title={isMuted ? t('attention.unmuteProject') : t('attention.muteProject')}
               aria-label={
@@ -249,6 +522,7 @@ export function AttentionInboxPopover({
           )}
           <button
             type="button"
+            data-attention-aux-control="true"
             onClick={() => dismissItem(item.id)}
             title={t('attention.dismiss')}
             aria-label={t('attention.dismissItem', { title: item.title })}
@@ -306,6 +580,11 @@ export function AttentionInboxPopover({
         sideOffset={6}
         className="w-80 p-0"
         data-testid="attention-inbox-popover"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          listRef.current?.focus()
+        }}
+        onKeyDown={handlePopoverKeyDown}
       >
         {/* Header */}
         <div className="flex h-9 items-center justify-between border-b border-border/70 px-2.5">
@@ -320,6 +599,7 @@ export function AttentionInboxPopover({
           <div className="flex items-center gap-0.5">
             <button
               type="button"
+              data-attention-aux-control="true"
               onClick={() => updateSoundPrefs({ enabled: !soundPrefs.enabled })}
               title={soundPrefs.enabled ? t('attention.muteSound') : t('attention.enableSound')}
               aria-label={
@@ -338,6 +618,7 @@ export function AttentionInboxPopover({
             {totalUnread > 0 && (
               <button
                 type="button"
+                data-attention-aux-control="true"
                 onClick={markAllRead}
                 title={t('attention.markAllRead')}
                 aria-label={t('attention.markAllRead')}
@@ -350,6 +631,7 @@ export function AttentionInboxPopover({
             {onOpenStatusDrawer && (
               <button
                 type="button"
+                data-attention-aux-control="true"
                 onClick={() => {
                   setOpen(false)
                   onOpenStatusDrawer()
@@ -387,7 +669,15 @@ export function AttentionInboxPopover({
         )}
 
         {/* Body */}
-        <div className="max-h-80 space-y-1 overflow-y-auto p-1.5">
+        <div
+          ref={listRef}
+          tabIndex={0}
+          role="listbox"
+          aria-label={t('attention.listAria')}
+          aria-activedescendant={focusedItem ? optionDomId(focusedItem.id) : undefined}
+          data-testid="attention-inbox-list"
+          className="max-h-80 space-y-1 overflow-y-auto p-1.5 focus:outline-none"
+        >
           {totalUnread === 0 ? (
             <div
               className="flex h-16 items-center justify-center text-xs text-muted-foreground"
@@ -416,6 +706,7 @@ export function AttentionInboxPopover({
               {hiddenOtherCount > 0 && (
                 <button
                   type="button"
+                  data-attention-aux-control="true"
                   onClick={() => setShowAllOther((prev) => !prev)}
                   data-testid="attention-show-more"
                   className="flex h-7 w-full items-center justify-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -437,6 +728,17 @@ export function AttentionInboxPopover({
           )}
         </div>
 
+        {/* Minimal keyboard hint strip */}
+        {visibleItems.length > 0 && (
+          <div
+            data-testid="attention-kbd-hint"
+            className="flex items-center justify-between border-t border-border/60 px-2.5 py-1 font-mono text-4xs text-muted-foreground"
+          >
+            <span>{t('attention.kbdNav')}</span>
+            {focusedApproval && <span>{t('attention.kbdApproval')}</span>}
+          </div>
+        )}
+
         {/* Muted projects quick restore strip */}
         {mutedScopeIds.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 border-t border-border/60 px-2.5 py-1.5">
@@ -445,6 +747,7 @@ export function AttentionInboxPopover({
               <button
                 key={scopeId}
                 type="button"
+                data-attention-aux-control="true"
                 onClick={() => toggleMuteScope(scopeId)}
                 data-testid={`attention-unmute-chip-${scopeId}`}
                 className="inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground transition-colors hover:bg-secondary/80"
