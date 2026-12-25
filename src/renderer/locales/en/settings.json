@@ -160,6 +160,8 @@
     "source": "Source",
     "switchToSource": "Switch to source mode",
     "switchToWysiwyg": "Switch to WYSIWYG mode",
+    "switchToBoard": "Open as board",
+    "switchToMarkdown": "Open as Markdown",
     "mermaidSyntaxError": "Mermaid syntax error",
     "emptyMermaidDiagram": "Empty Mermaid diagram",
     "loading": "Loading...",

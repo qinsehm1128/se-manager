@@ -43,7 +43,8 @@ export function activateCanvasWidget(paneId: string, tabId: string): void {
 export function closeWidgetTab(
   tab: WorkspaceTab,
   paneId: string,
-  onCloseEditorTab?: (filePath: string) => void
+  onCloseEditorTab?: (filePath: string) => void,
+  onCloseBoardTab?: (filePath: string) => void
 ): void {
   const workspace = useWorkspaceStore.getState()
   switch (tab.type) {
@@ -65,6 +66,11 @@ export function closeWidgetTab(
     case 'git':
     case 'git-history':
       workspace.removeTab(tab.id)
+      return
+    case 'board':
+      // The host owns the save/discard prompt; without one the buffer stays open.
+      if (onCloseBoardTab) onCloseBoardTab(tab.filePath)
+      else workspace.closeTab(paneId, tab.id)
       return
     case 'agent-chat':
       workspace.closeTab(paneId, tab.id)

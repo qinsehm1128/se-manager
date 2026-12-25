@@ -1,5 +1,6 @@
 import { toast } from 'sonner'
 import { runtimeT } from '@/i18n/runtime'
+import { isFileShown } from '@/lib/workspace-file-tabs'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { useFloatingDocStore } from '@/stores/floating-doc-store'
@@ -25,6 +26,11 @@ export function claimFileOpens(target: FileOpenTarget): () => void {
   return () => {
     if (claimed === target) claimed = null
   }
+}
+
+/** Whether the page on screen shows files itself instead of the workspace panes. */
+export function isFileOpenClaimed(): boolean {
+  return claimed !== null
 }
 
 /**
@@ -69,9 +75,7 @@ export function showOpenedFile(path: string, options: { source?: FileOpenSource 
  * file. Kept when a pane tab shows it too, or when it has unsaved edits.
  */
 export function releaseShownFile(path: string): void {
-  const inPanes = getAllLeafPanes(useWorkspaceStore.getState().root).some((leaf) =>
-    leaf.tabs.some((tab) => tab.type === 'editor' && tab.filePath === path)
-  )
+  const inPanes = isFileShown(getAllLeafPanes(useWorkspaceStore.getState().root), path)
   const file = useEditorStore.getState().openFiles.get(path)
   if (inPanes || !file || file.isDirty) return
   useEditorStore.getState().closeFileIfIdle(path)

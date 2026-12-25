@@ -160,6 +160,8 @@
     "source": "源代码",
     "switchToSource": "切换到源代码模式",
     "switchToWysiwyg": "切换到所见即所得模式",
+    "switchToBoard": "以看板打开",
+    "switchToMarkdown": "以 Markdown 打开",
     "mermaidSyntaxError": "Mermaid 语法错误",
     "emptyMermaidDiagram": "Mermaid 图表为空",
     "loading": "加载中...",

@@ -37,10 +37,11 @@ import {
 } from '@/components/ui/sheet'
 import { filesystemApi, persistenceApi } from '@/lib/api'
 import { sortDirectoryEntries } from '@/lib/filesystem-sort'
+import { fileTabIds } from '@/lib/workspace-file-tabs'
 import { useActiveFilePath, useEditorStore } from '@/stores/editor-store'
 import { useFileExplorer, useFileExplorerActions } from '@/stores/file-explorer-store'
 import { useActiveProjectId } from '@/stores/project-store'
-import { editorTabId, useWorkspaceStore } from '@/stores/workspace-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 
 interface MobileFileExplorerProps {
   /** `sheet` is the leftover drawer; `page` renders the explorer inline as a tab. */
@@ -217,7 +218,7 @@ export function MobileFileExplorer({
       const openNorm = normalizePath(openPath)
       if (openNorm === targetNorm || (target.type === 'directory' && openNorm.startsWith(prefix))) {
         editor.closeFile(openPath)
-        useWorkspaceStore.getState().removeTab(editorTabId(openPath))
+        for (const id of fileTabIds(openPath)) useWorkspaceStore.getState().removeTab(id)
       }
     }
   }

@@ -830,6 +830,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | op id | source | class | scope | confirm | exposure | provider | notes |
 |---|---|---|---|---|---|---|---|
 | editor.open_file | editor-store.ts:118 (sig :97, action :488) | R/W | one file in editor | none | OPEN | renderer | Reads via fs_* (A/B) and opens a tab; path checks belong to fs.read. |
+| editor.open_board | task-board.ts (`openBoardFile` / `openTaskBoard`), workspace-store.ts (`addBoardTab`) | R/W | one Markdown file in editor | none | OPEN | renderer | Shows a Markdown task file as a board tab over the same editor buffer; `openTaskBoard` creates `TODO.md` only when the folder listing proves it absent. Path checks belong to fs.read / fs.write. |
 | editor.floating_preview | floating-doc-store.ts + FloatingDocPreview.tsx | R/W | floating document preview | none | OPEN | renderer | Manages floating doc list/mode (`collapsed`/`floating`/`fullscreen`), Markdown/HTML live preview and source editing, and workspace tab promotion. |
 | settings.external_file_routing | types/settings.ts + external-file-router.ts | R/W | settings/app doc | none | OPEN | renderer | Configures `externalFileDefaultProjectId`, `externalFileOpenTarget`, and `terminalFileOpenTarget` (covered by `settings.set` / `settings.changed`). |
 | terminal.open/select | terminal-store.ts:169 (`addTerminal`) / :166 (`selectTerminal`) | W | terminal list | none | OPEN | renderer | Spawn itself is `terminal_spawn` (A/B). |

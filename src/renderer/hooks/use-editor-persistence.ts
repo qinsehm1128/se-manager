@@ -4,6 +4,7 @@ import { isQuickEditorFile } from '@/features/quick-terminal/quick-terminal-edit
 import { isSpatialCanvasActive, useSpatialCanvasActive } from '@/hooks/use-spatial-workspace-guard'
 import { persistenceApi } from '@/lib/api'
 import { randomUUID } from '@/lib/uuid'
+import { tabFilePath } from '@/lib/workspace-file-tabs'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import type { EditorFileState, EditorViewMode } from '@/stores/editor-store'
 import { getDefaultViewMode, useEditorStore } from '@/stores/editor-store'
@@ -17,6 +18,7 @@ import {
 } from '@/stores/workspace-manifest-sync-store'
 import type { WorkspaceTab } from '@/stores/workspace-store'
 import {
+  boardTabId,
   browserTabId,
   editorTabId,
   findPaneById,
@@ -76,6 +78,11 @@ interface PersistedGitHistoryTabRef {
   cwd: string
 }
 
+interface PersistedBoardTabRef {
+  type: 'board'
+  filePath: string
+}
+
 type PersistedTabRef =
   | PersistedEditorTabRef
   | PersistedTerminalTabRef
@@ -83,6 +90,7 @@ type PersistedTabRef =
   | PersistedGitTabRef
   | PersistedAgentChatTabRef
   | PersistedGitHistoryTabRef
+  | PersistedBoardTabRef
 
 interface PersistedLeafNode {
   type: 'leaf'
@@ -205,6 +213,10 @@ function serializePaneTree(node: PaneNode): PersistedPaneNode {
 
       if (tab.type === 'git-history') {
         return [{ type: 'git-history', id: tab.id, cwd: tab.cwd }]
+      }
+
+      if (tab.type === 'board') {
+        return [{ type: 'board', filePath: tab.filePath }]
       }
 
       return []
@@ -378,6 +390,11 @@ export function reconcileTerminalTabs(
           return openFilePaths.has(tab.filePath) ? [tab] : []
         }
 
+        if (tab.type === 'board') {
+          // The board edits the file through the same buffer; keep it only while that file is open.
+          return openFilePaths.has(tab.filePath) ? [tab] : []
+        }
+
         if (tab.type === 'browser') {
           return [tab]
         }
@@ -507,6 +524,10 @@ export function deserializePaneTree(persisted: PersistedPaneNodeInput): PaneNode
               cwd: tab.cwd
             }
           ]
+        }
+
+        if (tab.type === 'board') {
+          return [{ type: 'board', id: boardTabId(tab.filePath), filePath: tab.filePath }]
         }
 
         return [
@@ -942,7 +963,7 @@ export function persistState(projectId: string, options: { leaving?: boolean } =
 
   const projectFilePaths = new Set(
     getAllLeafPanes(workspaceState.root).flatMap((pane) =>
-      pane.tabs.flatMap((tab) => (tab.type === 'editor' ? [tab.filePath] : []))
+      pane.tabs.flatMap((tab) => tabFilePath(tab) ?? [])
     )
   )
   const floatingPaths = new Set(useFloatingDocStore.getState().docPaths)
@@ -983,10 +1004,9 @@ export function persistState(projectId: string, options: { leaving?: boolean } =
     activePane?.type === 'leaf'
       ? activePane.tabs.find((tab) => tab.id === activePane.activeTabId)
       : undefined
+  const activeTabFile = activeTab ? tabFilePath(activeTab) : null
   const projectActiveFilePath =
-    activeTab?.type === 'editor' && includedFilePaths.has(activeTab.filePath)
-      ? activeTab.filePath
-      : null
+    activeTabFile !== null && includedFilePaths.has(activeTabFile) ? activeTabFile : null
   const activeFilePath =
     editorState.activeFilePath === null ||
     isQuickEditorFile(editorState.activeFilePath) ||

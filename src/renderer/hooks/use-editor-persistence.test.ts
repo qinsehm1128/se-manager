@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFloatingDocStoreForTests, useFloatingDocStore } from '@/stores/floating-doc-store'
 import type { LeafNode, PaneNode, SplitNode } from '@/types/workspace.types'
 import {
+  deserializePaneTree,
   persistState,
+  reconcileTerminalTabs,
   subscribeProjectWorkspaceRestored,
   useEditorPersistence
 } from './use-editor-persistence'
@@ -824,6 +826,30 @@ describe('useEditorPersistence', () => {
       { type: 'terminal', terminalId: 'old-1' },
       { type: 'editor', filePath: '/projects/a/src/index.ts' }
     ])
+  })
+
+  it('saves a board tab with its file and restores it only while that file opens', () => {
+    const path = '/projects/a/TODO.md'
+    mockEditorState.openFiles.set(path, createEditorFileState(path))
+    mockWorkspaceState.root = {
+      type: 'leaf',
+      id: 'pane-1',
+      tabs: [{ type: 'board', id: `board-${path}`, filePath: path }],
+      activeTabId: `board-${path}`
+    }
+    mockWorkspaceState.activePaneId = 'pane-1'
+
+    persistState('project-a')
+
+    const payload = mockPersistenceWriteDebounced.mock.calls[0][1]
+    expect(payload.openFiles).toEqual([expect.objectContaining({ filePath: path })])
+    expect(payload.paneLayout.tabs).toEqual([{ type: 'board', filePath: path }])
+
+    const restored = deserializePaneTree(payload.paneLayout)
+    const tabs = (openPaths: string[]) =>
+      (reconcileTerminalTabs(restored, new Set(openPaths), [], null) as LeafNode).tabs
+    expect(tabs([path])).toEqual([{ type: 'board', id: `board-${path}`, filePath: path }])
+    expect(tabs([])).toEqual([])
   })
 
   it("saves the project's set-aside expanded directories while the tree shows an outside folder", () => {

@@ -1,6 +1,7 @@
-import { Code2, Eye, List } from 'lucide-react'
+import { Code2, Eye, Kanban, List } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
+import { openBoardFile } from '@/lib/task-board'
 import { cn } from '@/lib/utils'
 import type { EditorViewMode } from '@/stores/editor-store'
 import { useTocIsVisible, useTocSettingsStore } from '@/stores/toc-settings-store'
@@ -31,6 +32,19 @@ export function EditorToolbar({
       <span className="truncate text-xs text-muted-foreground">{fileName}</span>
       <div className="flex shrink-0 items-center gap-1">
         <FileLocationButton filePath={filePath} />
+        {isMarkdown && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 gap-1 px-2 text-xs text-muted-foreground transition-colors duration-150 hover:bg-secondary hover:text-foreground"
+            onClick={() => void openBoardFile(filePath)}
+            title={settingsT('editor.switchToBoard')}
+            aria-label={settingsT('editor.switchToBoard')}
+          >
+            <Kanban size={14} />
+            <span>{t('tabs.board')}</span>
+          </Button>
+        )}
         {isMarkdown && (
           <Button
             variant="ghost"

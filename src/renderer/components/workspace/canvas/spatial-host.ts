@@ -110,7 +110,12 @@ export function useSpatialMembers(
     const ownersById = new Map<string, string>()
     for (const [index, tab] of widgets.entries()) {
       const id = spatialId(tab)
-      const path = tab.type === 'editor' ? tab.filePath : 'cwd' in tab ? tab.cwd : undefined
+      const path =
+        tab.type === 'editor' || tab.type === 'board'
+          ? tab.filePath
+          : 'cwd' in tab
+            ? tab.cwd
+            : undefined
       const projectId =
         ('projectId' in tab && typeof tab.projectId === 'string' && tab.projectId) ||
         conversationOwners[index] ||

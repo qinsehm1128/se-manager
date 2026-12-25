@@ -248,6 +248,8 @@ interface PaneRendererProps {
   onTerminateTerminal?: (id: string, tabId: string) => void
   onRenameTerminal?: (id: string, name: string) => void
   onCloseEditorTab?: (filePath: string) => void
+  /** Close a board tab (same save/discard prompt as an editor tab; it shares the file's buffer). */
+  onCloseBoardTab?: (filePath: string) => void
   closingTerminalIds?: string[]
   defaultShell?: string
 }
@@ -261,6 +263,7 @@ export function PaneRenderer({
   onTerminateTerminal,
   onRenameTerminal,
   onCloseEditorTab,
+  onCloseBoardTab,
   closingTerminalIds,
   defaultShell
 }: PaneRendererProps): React.JSX.Element {
@@ -277,6 +280,7 @@ export function PaneRenderer({
         onTerminateTerminal={onTerminateTerminal}
         onRenameTerminal={onRenameTerminal}
         onCloseEditorTab={onCloseEditorTab}
+        onCloseBoardTab={onCloseBoardTab}
         closingTerminalIds={closingTerminalIds}
         defaultShell={defaultShell}
       />
@@ -292,6 +296,7 @@ export function PaneRenderer({
       onTerminateTerminal={onTerminateTerminal}
       onRenameTerminal={onRenameTerminal}
       onCloseEditorTab={onCloseEditorTab}
+      onCloseBoardTab={onCloseBoardTab}
       closingTerminalIds={closingTerminalIds}
       defaultShell={defaultShell}
     />
@@ -307,6 +312,7 @@ interface PaneLeafRendererProps {
   onTerminateTerminal?: (id: string, tabId: string) => void
   onRenameTerminal?: (id: string, name: string) => void
   onCloseEditorTab?: (filePath: string) => void
+  onCloseBoardTab?: (filePath: string) => void
   closingTerminalIds?: string[]
   defaultShell?: string
 }
@@ -321,6 +327,7 @@ const PaneLeafRenderer = memo(
     onTerminateTerminal,
     onRenameTerminal,
     onCloseEditorTab,
+    onCloseBoardTab,
     closingTerminalIds,
     defaultShell
   }: PaneLeafRendererProps): React.JSX.Element => {
@@ -335,6 +342,7 @@ const PaneLeafRenderer = memo(
           onTerminateTerminal={onTerminateTerminal}
           onRenameTerminal={onRenameTerminal}
           onCloseEditorTab={onCloseEditorTab}
+          onCloseBoardTab={onCloseBoardTab}
           closingTerminalIds={closingTerminalIds}
           defaultShell={defaultShell}
         />
@@ -352,6 +360,7 @@ interface PaneSplitRendererProps {
   onTerminateTerminal?: (id: string, tabId: string) => void
   onRenameTerminal?: (id: string, name: string) => void
   onCloseEditorTab?: (filePath: string) => void
+  onCloseBoardTab?: (filePath: string) => void
   closingTerminalIds?: string[]
   defaultShell?: string
 }
@@ -366,6 +375,7 @@ const PaneSplitRenderer = memo(
     onTerminateTerminal,
     onRenameTerminal,
     onCloseEditorTab,
+    onCloseBoardTab,
     closingTerminalIds,
     defaultShell
   }: PaneSplitRendererProps): React.JSX.Element => {
@@ -454,6 +464,7 @@ const PaneSplitRenderer = memo(
             onTerminateTerminal={onTerminateTerminal}
             onRenameTerminal={onRenameTerminal}
             onCloseEditorTab={onCloseEditorTab}
+            onCloseBoardTab={onCloseBoardTab}
             closingTerminalIds={closingTerminalIds}
             defaultShell={defaultShell}
           />
@@ -477,6 +488,7 @@ interface PaneRendererPanelProps {
   onTerminateTerminal?: (id: string, tabId: string) => void
   onRenameTerminal?: (id: string, name: string) => void
   onCloseEditorTab?: (filePath: string) => void
+  onCloseBoardTab?: (filePath: string) => void
   closingTerminalIds?: string[]
   defaultShell?: string
 }
@@ -496,6 +508,7 @@ const PaneRendererPanel = memo(
     onTerminateTerminal,
     onRenameTerminal,
     onCloseEditorTab,
+    onCloseBoardTab,
     closingTerminalIds,
     defaultShell
   }: PaneRendererPanelProps): React.JSX.Element => {
@@ -517,6 +530,7 @@ const PaneRendererPanel = memo(
             onTerminateTerminal={onTerminateTerminal}
             onRenameTerminal={onRenameTerminal}
             onCloseEditorTab={onCloseEditorTab}
+            onCloseBoardTab={onCloseBoardTab}
             closingTerminalIds={closingTerminalIds}
             defaultShell={defaultShell}
           />

@@ -29,8 +29,10 @@ import { showOpenedFile } from '@/lib/file-open-target'
 import { readPasteboardFilePaths } from '@/lib/file-pasteboard'
 import { getPreviewKind, isTextPreview } from '@/lib/file-preview'
 import { logFrontendError } from '@/lib/log-api'
+import { openBoardFile } from '@/lib/task-board'
 import { openTerminalAtCwd } from '@/lib/terminal-spawn'
 import { cn } from '@/lib/utils'
+import { fileTabIds } from '@/lib/workspace-file-tabs'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useActiveFilePath, useEditorStore } from '@/stores/editor-store'
 import {
@@ -43,7 +45,7 @@ import {
 import { matchesShortcut, useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { useProjectStore } from '@/stores/project-store'
 
-import { editorTabId, useWorkspaceStore } from '@/stores/workspace-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import { FileTreeContextMenuContent } from './FileTreeContextMenu'
 import { useRevealActiveFile } from './use-reveal-active-file'
 
@@ -959,7 +961,9 @@ export function FileExplorer({
         const editorState = useEditorStore.getState()
         if (editorState.openFiles.has(inlineInput.existingEntry.path)) {
           editorState.closeFile(inlineInput.existingEntry.path)
-          useWorkspaceStore.getState().removeTab(editorTabId(inlineInput.existingEntry.path))
+          for (const id of fileTabIds(inlineInput.existingEntry.path)) {
+            useWorkspaceStore.getState().removeTab(id)
+          }
         }
       }
       await refreshDirectory(inlineInput.parentPath)
@@ -1024,7 +1028,7 @@ export function FileExplorer({
             normalizedOpenPath.startsWith(`${normalizedDeletePath}/`)
           ) {
             editorState.closeFile(openFilePath)
-            workspaceState.removeTab(editorTabId(openFilePath))
+            for (const id of fileTabIds(openFilePath)) workspaceState.removeTab(id)
           }
         }
 
@@ -1036,7 +1040,7 @@ export function FileExplorer({
         }
       } else if (editorState.openFiles.has(target.path)) {
         editorState.closeFile(target.path)
-        workspaceState.removeTab(editorTabId(target.path))
+        for (const id of fileTabIds(target.path)) workspaceState.removeTab(id)
       }
     }
 
@@ -1233,6 +1237,18 @@ export function FileExplorer({
     await duplicateSelected()
   }, [duplicateSelected])
 
+  const handleOpenAsBoard = useCallback(
+    async (path: string) => {
+      selectPath(path)
+      try {
+        await openBoardFile(path)
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error))
+      }
+    },
+    [selectPath]
+  )
+
   // Per-node Radix context-menu content. `FileTreeNode` wraps each node row in
   // `<ContextMenu><ContextMenuTrigger asChild>{row}</ContextMenuTrigger>{...}</ContextMenu>`;
   // this callback supplies the declarative `<ContextMenuContent>` for a given
@@ -1255,6 +1271,7 @@ export function FileExplorer({
         onOpenInTerminal={handleOpenInTerminal}
         onOpenWithExternal={handleOpenWithExternal}
         onShowInFileManager={handleShowInFileManager}
+        onOpenAsBoard={handleOpenAsBoard}
         selectedCount={selectedPaths.size}
         hasClipboardContent={clipboard !== null || pasteboardHasFiles}
       />
@@ -1272,6 +1289,7 @@ export function FileExplorer({
       handleOpenInTerminal,
       handleOpenWithExternal,
       handleShowInFileManager,
+      handleOpenAsBoard,
       selectedPaths,
       clipboard,
       pasteboardHasFiles

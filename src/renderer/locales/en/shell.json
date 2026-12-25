@@ -138,6 +138,8 @@
     "launchAgentDescription": "Open a CLI agent's TUI in the active pane",
     "newBrowserTab": "New Browser Tab",
     "newBrowserTabDescription": "Open a browser tab in the active pane",
+    "taskBoard": "Open Task Board",
+    "taskBoardDescription": "Open TODO.md as a board, creating it if needed",
     "saveSnapshot": "Save Workspace Snapshot",
     "saveSnapshotDescription": "Capture the current workspace layout",
     "projectSettings": "Project Settings",

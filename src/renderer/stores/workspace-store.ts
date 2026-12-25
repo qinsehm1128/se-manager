@@ -6,6 +6,7 @@ import {
   navigateToConversation
 } from '@/lib/router-navigate'
 import { randomUUID } from '@/lib/uuid'
+import { boardTabId, editorTabId, tabFilePath } from '@/lib/workspace-file-tabs'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { isConversationScopedTerminal, isOpenTerminalView } from '@/types/project'
 import type {
@@ -27,6 +28,8 @@ export type WorkspaceTab =
   | { type: 'git'; id: string; cwd: string }
   | AgentChatTab
   | { type: 'git-history'; id: string; cwd: string }
+  /** A Markdown task file shown as a kanban board (`src/renderer/lib/board`). */
+  | { type: 'board'; id: string; filePath: string }
 
 // CRITICAL: Global lock to prevent syncTerminalTabs from running multiple times concurrently
 // This prevents duplicate tab creation during rapid state changes
@@ -205,6 +208,8 @@ export interface WorkspaceState {
   reopenTerminalView: (terminalId: string, targetPaneId?: string) => void
   ensureTerminalTab: (terminalId: string, targetPaneId?: string, makeActive?: boolean) => void
   addEditorTab: (filePath: string, targetPaneId?: string) => void
+  /** Open a Markdown task file as a board tab (its buffer stays in the editor store). */
+  addBoardTab: (filePath: string, targetPaneId?: string) => void
   addBrowserTab: (browserTabId: string, targetPaneId?: string) => void
   addAgentChatTab: (sessionId: string, targetPaneId?: string, navigate?: boolean) => void
   /**
@@ -224,10 +229,6 @@ function makeBrowserTabId(browserTabId: string): string {
 
 function terminalTabId(terminalId: string): string {
   return `term-${terminalId}`
-}
-
-function editorTabId(filePath: string): string {
-  return `edit-${filePath}`
 }
 
 function agentChatTabId(conversationId: string): string {
@@ -889,6 +890,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       get().addTabToPane(paneId, tab)
     },
 
+    addBoardTab: (filePath: string, targetPaneId?: string): void => {
+      const id = boardTabId(filePath)
+      const { root, activePaneId, agentLauncherPaneId } = get()
+      const paneId = targetPaneId ?? activePaneId
+
+      const existing = findPaneContainingTab(root, id)
+      if (existing) {
+        const { fullscreenPaneId } = get()
+        set({
+          root: updateLeaf(root, existing.id, (l) => ({ ...l, activeTabId: id })),
+          activePaneId: resolveActivePaneId(fullscreenPaneId, existing.id),
+          agentLauncherPaneId: agentLauncherPaneId === existing.id ? null : agentLauncherPaneId
+        })
+        return
+      }
+
+      get().addTabToPane(paneId, { type: 'board', id, filePath })
+    },
+
     addBrowserTab: (browserTabId: string, targetPaneId?: string): void => {
       const id = makeBrowserTabId(browserTabId)
       const { root, activePaneId, agentLauncherPaneId } = get()
@@ -1337,6 +1357,7 @@ export function useWorkspaceActions(): Pick<
   | 'closeTerminalView'
   | 'reopenTerminalView'
   | 'addEditorTab'
+  | 'addBoardTab'
   | 'addBrowserTab'
   | 'addAgentChatTab'
   | 'removeTab'
@@ -1366,6 +1387,7 @@ export function useWorkspaceActions(): Pick<
       closeTerminalView: state.closeTerminalView,
       reopenTerminalView: state.reopenTerminalView,
       addEditorTab: state.addEditorTab,
+      addBoardTab: state.addBoardTab,
       addBrowserTab: state.addBrowserTab,
       addAgentChatTab: state.addAgentChatTab,
       removeTab: state.removeTab,
@@ -1392,7 +1414,7 @@ export function useWorkspaceActions(): Pick<
   )
 }
 
-export { editorTabId, makeBrowserTabId as browserTabId, terminalTabId }
+export { boardTabId, editorTabId, makeBrowserTabId as browserTabId, terminalTabId }
 
 // Derive active terminal/editor from pane tree (source of truth)
 export function getActiveTerminalIdFromTree(state: WorkspaceState): string | null {
@@ -1407,8 +1429,7 @@ export function getActiveFilePathFromTree(state: WorkspaceState): string | null 
   const pane = findPaneById(state.root, state.activePaneId)
   if (pane?.type !== 'leaf') return null
   const activeTab = pane.tabs.find((t) => t.id === pane.activeTabId)
-  if (activeTab?.type === 'editor') return activeTab.filePath
-  return null
+  return activeTab ? tabFilePath(activeTab) : null
 }
 
 /**

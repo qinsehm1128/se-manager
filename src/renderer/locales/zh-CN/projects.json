@@ -114,6 +114,7 @@
     "delete": "删除",
     "copyPath": "复制路径",
     "openInTerminal": "在终端中打开",
+    "openAsBoard": "以看板打开",
     "openWithExternal": "使用外部应用打开",
     "showInFileManager": "在文件管理器中显示",
     "selectedSuffix": "（{{count}} 项）",

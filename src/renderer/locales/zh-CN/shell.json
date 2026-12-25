@@ -138,6 +138,8 @@
     "launchAgentDescription": "在活动窗格中打开 CLI 代理的 TUI",
     "newBrowserTab": "新建浏览器标签页",
     "newBrowserTabDescription": "在活动窗格中打开浏览器标签页",
+    "taskBoard": "打开任务看板",
+    "taskBoardDescription": "以看板打开 TODO.md，没有则新建",
     "saveSnapshot": "保存工作区快照",
     "saveSnapshotDescription": "捕获当前工作区布局",
     "projectSettings": "项目设置",

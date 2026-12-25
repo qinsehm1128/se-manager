@@ -6,6 +6,7 @@ import {
 } from '@/lib/editor-events'
 import { releaseShownFile } from '@/lib/file-open-target'
 import { terminalApi } from '@/lib/terminal-api'
+import { isFileShown } from '@/lib/workspace-file-tabs'
 import { useEditorStore } from '@/stores/editor-store'
 import { getAllLeafPanes, useWorkspaceStore } from '@/stores/workspace-store'
 
@@ -437,9 +438,7 @@ export const useFloatingDocStore = create<FloatingDocState>((set, get) => ({
       mode: isEmpty ? 'collapsed' : mode
     })
     if (options.discard) {
-      const inPanes = getAllLeafPanes(useWorkspaceStore.getState().root).some((leaf) =>
-        leaf.tabs.some((tab) => tab.type === 'editor' && tab.filePath === path)
-      )
+      const inPanes = isFileShown(getAllLeafPanes(useWorkspaceStore.getState().root), path)
       if (!inPanes) {
         useEditorStore.getState().closeFile(path)
         return
