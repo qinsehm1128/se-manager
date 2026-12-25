@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::commands::{matching_files_args, validated_search_root, MAX_SEARCH_QUERY_LEN};
 use crate::search_filter::{list_paths, SearchError, SearchFilter, SearchOptions};
+use crate::write_lock;
 
 const MAX_FILES: usize = 500;
 /// The size above which content search skips a file (`--max-filesize 1M`).
@@ -20,6 +21,8 @@ const MAX_LINES_PER_FILE: usize = 50;
 const MAX_LINES: usize = 2000;
 const MAX_SHOWN_CHARS: usize = 300;
 const CHARS_BEFORE_MATCH: usize = 60;
+const MAX_REWRITE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REPLACEMENTS: usize = 100_000;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,7 +152,7 @@ pub fn preview(request: &ReplaceRequest) -> Result<ReplacePreview, SearchError> 
             found.skipped += 1;
             continue;
         };
-        let edited = rewrite(text, &matcher, request, lines_left.min(MAX_LINES_PER_FILE));
+        let edited = rewrite(text, &matcher, request, lines_left.min(MAX_LINES_PER_FILE))?;
         if edited.count == 0 {
             continue;
         }
@@ -242,7 +245,12 @@ struct Edit {
 }
 
 /// Matches line by line, as ripgrep does, and keeps every line ending.
-fn rewrite(text: &str, matcher: &Regex, request: &ReplaceRequest, show: usize) -> Rewrite {
+fn rewrite(
+    text: &str,
+    matcher: &Regex,
+    request: &ReplaceRequest,
+    show: usize,
+) -> Result<Rewrite, SearchError> {
     let mut out = Rewrite {
         text: String::with_capacity(text.len()),
         count: 0,
@@ -252,6 +260,7 @@ fn rewrite(text: &str, matcher: &Regex, request: &ReplaceRequest, show: usize) -
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     out.text.push_str(&text[..text.len() - body.len()]);
 
+    let mut output_len = text.len();
     for (index, line) in body.split_inclusive('\n').enumerate() {
         let content = line.trim_end_matches(['\r', '\n']);
         let mut edits = Vec::new();
@@ -259,7 +268,28 @@ fn rewrite(text: &str, matcher: &Regex, request: &ReplaceRequest, show: usize) -
             let Some(found) = captures.get(0).filter(|found| !found.is_empty()) else {
                 continue;
             };
-            let mut replacement = String::new();
+            if out.count >= MAX_REPLACEMENTS {
+                return Err(failure(
+                    "REPLACEMENT_LIMIT_EXCEEDED",
+                    format!("More than {MAX_REPLACEMENTS} replacements"),
+                ));
+            }
+            let replacement_len = if request.options.regex {
+                expanded_len(&captures, &request.replacement)
+            } else {
+                request.replacement.len()
+            };
+            output_len = output_len
+                .checked_add(replacement_len)
+                .and_then(|length| length.checked_sub(found.len()))
+                .ok_or_else(|| failure("REPLACEMENT_LIMIT_EXCEEDED", "Replacement is too large"))?;
+            if output_len > MAX_REWRITE_BYTES {
+                return Err(failure(
+                    "REPLACEMENT_LIMIT_EXCEEDED",
+                    format!("Expanded file exceeds {MAX_REWRITE_BYTES} bytes"),
+                ));
+            }
+            let mut replacement = String::with_capacity(replacement_len);
             if request.options.regex {
                 captures.expand(&request.replacement, &mut replacement);
             } else {
@@ -295,7 +325,55 @@ fn rewrite(text: &str, matcher: &Regex, request: &ReplaceRequest, show: usize) -
             out.hidden_lines += 1;
         }
     }
-    out
+    Ok(out)
+}
+
+fn expanded_len(captures: &regex::Captures<'_>, template: &str) -> usize {
+    let bytes = template.as_bytes();
+    let mut total = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'$' {
+            total += 1;
+            at += 1;
+            continue;
+        }
+        at += 1;
+        if at < bytes.len() && bytes[at] == b'{' {
+            at += 1;
+            let name_start = at;
+            while at < bytes.len() && bytes[at] != b'}' {
+                at += 1;
+            }
+            if at < bytes.len() {
+                if let Ok(name) = std::str::from_utf8(&bytes[name_start..at]) {
+                    total += captures.name(name).map_or(0, |value| value.as_str().len());
+                }
+                at += 1;
+                continue;
+            }
+        } else {
+            let name_start = at;
+            while at < bytes.len()
+                && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_')
+            {
+                at += 1;
+            }
+            if at > name_start {
+                if let Ok(name) = std::str::from_utf8(&bytes[name_start..at]) {
+                    total += name
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|index| captures.get(index))
+                        .or_else(|| captures.name(name))
+                        .map_or(0, |value| value.as_str().len());
+                }
+                continue;
+            }
+        }
+        total += 1;
+    }
+    total
 }
 
 /// The part of a line around its first change, so minified files stay small.
@@ -343,6 +421,7 @@ fn replace_in_file(
     matcher: &Regex,
     request: &ReplaceRequest,
 ) -> Result<usize, SearchError> {
+    let _write_guard = write_lock::acquire();
     let relative = Path::new(&target.path);
     let plain = relative
         .components()
@@ -379,7 +458,7 @@ fn replace_in_file(
     }
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| failure("READ_ERROR", "The file is not UTF-8 text"))?;
-    let edited = rewrite(text, matcher, request, 0);
+    let edited = rewrite(text, matcher, request, 0)?;
     if edited.count == 0 {
         return Ok(0);
     }
@@ -401,10 +480,14 @@ struct Temporary(Option<PathBuf>);
 impl Temporary {
     fn write(target: &Path, bytes: &[u8], permissions: fs::Permissions) -> io::Result<Self> {
         let path = target.with_file_name(format!(".se-replace-{}.tmp", uuid::Uuid::new_v4()));
-        let mut file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        options
             .write(true)
             .create_new(true)
-            .open(&path)?;
+            ;
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
         let temporary = Self(Some(path));
         file.write_all(bytes)?;
         file.set_permissions(permissions)?;

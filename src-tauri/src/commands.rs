@@ -3848,7 +3848,7 @@ pub async fn search_content_stream(
     let filter = match SearchFilter::new(&trimmed_query, &validated_root, &request.options) {
         Ok(filter) => filter,
         Err(error) => {
-            let _ = app_handle.emit(
+            if let Err(emit_error) = app_handle.emit(
                 "search-content-done",
                 SearchContentDoneEvent {
                     search_id: request.search_id,
@@ -3858,7 +3858,9 @@ pub async fn search_content_stream(
                     code: Some(error.code.to_string()),
                     error: Some(error.message),
                 },
-            );
+            ) {
+                log::error!("[search-process] kind=content stage=done_event error={emit_error}");
+            }
             return Ok(IpcResult::success(()));
         }
     };
@@ -4199,7 +4201,7 @@ pub async fn search_file_names_stream(
     let filter = match SearchFilter::new(&trimmed_query, &validated_root, &request.options) {
         Ok(filter) => filter,
         Err(error) => {
-            let _ = app_handle.emit(
+            if let Err(emit_error) = app_handle.emit(
                 "search-file-names-done",
                 SearchFileNamesDoneEvent {
                     search_id,
@@ -4208,7 +4210,9 @@ pub async fn search_file_names_stream(
                     code: Some(error.code.to_string()),
                     error: Some(error.message),
                 },
-            );
+            ) {
+                log::error!("[search-process] kind=file_name stage=done_event error={emit_error}");
+            }
             return Ok(IpcResult::success(()));
         }
     };
@@ -7944,7 +7948,11 @@ pub async fn git_get_diff(
 
 #[tauri::command]
 pub async fn git_blame(cwd: String, path: String) -> Result<Vec<GitBlameLine>, String> {
-    crate::trackers::git_tracker::git_blame(&cwd, &path)
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::trackers::git_tracker::git_blame(&cwd, &path)
+    })
+    .await
+    .map_err(|error| format!("git blame task failed: {error}"))?
 }
 
 /// Stage a single file (`git add`).

@@ -382,7 +382,15 @@ pub async fn replace_preview(
     Json(req): Json<ReplaceRequest>,
 ) -> impl IntoResponse {
     let root = project_search_root(&state, &req.scope_root, &req.root_path);
-    replace_response("preview", root, move || search_replace::preview(&req)).await
+    let authorized_root = root.clone().ok();
+    replace_response("preview", root, move || {
+        let root = authorized_root.ok_or_else(|| fail_search("PATH_VALIDATION_FAILED", "Invalid search path"))?;
+        let mut req = req;
+        req.scope_root.clone_from(&root);
+        req.root_path = root;
+        search_replace::preview(&req)
+    })
+    .await
 }
 
 /// `POST /search/replace-apply` — writes the chosen files. Local operator only,
@@ -397,7 +405,19 @@ pub async fn replace_apply(
         return (StatusCode::OK, Json(forbidden));
     }
     let root = project_search_root(&state, &req.replace.scope_root, &req.replace.root_path);
-    replace_response("apply", root, move || search_replace::apply(&req)).await
+    let authorized_root = root.clone().ok();
+    replace_response("apply", root, move || {
+        let root = authorized_root.ok_or_else(|| fail_search("PATH_VALIDATION_FAILED", "Invalid search path"))?;
+        let mut req = req;
+        req.replace.scope_root.clone_from(&root);
+        req.replace.root_path = root;
+        search_replace::apply(&req)
+    })
+    .await
+}
+
+fn fail_search(code: &'static str, message: &'static str) -> SearchError {
+    SearchError { code, message: message.to_string() }
 }
 
 async fn replace_response<T: Send + 'static>(

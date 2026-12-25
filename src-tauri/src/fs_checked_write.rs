@@ -1,8 +1,10 @@
 use crate::commands::IpcResult;
-use std::fs::{OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions, TryLockError};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use tauri_plugin_fs::FsExt;
+
+use crate::write_lock;
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -23,18 +25,20 @@ pub(crate) fn checked_write(
             "FILE_MISSING"
         });
     }
+    let _write_guard = write_lock::acquire();
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)
         .map_err(|_| "WRITE_ERROR")?;
     // Some network volumes have no locks; only a lock someone holds blocks the save.
-    if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
-        return Err("WRITE_ERROR");
+    if let Err(error) = file.try_lock() {
+        return Err(match error {
+            TryLockError::WouldBlock | TryLockError::Error(_) => "WRITE_ERROR",
+        });
     }
     let mut bytes = Vec::new();
     (&mut file)
-        .take((expected.len() + BOM.len() + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "READ_ERROR")?;
     // The desktop decoder drops a byte order mark: compare without it, and keep it.
@@ -47,10 +51,73 @@ pub(crate) fn checked_write(
         return Err("FILE_CHANGED");
     }
     if content != expected {
-        file.seek(SeekFrom::Start(start as u64))
-            .and_then(|_| file.write_all(content.as_bytes()))
-            .and_then(|()| file.set_len((start + content.len()) as u64))
-            .map_err(|_| "WRITE_ERROR")?;
+        let replacement = [&bytes[..start], content.as_bytes()].concat();
+        let permissions = file.metadata().map_err(|_| "READ_ERROR")?.permissions();
+        let temporary_path = path.with_file_name(format!(
+            ".se-checked-write-{}.tmp",
+            uuid::Uuid::new_v4()
+        ));
+        #[cfg(unix)]
+        let multiple_links = {
+            use std::os::unix::fs::MetadataExt;
+            file.metadata().map(|metadata| metadata.nlink() > 1).unwrap_or(true)
+        };
+        #[cfg(not(unix))]
+        let multiple_links = false;
+        let temporary = (!multiple_links).then(|| {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary_path)
+        });
+        if let Some(Ok(mut temporary)) = temporary {
+            let result = (|| {
+                temporary.write_all(&replacement)?;
+                temporary.set_permissions(permissions)?;
+                temporary.sync_all()?;
+                if fs::canonicalize(path).map_err(|_| io::Error::from(ErrorKind::NotFound))? != path
+                    || fs::read(path)? != bytes
+                {
+                    return Err(io::Error::from(ErrorKind::WouldBlock));
+                }
+                fs::rename(&temporary_path, path)
+            })();
+            if let Err(error) = result {
+                let _ = fs::remove_file(&temporary_path);
+                if error.kind() == ErrorKind::WouldBlock {
+                    return Err("FILE_CHANGED");
+                }
+                // A directory that cannot support a temporary replacement falls
+                // through to the recoverable in-place path below.
+                if error.kind() != ErrorKind::PermissionDenied
+                    && error.kind() != ErrorKind::ReadOnlyFilesystem
+                {
+                    return Err("WRITE_ERROR");
+                }
+            } else {
+                return Ok(());
+            }
+        }
+
+        // Multiple hard links cannot be replaced without changing link
+        // semantics. Keep the old bytes so a partial write can be restored.
+        let result = file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| file.write_all(&replacement))
+            .and_then(|_| file.set_len(replacement.len() as u64));
+        if let Err(error) = result {
+            let restored = file
+                .seek(SeekFrom::Start(0))
+                .and_then(|_| file.write_all(&bytes))
+                .and_then(|_| file.set_len(bytes.len() as u64));
+            if restored.is_err() {
+                log::error!("[editor] failed to restore checked write after {error}");
+            }
+            return Err("WRITE_ERROR");
+        }
+        if multiple_links {
+            return Ok(());
+        }
     }
     Ok(())
 }

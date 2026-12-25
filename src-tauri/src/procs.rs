@@ -166,7 +166,7 @@ fn describe(system: &System) -> ProcessSnapshot {
                 cpu: process.cpu_usage(),
                 memory: process.memory(),
                 from_app: descends_from(pid, &roots, &parents),
-                can_end: refusal(pid, process).is_none(),
+            can_end: refusal(pid, process).is_none(),
             }
         })
         .collect();
@@ -203,7 +203,7 @@ fn descends_from(pid: u32, roots: &HashSet<u32>, parents: &HashMap<u32, u32>) ->
 }
 
 fn refusal(pid: u32, process: &Process) -> Option<ProcessError> {
-    if pid <= 1 || is_own(pid, process.cmd()) {
+    if pid <= 1 || is_own(pid, process.cmd()) || same_executable_as_host(process) {
         return Some(ProcessError::new(
             "PROCESS_PROTECTED",
             "This process keeps the app or the system running",
@@ -213,14 +213,39 @@ fn refusal(pid: u32, process: &Process) -> Option<ProcessError> {
     {
         // SAFETY: `geteuid` has no preconditions and always succeeds.
         let me = unsafe { libc::geteuid() };
-        if me != 0 && process.user_id().map(|user| **user) != Some(me) {
+        if process.user_id().map(|user| **user) != Some(me) {
             return Some(ProcessError::new(
                 "NOT_PERMITTED",
                 "This process belongs to another user",
             ));
         }
     }
+    #[cfg(windows)]
+    {
+        let current = System::new_with_specifics(
+            sysinfo::RefreshKind::nothing().with_processes(details()),
+        )
+        .process(Pid::from_u32(std::process::id()))
+        .and_then(|process| process.user_id());
+        if current.is_none() || process.user_id() != current {
+            return Some(ProcessError::new(
+                "NOT_PERMITTED",
+                "This process belongs to another user or its owner is unknown",
+            ));
+        }
+    }
     None
+}
+
+fn same_executable_as_host(process: &Process) -> bool {
+    let Some(executable) = process.exe() else {
+        return false;
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| executable.canonicalize().ok().map(|other| path == other))
+        .unwrap_or(false)
 }
 
 fn is_secret_flag(arg: &str) -> bool {

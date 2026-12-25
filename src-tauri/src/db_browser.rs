@@ -23,6 +23,7 @@ const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
 const DEFAULT_ROWS: u32 = 200;
 const MAX_ROWS: u32 = 500;
 const MAX_COLUMNS: usize = 500;
+const MAX_TOTAL_CELLS: usize = 500_000;
 const MAX_CELL_CHARS: usize = 4096;
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FILTER_CHARS: usize = 1000;
@@ -47,7 +48,7 @@ pub struct DataBrowseError {
 }
 
 impl DataBrowseError {
-    fn new(code: &'static str, error: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, error: impl Into<String>) -> Self {
         Self {
             error: error.into(),
             code,
@@ -715,10 +716,21 @@ fn load_csv(
     let mut record = csv::StringRecord::new();
     let mut first = None;
     let mut width = 0;
+    let mut total_cells: usize = 0;
+    let mut partial = false;
     // Per column below the first record: whether every value is a number.
     let mut numbers: Vec<Option<bool>> = Vec::new();
     let mut reader = csv_reader(text, delimiter);
     while reader.read_record(&mut record)? {
+        if record.len() > MAX_COLUMNS {
+            partial = true;
+            continue;
+        }
+        total_cells = total_cells.saturating_add(record.len());
+        if total_cells > MAX_TOTAL_CELLS {
+            partial = true;
+            break;
+        }
         width = width.max(record.len());
         if first.is_none() {
             first = Some(record.clone());
@@ -731,7 +743,6 @@ fn load_csv(
             }
         }
     }
-    let partial = width > MAX_COLUMNS;
     let width = width.min(MAX_COLUMNS);
     let Some(first) = first.filter(|_| width > 0) else {
         return Ok(LoadedTable {
@@ -764,6 +775,9 @@ fn load_csv(
         let mut skip = header;
         while reader.read_record(&mut record)? {
             if std::mem::take(&mut skip) {
+                continue;
+            }
+            if record.len() > MAX_COLUMNS {
                 continue;
             }
             statement.execute(params_from_iter((0..width).map(|index| record.get(index))))?;
@@ -805,7 +819,7 @@ fn parse_line(line: &str) -> Option<Vec<(String, Value)>> {
     if line.trim_start().starts_with('{') {
         serde_json::from_str::<Fields>(line)
             .ok()
-            .map(|fields| fields.0)
+            .map(|fields| fields.0.into_iter().take(MAX_COLUMNS).collect())
     } else {
         serde_json::from_str::<Value>(line)
             .ok()
@@ -832,11 +846,21 @@ fn load_jsonl(connection: &mut Connection, text: &str) -> Result<LoadedTable, Da
     let mut places: HashMap<String, usize> = HashMap::new();
     let mut partial = false;
     let mut skipped_lines = 0;
+    let mut total_cells: usize = 0;
     for line in lines() {
         let Some(fields) = parse_line(line) else {
             skipped_lines += 1;
             continue;
         };
+        if fields.len() > MAX_COLUMNS {
+            partial = true;
+            continue;
+        }
+        total_cells = total_cells.saturating_add(fields.len());
+        if total_cells > MAX_TOTAL_CELLS {
+            partial = true;
+            break;
+        }
         for (name, _) in fields {
             if places.contains_key(&name) {
                 continue;
@@ -855,7 +879,12 @@ fn load_jsonl(connection: &mut Connection, text: &str) -> Result<LoadedTable, Da
         let transaction = connection.transaction()?;
         {
             let mut statement = transaction.prepare(&insert)?;
+            let mut cells: usize = 0;
             for fields in lines().filter_map(parse_line) {
+                cells = cells.saturating_add(fields.len());
+                if cells > MAX_TOTAL_CELLS {
+                    break;
+                }
                 let mut row = vec![SqlValue::Null; width];
                 for (name, value) in fields {
                     if let Some(index) = places.get(&name) {

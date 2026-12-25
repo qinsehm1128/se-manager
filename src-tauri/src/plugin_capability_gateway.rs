@@ -2305,7 +2305,11 @@ async fn dispatch_app_capability(
         "se.search.content" => {
             let req: crate::commands::SearchContentRequest = serde_json::from_value(params)
                 .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
-            let _ = resolve_authorized_path(&req.scope_root, authorized_roots, true)?;
+            let authorized = resolve_authorized_path(&req.scope_root, authorized_roots, true)?;
+            let authorized = authorized.to_string_lossy().into_owned();
+            let mut req = req;
+            req.scope_root.clone_from(&authorized);
+            req.root_path = authorized;
             let res = crate::commands::search_content(req)
                 .await
                 .map_err(GatewayError::execution_failed)?;
@@ -2323,7 +2327,11 @@ async fn dispatch_app_capability(
         "se.search.replaceApply" => {
             let req: crate::search_replace::ReplaceApplyRequest = serde_json::from_value(params)
                 .map_err(|e| GatewayError::invalid_params(e.to_string()))?;
-            let _ = resolve_authorized_path(&req.replace.scope_root, authorized_roots, true)?;
+            let authorized = resolve_authorized_path(&req.replace.scope_root, authorized_roots, true)?;
+            let authorized = authorized.to_string_lossy().into_owned();
+            let mut req = req;
+            req.replace.scope_root.clone_from(&authorized);
+            req.replace.root_path = authorized;
             let res = crate::commands::search_replace_apply(req)
                 .await
                 .map_err(GatewayError::execution_failed)?;

@@ -143,6 +143,7 @@ pub fn list_paths(
 ) -> Result<(Vec<String>, bool), String> {
     let mut command = std::process::Command::new(detect_rg_path());
     command
+        .arg("--null")
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -155,7 +156,7 @@ pub fn list_paths(
     let mut failure = None;
     match child.stdout.take() {
         Some(stdout) => {
-            for line in BufReader::new(stdout).split(b'\n') {
+            for line in BufReader::new(stdout).split(b'\0') {
                 // A name that is not UTF-8 cannot be passed on as text.
                 let path = match line.map(String::from_utf8) {
                     Ok(Ok(path)) => path,

@@ -806,6 +806,9 @@ pub async fn data(
         return (StatusCode::OK, Json(forbidden));
     }
     let result = tokio::task::spawn_blocking(move || {
+        if path.canonicalize().map_err(|error| super::db_browser::DataBrowseError::new("READ_ERROR", error.to_string()))? != path {
+            return Err(super::db_browser::DataBrowseError::new("PATH_CHANGED", "Authorized data path changed"));
+        }
         super::db_browser::load_data_page(&path, format, &request)
     })
     .await;
@@ -853,8 +856,18 @@ pub async fn pdf(
         )
             .into_response();
     }
-    let result =
-        tokio::task::spawn_blocking(move || super::document_preview::load_pdf_preview(&path)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        let canonical = path.canonicalize().map_err(|error| {
+            super::document_preview::DocumentPreviewError::new("READ_ERROR", error.to_string())
+        })?;
+        if canonical != path {
+            return Err(super::document_preview::DocumentPreviewError::new(
+                "PATH_CHANGED",
+                "Authorized PDF path changed",
+            ));
+        }
+        super::document_preview::load_pdf_preview(&path)
+    }).await;
     match result {
         Ok(Ok(bytes)) => (
             StatusCode::OK,
@@ -930,6 +943,12 @@ pub async fn archive_entries(
         }
     };
     let result = tokio::task::spawn_blocking(move || {
+        let canonical = path.canonicalize().map_err(|error| {
+            super::document_preview::DocumentPreviewError::new("READ_ERROR", error.to_string())
+        })?;
+        if canonical != path {
+            return Err(super::document_preview::DocumentPreviewError::new("PATH_CHANGED", "Authorized archive path changed"));
+        }
         let target_format = super::document_preview::detect_archive_format(&path)?;
         if target_format != requested_format {
             return Err(super::document_preview::DocumentPreviewError::new(
@@ -993,6 +1012,12 @@ pub async fn archive_entry(
     };
     let entry_name = q.entry;
     let result = tokio::task::spawn_blocking(move || {
+        let canonical = path.canonicalize().map_err(|error| {
+            super::document_preview::DocumentPreviewError::new("READ_ERROR", error.to_string())
+        })?;
+        if canonical != path {
+            return Err(super::document_preview::DocumentPreviewError::new("PATH_CHANGED", "Authorized archive path changed"));
+        }
         let target_format = super::document_preview::detect_archive_format(&path)?;
         if target_format != requested_format {
             return Err(super::document_preview::DocumentPreviewError::new(

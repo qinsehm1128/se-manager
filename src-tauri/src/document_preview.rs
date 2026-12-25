@@ -41,6 +41,7 @@ pub const MAX_ARCHIVE_TOTAL_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
 pub const MAX_ARCHIVE_GZ_STREAM_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum uncompressed bytes read when previewing a single text entry (512 KiB).
 pub const MAX_ARCHIVE_PREVIEW_BYTES: usize = 512 * 1024;
+pub const MAX_ARCHIVE_CENTRAL_DIRECTORY_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ArchiveLimits {
@@ -411,10 +412,11 @@ pub fn list_archive_entries_with_limits(
 }
 
 fn list_zip_entries(
-    file: File,
+    mut file: File,
     file_size: u64,
     limits: ArchiveLimits,
 ) -> Result<ArchiveListing, DocumentPreviewError> {
+    preflight_zip(&mut file, limits)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         DocumentPreviewError::new("INVALID_ARCHIVE", format!("Invalid zip archive: {e}"))
     })?;
@@ -645,10 +647,11 @@ pub fn read_archive_entry_with_limits(
 }
 
 fn read_zip_entry(
-    file: File,
+    mut file: File,
     entry_path: &str,
     limits: ArchiveLimits,
 ) -> Result<ArchiveEntryPreview, DocumentPreviewError> {
+    preflight_zip(&mut file, limits)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         DocumentPreviewError::new("INVALID_ARCHIVE", format!("Invalid zip archive: {e}"))
     })?;
@@ -740,6 +743,76 @@ fn read_zip_entry(
         .map_err(|e| DocumentPreviewError::new("INVALID_ARCHIVE", format!("Corrupt zip stream: {e}")))?;
 
     decode_preview_text(entry_path.to_string(), bytes, limits.max_preview_bytes)
+}
+
+fn preflight_zip(file: &mut File, limits: ArchiveLimits) -> Result<(), DocumentPreviewError> {
+    let length = file
+        .metadata()
+        .map_err(|error| DocumentPreviewError::new("READ_ERROR", error.to_string()))?
+        .len();
+    let window = length.min(65_557) as usize;
+    file.seek(SeekFrom::End(-(window as i64)))
+        .map_err(|error| DocumentPreviewError::new("READ_ERROR", error.to_string()))?;
+    let mut tail = vec![0; window];
+    file.read_exact(&mut tail)
+        .map_err(|error| DocumentPreviewError::new("READ_ERROR", error.to_string()))?;
+    let eocd = tail
+        .windows(4)
+        .rposition(|signature| signature == b"PK\x05\x06")
+        .ok_or_else(|| DocumentPreviewError::new("INVALID_ARCHIVE", "ZIP end record is missing"))?;
+    let read_u16 = |at: usize| -> Result<u64, DocumentPreviewError> {
+        let bytes = tail.get(at..at + 2).ok_or_else(|| {
+            DocumentPreviewError::new("INVALID_ARCHIVE", "Truncated ZIP end record")
+        })?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]) as u64)
+    };
+    let read_u32 = |at: usize| -> Result<u64, DocumentPreviewError> {
+        let bytes = tail.get(at..at + 4).ok_or_else(|| {
+            DocumentPreviewError::new("INVALID_ARCHIVE", "Truncated ZIP end record")
+        })?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64)
+    };
+    let mut entries = read_u16(eocd + 10)?;
+    let mut central_size = read_u32(eocd + 12)?;
+    if entries == u16::MAX as u64 || central_size == u32::MAX as u64 {
+        let locator = tail[..eocd]
+            .windows(4)
+            .rposition(|signature| signature == b"PK\x06\x07")
+            .ok_or_else(|| DocumentPreviewError::new("INVALID_ARCHIVE", "ZIP64 locator is missing"))?;
+        let offset_bytes = tail.get(locator + 8..locator + 16).ok_or_else(|| {
+            DocumentPreviewError::new("INVALID_ARCHIVE", "Invalid ZIP64 locator")
+        })?;
+        let offset = u64::from_le_bytes(offset_bytes.try_into().map_err(|_| {
+            DocumentPreviewError::new("INVALID_ARCHIVE", "Invalid ZIP64 locator")
+        })?);
+        if offset > length.saturating_sub(56) {
+            return Err(DocumentPreviewError::new("INVALID_ARCHIVE", "Invalid ZIP64 directory"));
+        }
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| DocumentPreviewError::new("READ_ERROR", error.to_string()))?;
+        let mut header = [0; 56];
+        file.read_exact(&mut header)
+            .map_err(|error| DocumentPreviewError::new("READ_ERROR", error.to_string()))?;
+        if &header[..4] != b"PK\x06\x06" {
+            return Err(DocumentPreviewError::new("INVALID_ARCHIVE", "Invalid ZIP64 directory"));
+        }
+        entries = u64::from_le_bytes(header[32..40].try_into().map_err(|_| {
+            DocumentPreviewError::new("INVALID_ARCHIVE", "Invalid ZIP64 directory")
+        })?);
+        central_size = u64::from_le_bytes(header[40..48].try_into().map_err(|_| {
+            DocumentPreviewError::new("INVALID_ARCHIVE", "Invalid ZIP64 directory")
+        })?);
+    }
+    if entries > limits.max_entries as u64 || central_size > MAX_ARCHIVE_CENTRAL_DIRECTORY_BYTES {
+        return Err(DocumentPreviewError::new(
+            "ARCHIVE_LIMIT_EXCEEDED",
+            format!("ZIP central directory exceeds the safety limit (entries={entries}, bytes={central_size})"),
+        ));
+    }
+    if central_size > length {
+        return Err(DocumentPreviewError::new("INVALID_ARCHIVE", "ZIP central directory is truncated"));
+    }
+    Ok(())
 }
 
 fn read_tar_entry<R: Read>(
