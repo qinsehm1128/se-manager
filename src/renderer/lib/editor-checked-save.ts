@@ -21,16 +21,35 @@ export async function checkedEditorSave(
     level: 'warn',
     message: first.code === 'FILE_CHANGED' ? 'Disk version changed' : 'Checked write failed'
   })
-  if (first.code === 'FILE_MISSING' && !auto) {
-    // Nothing on disk to overwrite: an explicit save puts the file back.
-    const restored = await filesystemApi.writeFile(path, mine)
-    return restored.success ? { saved: true, content: mine } : { saved: false, pause: true }
-  }
-  if (first.code !== 'FILE_CHANGED')
-    return { saved: false, pause: first.code === 'READ_ERROR' || first.code === 'FILE_MISSING' }
+  // Auto save never recreates a file some other process removed.
+  if (first.code === 'FILE_MISSING' && auto) return { saved: false, pause: true }
+  if (first.code !== 'FILE_CHANGED' && first.code !== 'FILE_MISSING')
+    return { saved: false, pause: first.code === 'READ_ERROR' }
   const read = await filesystemApi.readFile(path)
-  if (!read.success || !current()) return { saved: false, pause: true }
-  const disk = read.data.content
+  if (!current()) return { saved: false, pause: true }
+  let disk: string | null = null
+  if (read.success) disk = read.data.content
+  else if (first.code !== 'FILE_MISSING') return { saved: false, pause: true }
+  if (disk === null) {
+    // The path may have come back since the failed check. A read failure
+    // alone is not proof of absence (it can also mean no permission), so ask
+    // the checked write again: equal expected and replacement bytes only
+    // verify on the host and never write.
+    const probe = await filesystemApi.writeFile(path, base, base)
+    if (!current()) return { saved: false, pause: true }
+    if (probe.success) disk = base
+    else if (probe.code === 'FILE_CHANGED') {
+      const reread = await filesystemApi.readFile(path)
+      if (!reread.success) return { saved: false, pause: true }
+      disk = reread.data.content
+    } else if (probe.code === 'FILE_MISSING') {
+      const restored = await filesystemApi.writeFile(path, mine)
+      if (!restored.success)
+        void logFrontendError({ source: 'editor.save', level: 'warn', message: 'Restore failed' })
+      return restored.success ? { saved: true, content: mine } : { saved: false, pause: true }
+    } else return { saved: false, pause: true }
+  }
+  if (!current()) return { saved: false, pause: true }
   const merged = mergeEditorText(base, mine, disk)
   let content = merged
   if (content === null) {

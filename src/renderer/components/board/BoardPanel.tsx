@@ -100,13 +100,21 @@ export function BoardPanel({ filePath, isVisible }: BoardPanelProps): React.JSX.
     if (content !== undefined) doc.syncFromBuffer()
   }, [doc, content])
 
-  const selectedDomId = selected === null ? null : `${domId}-card-${selected}`
+  const visiblePlace = (id: CardId): [number, number] | null => {
+    const place = findCard(board, id)
+    return place && cardMatches(board.lanes[place[0]].cards[place[1]], query) ? place : null
+  }
+  const selection = selected === null ? null : visiblePlace(selected)
+  const selectedDomId = selection ? `${domId}-card-${selected}` : null
   useEffect(() => {
-    if (!selectedDomId) return
+    if (!selectedDomId) {
+      if (selected !== null) setSelected(null)
+      return
+    }
     document
       .getElementById(selectedDomId)
       ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [selectedDomId])
+  }, [selected, selectedDomId])
 
   const visibleCards = (lane: number): Card[] =>
     board.lanes[lane].cards.filter((card) => cardMatches(card, query))
@@ -135,7 +143,7 @@ export function BoardPanel({ filePath, isVisible }: BoardPanelProps): React.JSX.
   }
 
   const removeCard = (card: CardId): void => {
-    const place = findCard(board, card)
+    const place = visiblePlace(card)
     if (!place) return
     if (selected === card) {
       const cards = visibleCards(place[0])
@@ -168,7 +176,7 @@ export function BoardPanel({ filePath, isVisible }: BoardPanelProps): React.JSX.
     event.preventDefault()
     draggedCard.current = null
     setDropTarget(null)
-    const from = findCard(board, card)
+    const from = visiblePlace(card)
     if (!from) return
     const at = dropIndex(event, lane)
     // `move` counts the lane without the moved card.
@@ -189,8 +197,7 @@ export function BoardPanel({ filePath, isVisible }: BoardPanelProps): React.JSX.
       return
     }
 
-    const place = selected === null ? null : findCard(board, selected)
-    if (selected === null || !place) {
+    if (selected === null || !selection) {
       if (!event.key.startsWith('Arrow')) return
       event.preventDefault()
       const lane = board.lanes.findIndex((_, index) => visibleCards(index).length > 0)
@@ -198,7 +205,7 @@ export function BoardPanel({ filePath, isVisible }: BoardPanelProps): React.JSX.
       return
     }
 
-    const [lane, index] = place
+    const [lane, index] = selection
     const cards = visibleCards(lane)
     const at = cards.findIndex((card) => card.id === selected)
     switch (event.key) {
@@ -364,6 +371,9 @@ export function BoardPanel({ filePath, isVisible }: BoardPanelProps): React.JSX.
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         className="text-destructive focus:text-destructive"
+                        disabled={
+                          query !== '' && lane.cards.some((card) => !cardMatches(card, query))
+                        }
                         onSelect={() => doc.removeLane(laneIndex)}
                       >
                         {lane.cards.length > 0

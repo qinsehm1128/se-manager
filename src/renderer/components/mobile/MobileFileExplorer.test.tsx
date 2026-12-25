@@ -31,6 +31,7 @@ const mockOpenFile = vi.fn()
 const mockCloseFile = vi.fn()
 const mockAddEditorTab = vi.fn()
 const mockRemoveTab = vi.fn()
+const mockWorkspaceUpdate = vi.hoisted(() => vi.fn())
 
 // Stable editor state object so tests can seed `openFiles` and have the
 // component read the same map via `useEditorStore.getState()`.
@@ -73,14 +74,17 @@ vi.mock('@/stores/file-explorer-store', () => ({
 }))
 
 vi.mock('@/stores/editor-store', () => ({
+  changingEditorPaths: new Set(),
   useActiveFilePath: () => mockEditorStore.activeFilePath,
   useEditorStore: {
+    setState: (patch: Partial<typeof mockEditorStore>) => Object.assign(mockEditorStore, patch),
     getState: () => mockEditorStore
   }
 }))
 
 vi.mock('@/stores/workspace-store', () => ({
   useWorkspaceStore: {
+    setState: mockWorkspaceUpdate,
     getState: vi.fn(() => ({
       addEditorTab: mockAddEditorTab,
       removeTab: mockRemoveTab
@@ -613,8 +617,20 @@ describe('MobileFileExplorer', () => {
     )
     // Clearing rename state before the await prevents a double submit.
     expect(mockRenameFile).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(mockCloseFile).toHaveBeenCalledWith('/proj/old.txt'))
-    await waitFor(() => expect(mockRemoveTab).toHaveBeenCalledWith('edit-/proj/old.txt'))
+    await waitFor(() => expect(mockEditorStore.openFiles.has('/proj/new.txt')).toBe(true))
+    expect(mockEditorStore.openFiles.has('/proj/old.txt')).toBe(false)
+    expect(mockCloseFile).not.toHaveBeenCalled()
+    expect(mockRemoveTab).not.toHaveBeenCalled()
+    const update = mockWorkspaceUpdate.mock.calls[0][0]
+    expect(
+      update({
+        root: {
+          type: 'leaf',
+          activeTabId: 'edit-/proj/old.txt',
+          tabs: [{ type: 'editor', id: 'edit-/proj/old.txt', filePath: '/proj/old.txt' }]
+        }
+      }).root.activeTabId
+    ).toBe('edit-/proj/new.txt')
     await waitFor(() => expect(mockRefreshDirectory).toHaveBeenCalledWith('/proj'))
   })
 

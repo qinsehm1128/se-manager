@@ -154,7 +154,7 @@ export function MarkdownEditor({
       const generation = contentGenerationRef.current
       void (async () => {
         // Capture latest body without emitting, then emit exactly once with new FM.
-        const captured = await capturePendingContent()
+        const captured = await capturePendingContent().catch(() => null)
         if (generation !== contentGenerationRef.current) return
         if (captured !== null) {
           bodyRef.current = captured
@@ -407,6 +407,7 @@ export function MarkdownEditor({
 
   const handleRichWikilinkKeyDownCapture = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return
       if (!wikilinks.completion) return
       const count = Math.min(wikilinks.completionItems.length, 30)
       if (event.key === 'Escape') {

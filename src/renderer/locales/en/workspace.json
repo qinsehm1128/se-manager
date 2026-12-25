@@ -191,6 +191,7 @@
     "resizeAria": "Resize file explorer",
     "deleteConfirm": "Delete “{{name}}”? This cannot be undone.",
     "deleteConfirmMany": "Delete {{count}} items? This cannot be undone.",
+    "discardDrafts": "Unsaved changes will be lost.",
     "cancel": "Cancel",
     "delete": "Delete",
     "deleteFailed": "Failed to delete {{path}}: {{message}}",

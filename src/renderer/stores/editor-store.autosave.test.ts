@@ -82,6 +82,21 @@ describe('editor-store auto-save wiring (GH-539)', () => {
     expect(useEditorStore.getState().openFiles.get(path)?.isDirty).toBe(false)
   })
 
+  it('saves an undo back to the old baseline while an auto-save is in flight', async () => {
+    setAutoSave(true)
+    const write = Promise.withResolvers<Awaited<ReturnType<typeof filesystemApi.writeFile>>>()
+    vi.mocked(filesystemApi.writeFile).mockReturnValueOnce(write.promise)
+    useEditorStore.getState().updateContent(path, 'edited')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(filesystemApi.writeFile).toHaveBeenCalledWith(path, 'edited', 'original')
+
+    useEditorStore.getState().updateContent(path, 'original')
+    write.resolve({ success: true, data: undefined })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(filesystemApi.writeFile).toHaveBeenLastCalledWith(path, 'original', 'edited')
+    expect(useEditorStore.getState().openFiles.get(path)?.isDirty).toBe(false)
+  })
+
   it('does not auto-save when the setting is disabled', async () => {
     setAutoSave(false)
 

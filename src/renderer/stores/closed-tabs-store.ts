@@ -70,7 +70,7 @@ export type ClosedTabEntryInput = DistributiveOmit<ClosedTabEntry, 'id' | 'close
 interface ClosedTabsState {
   historyByProject: Record<string, ClosedTabEntry[]>
   recordClosedTab: (input: ClosedTabEntryInput) => ClosedTabEntry | null
-  popClosedTab: (projectId: string) => ClosedTabEntry | null
+  popClosedTab: (projectId: string, entryId?: string) => ClosedTabEntry | null
   peekClosedTab: (projectId: string) => ClosedTabEntry | null
   getClosedTabs: (projectId: string) => ClosedTabEntry[]
   clearProjectHistory: (projectId: string) => void
@@ -113,17 +113,19 @@ export const useClosedTabsStore = create<ClosedTabsState>((set, get) => ({
     return entry
   },
 
-  popClosedTab: (projectId) => {
+  popClosedTab: (projectId, entryId) => {
     const list = get().historyByProject[projectId]
     if (!list || list.length === 0) return null
-    const [head, ...rest] = list
+    // A newer tab can close while the selected entry is still loading.
+    const entry = entryId ? list.find((item) => item.id === entryId) : list[0]
+    if (!entry) return null
     set((state) => ({
       historyByProject: {
         ...state.historyByProject,
-        [projectId]: rest
+        [projectId]: list.filter((item) => item !== entry)
       }
     }))
-    return head
+    return entry
   },
 
   peekClosedTab: (projectId) => {

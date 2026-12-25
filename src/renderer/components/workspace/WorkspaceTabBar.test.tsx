@@ -1,5 +1,9 @@
 import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  registerEditorContentFlusher,
+  unregisterEditorContentFlusher
+} from '@/lib/editor-content-flush'
 import { useAttentionStore } from '@/stores/attention-store'
 import type { WorkspaceTab } from '@/stores/workspace-store'
 import type { DragPayload } from '@/types/workspace.types'
@@ -492,6 +496,35 @@ describe('WorkspaceTabBar', () => {
 
     const dirtyDots = container.querySelectorAll('.w-2.h-2.rounded-full.bg-primary')
     expect(dirtyDots.length).toBe(1)
+  })
+
+  it('aborts Close Others before closing any tab if input cannot be flushed', async () => {
+    const onCloseEditorTab = vi.fn()
+    const tabs: WorkspaceTab[] = ['/a.ts', '/b.ts', '/c.ts'].map((filePath) => ({
+      type: 'editor',
+      filePath,
+      id: `edit-${filePath}`
+    }))
+    const flush = vi.fn().mockRejectedValue(new Error('failed'))
+    registerEditorContentFlusher('/c.ts', flush)
+    try {
+      render(
+        <WorkspaceTabBar
+          paneId="pane-a"
+          tabs={tabs}
+          activeTabId="edit-/a.ts"
+          onCloseEditorTab={onCloseEditorTab}
+        />
+      )
+      await flushShellEffect()
+      fireEvent.contextMenu(screen.getByText('a.ts').closest('.group') as HTMLElement)
+      fireEvent.click(await screen.findByText('Close Others'))
+      await flushShellEffect()
+      expect(onCloseEditorTab).not.toHaveBeenCalled()
+      expect(flush).toHaveBeenCalledOnce()
+    } finally {
+      unregisterEditorContentFlusher('/c.ts')
+    }
   })
 
   it('routes Close Others through the dirty-aware close callback (GH-539)', async () => {

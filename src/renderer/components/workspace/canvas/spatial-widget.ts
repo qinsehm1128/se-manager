@@ -1,3 +1,5 @@
+import { closeFileTab } from '@/lib/close-file-tab'
+import { hasEditorContentFlusher } from '@/lib/editor-content-flush'
 import { useAnnotationStore } from '@/stores/annotation-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import { useEditorStore } from '@/stores/editor-store'
@@ -55,6 +57,11 @@ export function closeWidgetTab(
         onCloseEditorTab(tab.filePath)
         return
       }
+      if (hasEditorContentFlusher(tab.filePath)) {
+        void closeFileTab(tab.filePath, tab.id)
+        return
+      }
+      if (useEditorStore.getState().openFiles.get(tab.filePath)?.isDirty) return
       if (!useEditorStore.getState().closeFileIfIdle(tab.filePath)) return
       workspace.closeTab(paneId, tab.id)
       return
@@ -71,7 +78,7 @@ export function closeWidgetTab(
     case 'board':
       // The host owns the save/discard prompt; without one the buffer stays open.
       if (onCloseBoardTab) onCloseBoardTab(tab.filePath)
-      else workspace.closeTab(paneId, tab.id)
+      else void closeFileTab(tab.filePath, tab.id)
       return
     case 'agent-chat':
       workspace.closeTab(paneId, tab.id)

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createSeTheme } from '@/components/editor/codemirror-theme'
 import { markdownWikilinksExtension, type WikilinkClickEvent } from '@/lib/codemirror-wikilinks'
+import { bumpEditorContentRevision, editorContentRevision } from '@/lib/editor-content-flush'
 import { requestSaveEditorFile } from '@/lib/editor-save'
 import { registerEditorSelectionAdapter } from '@/lib/editor-selection-bridge'
 import { buildGitChangeMarkers, gitChangeMarkers, setGitChanges } from '@/lib/git-change-markers'
@@ -214,6 +215,7 @@ export function useCodeMirror(
   const contentRef = useRef(options.content)
   const isExternalUpdate = useRef(false)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingRevisionRef = useRef(0)
   const scrollDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const visibleRangeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const themeCompartment = useRef(new Compartment())
@@ -272,10 +274,15 @@ export function useCodeMirror(
         if (debounceTimerRef.current) {
           clearTimeout(debounceTimerRef.current)
         }
+        const revision = editorContentRevision(filePathRef.current)
+        pendingRevisionRef.current = revision
         debounceTimerRef.current = setTimeout(() => {
           debounceTimerRef.current = null
-          const content = update.state.doc.toString()
-          onChangeRef.current(content)
+          // Reject a snapshot the buffer has moved past (a board edit or external reload).
+          if (editorContentRevision(filePathRef.current) !== revision) return
+          const view = viewRef.current
+          if (!view) return
+          onChangeRef.current(view.state.doc.toString())
         }, 300)
       }
 
@@ -406,7 +413,10 @@ export function useCodeMirror(
         clearTimeout(debounceTimerRef.current)
         debounceTimerRef.current = null
         // Flush the pending change so the last edit isn't lost
-        if (viewRef.current) {
+        if (
+          viewRef.current &&
+          pendingRevisionRef.current === editorContentRevision(filePathRef.current)
+        ) {
           onChangeRef.current(viewRef.current.state.doc.toString())
         }
       }
@@ -439,16 +449,16 @@ export function useCodeMirror(
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
-    const cm = getCM(view)
-    if (vimMode) {
-      if (cm)
-        vimSaveHandlers.set(cm as object, () => {
-          void requestSaveEditorFile(filePathRef.current)
-        })
-    } else if (cm) {
-      vimSaveHandlers.delete(cm as object)
-    }
+    const previous = getCM(view)
+    if (previous) vimSaveHandlers.delete(previous as object)
+    // Enabling Vim installs a new CodeMirror adapter synchronously; bind after the dispatch.
     view.dispatch({ effects: vimCompartment.current.reconfigure(vimMode ? vim() : []) })
+    if (!vimMode) return
+    const cm = getCM(view)
+    if (cm)
+      vimSaveHandlers.set(cm as object, () => {
+        void requestSaveEditorFile(filePathRef.current)
+      })
   }, [vimMode])
 
   useEffect(() => {
@@ -505,6 +515,7 @@ export function useCodeMirror(
     if (!debounceTimerRef.current) return
     clearTimeout(debounceTimerRef.current)
     debounceTimerRef.current = null
+    if (pendingRevisionRef.current !== editorContentRevision(filePathRef.current)) return
     const view = viewRef.current
     if (view) {
       onChangeRef.current(view.state.doc.toString())
@@ -518,6 +529,12 @@ export function useCodeMirror(
     const currentContent = view.state.doc.toString()
     if (currentContent === content.replace(/\r\n/g, '\n')) return
 
+    // The buffer was replaced from outside this view, so a debounced snapshot here is stale.
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+    bumpEditorContentRevision(filePathRef.current)
     isExternalUpdate.current = true
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: content }

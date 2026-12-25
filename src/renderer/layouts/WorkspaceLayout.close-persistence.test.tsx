@@ -3,6 +3,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import {
+  registerEditorContentFlusher,
+  unregisterEditorContentFlusher
+} from '@/lib/editor-content-flush'
 import WorkspaceLayout from './WorkspaceLayout'
 
 const {
@@ -502,6 +506,43 @@ describe('WorkspaceLayout close persistence', () => {
 
     expect(await screen.findByText('Unsaved Changes')).toBeInTheDocument()
     expect(mockRespondToClose).not.toHaveBeenCalled()
+  })
+
+  it('cancels a window close if the pending editor export fails', async () => {
+    const path = '/project/failed.md'
+    mockEditorStoreState.openFiles.set(path, {})
+    registerEditorContentFlusher(path, async () => {
+      throw new Error('export failed')
+    })
+    try {
+      renderLayout()
+      const handler = (mockCloseRequested.mock.calls as unknown as Array<[() => void]>)[0][0]
+      await act(async () => handler())
+      expect(mockRespondToClose).toHaveBeenCalledWith('cancel')
+      expect(mockFlushPendingWrites).not.toHaveBeenCalled()
+    } finally {
+      unregisterEditorContentFlusher(path)
+      mockEditorStoreState.openFiles.clear()
+    }
+  })
+
+  it('waits for unsynced editor input before deciding whether to quit', async () => {
+    const path = '/project/note.md'
+    mockEditorStoreState.openFiles.set(path, {})
+    registerEditorContentFlusher(path, async () => {
+      await Promise.resolve()
+      mockEditorStoreState.getDirtyFileCount.mockReturnValue(1)
+    })
+    try {
+      renderLayout()
+      const handler = (mockCloseRequested.mock.calls as unknown as Array<[() => void]>)[0][0]
+      await act(async () => handler())
+      expect(mockRespondToClose).not.toHaveBeenCalled()
+      expect(await screen.findByText('Unsaved Changes')).toBeInTheDocument()
+    } finally {
+      unregisterEditorContentFlusher(path)
+      mockEditorStoreState.openFiles.clear()
+    }
   })
 
   it('flushes pending persistence writes before closing when there are no dirty files', async () => {

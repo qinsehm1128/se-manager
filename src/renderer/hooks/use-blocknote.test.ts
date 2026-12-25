@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { bumpEditorContentRevision } from '@/lib/editor-content-flush'
 import { useBlockNote } from './use-blocknote'
 
 const { editor, changeListeners } = vi.hoisted(() => {
@@ -246,6 +247,24 @@ describe('useBlockNote document changes', () => {
     expect(newOnChange).toHaveBeenCalledExactlyOnceWith('# Edited')
   })
 
+  it('rejects a failed flush and keeps the document pending for retry', async () => {
+    const onChange = vi.fn()
+    const { result } = renderHook(() =>
+      useBlockNote({ filePath: '/note.md', initialMarkdown: '* a', onChange })
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    act(() => {
+      for (const callback of changeListeners) callback()
+    })
+    editor.blocksToMarkdownLossy.mockRejectedValueOnce(new Error('failed'))
+    await expect(result.current.flushPendingContent()).rejects.toThrow()
+    expect(onChange).not.toHaveBeenCalled()
+    await act(() => result.current.flushPendingContent())
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('# Edited')
+  })
+
   it('emits nothing on flush until the document is edited here', async () => {
     const onChange = vi.fn()
     const { result } = renderHook(() =>
@@ -288,6 +307,78 @@ describe('useBlockNote document changes', () => {
     })
     expect(listener).toHaveBeenCalledTimes(1)
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('drops a debounced conversion superseded by an external write', async () => {
+    const onChange = vi.fn()
+    let finish!: (value: string) => void
+    editor.blocksToMarkdownLossy.mockReset().mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        finish = resolve
+      })
+    )
+    const { result } = renderHook(() =>
+      useBlockNote({ filePath: '/note.md', initialMarkdown: '', onChange })
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    const initialVersion = result.current.getDocumentVersion()
+    act(() => {
+      for (const callback of changeListeners) callback()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(editor.blocksToMarkdownLossy).toHaveBeenCalledTimes(1)
+
+    act(() => bumpEditorContentRevision('/note.md'))
+    await act(async () => {
+      finish('# Stale')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(result.current.getDocumentVersion()).toBe(initialVersion + 1)
+  })
+
+  it('flushes the newest document when an edit lands during conversion', async () => {
+    const onChange = vi.fn()
+    let finish!: (value: string) => void
+    editor.blocksToMarkdownLossy
+      .mockReset()
+      .mockReturnValueOnce(
+        new Promise<string>((resolve) => {
+          finish = resolve
+        })
+      )
+      .mockResolvedValueOnce('# Latest')
+    const { result } = renderHook(() =>
+      useBlockNote({ filePath: '/note.md', initialMarkdown: '', onChange })
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    act(() => {
+      for (const callback of changeListeners) callback()
+    })
+
+    let flushing!: Promise<void>
+    act(() => {
+      flushing = result.current.flushPendingContent()
+    })
+    expect(editor.blocksToMarkdownLossy).toHaveBeenCalledTimes(1)
+    act(() => {
+      for (const callback of changeListeners) callback()
+    })
+    await act(async () => {
+      finish('# Old')
+      await flushing
+    })
+
+    expect(editor.blocksToMarkdownLossy).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('# Latest')
   })
 })
 
