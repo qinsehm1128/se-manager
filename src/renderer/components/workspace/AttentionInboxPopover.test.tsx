@@ -330,6 +330,48 @@ describe('AttentionInboxPopover', () => {
     expect(respondMock).not.toHaveBeenCalled()
   })
 
+  it('keeps Y on the item the user focused when the list changes underneath', () => {
+    const respondPermission = vi.fn().mockResolvedValue(undefined)
+    const permission = (requestId: string) => ({
+      requestId,
+      sessionId: `session-${requestId}`,
+      options: [{ optionId: `allow-${requestId}`, name: 'Allow', kind: 'allow_once' }]
+    })
+    const original = useAcpStore.getState().respondPermission
+    useAcpStore.setState({
+      pendingPermissions: { a: permission('a'), b: permission('b') } as never,
+      respondPermission: respondPermission as never
+    })
+    const approval = (id: string, createdAt: number) => ({
+      id: `approval-${id}`,
+      kind: 'approval' as const,
+      projectId: 'proj-1',
+      permissionRequestId: id,
+      title: `Run ${id}`,
+      createdAt
+    })
+    const store = useAttentionStore.getState()
+    store.upsertItem(approval('a', 100))
+
+    render(<AttentionInboxPopover open={true} onOpenChange={vi.fn()} />)
+    const popover = screen.getByTestId('attention-inbox-popover')
+    expect(screen.getByTestId('attention-item-approval-a')).toHaveAttribute('data-focused', 'true')
+
+    // Newer and older arrivals cover both sort directions.
+    act(() => {
+      store.upsertItem(approval('b', 200))
+      store.upsertItem(approval('c', 50))
+    })
+    expect(screen.getByTestId('attention-item-approval-a')).toHaveAttribute('data-focused', 'true')
+
+    // The focused item is answered elsewhere just before the key press.
+    act(() => store.removeItem('approval-a'))
+    fireEvent.keyDown(popover, { key: 'y' })
+    expect(respondPermission).not.toHaveBeenCalled()
+
+    useAcpStore.setState({ respondPermission: original })
+  })
+
   it('logs and displays a toast when respondPermission fails, keeping the approval item visible', async () => {
     const respondMock = vi.fn().mockRejectedValue(new Error('transport offline'))
     useAcpStore.setState({

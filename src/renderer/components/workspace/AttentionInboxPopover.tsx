@@ -69,6 +69,8 @@ const useSafePendingPermissions: () => Record<string, PendingPermission> = acpSt
   : () => EMPTY_PENDING_PERMISSIONS
 
 const MAX_COLLAPSED_OTHER_ITEMS = 5
+/** Y/N are ignored this long after focus moved because its item disappeared. */
+const FOCUS_SETTLE_MS = 500
 
 /**
  * Resolve the live ACP `PendingPermission` for an attention approval item.
@@ -161,7 +163,13 @@ export function AttentionInboxPopover({
   const { t } = useTranslation('workspace')
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [showAllOther, setShowAllOther] = useState(false)
-  const [focusedIndex, setFocusedIndex] = useState(0)
+  // Focus follows the item, not its position: a new approval lands at the top,
+  // and Y must never answer a row the user was not looking at.
+  const [focusedId, setFocusedId] = useState<string | null>(null)
+  const lastFocusedIndexRef = useRef(0)
+  const answeredIdRef = useRef<string | null>(null)
+  const focusMovedAtRef = useRef(0)
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const inFlightApprovalsRef = useRef<Set<string>>(new Set())
@@ -256,14 +264,26 @@ export function AttentionInboxPopover({
     [pinnedItems, visibleOtherItems]
   )
 
+  const foundIndex = focusedId ? visibleItems.findIndex((item) => item.id === focusedId) : -1
+  const focusedIndex =
+    foundIndex >= 0 ? foundIndex : Math.min(lastFocusedIndexRef.current, visibleItems.length - 1)
+
   useEffect(() => {
-    if (!open) return
-    if (visibleItems.length === 0) {
-      setFocusedIndex(0)
+    if (!open) {
+      lastFocusedIndexRef.current = 0
+      setFocusedId(null)
       return
     }
-    setFocusedIndex((prev) => Math.min(Math.max(0, prev), visibleItems.length - 1))
-  }, [open, visibleItems.length])
+    if (foundIndex >= 0) {
+      lastFocusedIndexRef.current = foundIndex
+      return
+    }
+    const next = visibleItems[focusedIndex]
+    if (!next) return
+    // The focused item went away without the user answering it here.
+    if (focusedId && focusedId !== answeredIdRef.current) focusMovedAtRef.current = Date.now()
+    setFocusedId(next.id)
+  }, [open, visibleItems, focusedId, foundIndex, focusedIndex])
 
   useEffect(() => {
     if (!open) return
@@ -314,6 +334,7 @@ export function AttentionInboxPopover({
       }
 
       inFlightApprovalsRef.current.add(permission.requestId)
+      answeredIdRef.current = item.id
       try {
         await respond(permission.requestId, optionId)
         useAttentionStore.getState().removeItem(item.id)
@@ -341,22 +362,24 @@ export function AttentionInboxPopover({
 
       if (event.key === 'ArrowDown') {
         event.preventDefault()
-        setFocusedIndex((prev) => (prev + 1) % visibleItems.length)
+        setFocusedId(visibleItems[(focusedIndex + 1) % visibleItems.length].id)
         return
       }
       if (event.key === 'ArrowUp') {
         event.preventDefault()
-        setFocusedIndex((prev) => (prev - 1 + visibleItems.length) % visibleItems.length)
+        setFocusedId(
+          visibleItems[(focusedIndex - 1 + visibleItems.length) % visibleItems.length].id
+        )
         return
       }
       if (event.key === 'Home') {
         event.preventDefault()
-        setFocusedIndex(0)
+        setFocusedId(visibleItems[0].id)
         return
       }
       if (event.key === 'End') {
         event.preventDefault()
-        setFocusedIndex(visibleItems.length - 1)
+        setFocusedId(visibleItems[visibleItems.length - 1].id)
         return
       }
 
@@ -377,6 +400,7 @@ export function AttentionInboxPopover({
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
       const lowerKey = event.key.toLowerCase()
       if (lowerKey !== 'y' && lowerKey !== 'n') return
+      if (Date.now() - focusMovedAtRef.current < FOCUS_SETTLE_MS) return
 
       const livePermission = resolveActionableApproval(current, pendingPermissions)
       if (!livePermission) return
@@ -423,8 +447,12 @@ export function AttentionInboxPopover({
         data-focused={isFocused ? 'true' : 'false'}
         data-testid={`attention-item-${item.id}`}
         data-attention-kind={item.kind}
-        onMouseEnter={() => {
-          if (rowIndex >= 0) setFocusedIndex(rowIndex)
+        onMouseMove={(event) => {
+          // Rows sliding under a resting pointer are not the user pointing at them.
+          const last = pointerRef.current
+          pointerRef.current = { x: event.clientX, y: event.clientY }
+          if (last && last.x === event.clientX && last.y === event.clientY) return
+          setFocusedId(item.id)
         }}
         className={cn(
           'group flex items-start gap-2 rounded-sm border-l-2 px-2 py-1.5 transition-colors hover:bg-secondary/60',
@@ -438,9 +466,7 @@ export function AttentionInboxPopover({
       >
         <button
           type="button"
-          onFocus={() => {
-            if (rowIndex >= 0) setFocusedIndex(rowIndex)
-          }}
+          onFocus={() => setFocusedId(item.id)}
           onClick={() => handleJump(item)}
           className="flex min-w-0 flex-1 items-start gap-2 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
