@@ -3334,6 +3334,15 @@ pub const CAPABILITY_CATALOG: &[CapabilityDescriptor] = &[
         CapabilityBackend::Rust,
     ),
     cap(
+        "se.system.installTermulCli",
+        CapabilityGroup::C,
+        CapabilityClass::Write,
+        "profile",
+        ConfirmLevel::PerCall,
+        CapabilityExposure::Open,
+        CapabilityBackend::Rust,
+    ),
+    cap(
         "se.system.desktopCapabilitiesState",
         CapabilityGroup::C,
         CapabilityClass::Read,

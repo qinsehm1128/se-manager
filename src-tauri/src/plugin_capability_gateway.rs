@@ -1349,6 +1349,12 @@ async fn dispatch_app_capability(
     authorized_roots: &[PathBuf],
 ) -> Result<Value, GatewayError> {
     match op {
+        "se.system.installTermulCli" => {
+            let result = crate::cli::install::install_termul_cli()
+                .await
+                .map_err(|e| GatewayError::execution_failed(format!("CLI install failed: {e:?}")))?;
+            to_json(result)
+        }
         // --------------------------------------------------------------------
         // Group A: Memory Index (read-only)
         // --------------------------------------------------------------------
@@ -2774,6 +2780,23 @@ mod tests {
         assert_eq!(polled.events.len(), 2);
         assert_eq!(polled.events[0].payload["id"], json!("t2"));
         assert_eq!(polled.events[1].payload["id"], json!("t3"));
+    }
+
+    #[test]
+    fn desktop_commands_do_not_dispatch_on_web_and_install_requires_confirmation() {
+        for op in [
+            "se.system.installTermulCli",
+            "se.system.desktopCapabilitiesState",
+            "se.system.setAgentSleepPrevention",
+            "se.system.setQuickTerminalGlobalHotkey",
+        ] {
+            assert!(dispatch_pure_capability(op, &json!({}), &[]).is_none());
+        }
+        let gateway = PluginHostGatewayState::default();
+        let op = "se.system.installTermulCli";
+        let error = evaluate_capability_gate(&gateway.confirmations, "test.plugin", op, None)
+            .expect_err("must not install without user confirmation");
+        assert_eq!(error.code, CODE_CONFIRMATION_REQUIRED);
     }
 
     #[test]
