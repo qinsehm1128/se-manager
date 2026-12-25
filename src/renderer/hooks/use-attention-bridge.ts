@@ -1,15 +1,25 @@
 import { useEffect } from 'react'
+import { type PendingPermission, useAcpStore } from '@/features/agent-session/stores/acp-store'
 import { toast } from '@/hooks/use-toast'
+import { logFrontendError } from '@/lib/log-api'
 import { focusPaneSurface } from '@/lib/pane-navigation'
 import { sendDesktopNotification } from '@/lib/tauri-notification-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { getCurrentWindow } from '@/lib/tauri-window'
+import {
+  onTrayJumpToTerminal,
+  type TrayStatusEntry,
+  type TrayStatusSnapshot,
+  updateTrayStatus
+} from '@/lib/tray-status-api'
 import { type AgentHookRuntimeState, useAgentHookStateStore } from '@/stores/agent-hook-state-store'
 import {
   type AttentionItem,
   type AttentionSoundPrefs,
   isAttentionItemMuted,
+  isFailureAttentionItem,
   isUrgentAttentionKind,
+  selectOrderedAttentionItems,
   selectUnreadAttentionCount,
   useAttentionStore
 } from '@/stores/attention-store'
@@ -24,6 +34,9 @@ import { useTerminalStore } from '@/stores/terminal-store'
 import { findPaneContainingTab, useWorkspaceStore } from '@/stores/workspace-store'
 
 export const JUMP_TO_NEXT_ATTENTION_EVENT = 'se:jump-to-next-attention'
+export const TOGGLE_ATTENTION_INBOX_EVENT = 'se:toggle-attention-inbox'
+
+const ACP_APPROVAL_ITEM_PREFIX = 'acp-approval:'
 
 type WebAudioContextCtor = new () => AudioContext
 
@@ -127,6 +140,18 @@ export function playAttentionSound(
 }
 
 /**
+ * Decide whether an attention sound should play given whether the user is
+ * currently viewing the target terminal and their sound preferences.
+ * Silent by default while viewing the terminal unless `playWhenViewing` is on.
+ */
+export function shouldPlayAttentionSound(
+  isViewingThisTerminal: boolean,
+  prefs: Pick<AttentionSoundPrefs, 'playWhenViewing'>
+): boolean {
+  return !isViewingThisTerminal || prefs.playWhenViewing
+}
+
+/**
  * Sync the macOS/desktop Dock badge count via the Tauri window API.
  * Safe no-op on web or runtimes without `setBadgeCount`.
  */
@@ -136,8 +161,13 @@ export async function syncDockBadge(count: number, enabled: boolean): Promise<vo
     const win = getCurrentWindow() as { setBadgeCount?: (count?: number) => Promise<void> }
     if (typeof win.setBadgeCount !== 'function') return
     await win.setBadgeCount(enabled && count > 0 ? count : undefined)
-  } catch {
-    // Best-effort badge sync; unsupported platforms or window states are ignored.
+  } catch (error) {
+    // Best-effort badge sync; log failure without interrupting caller.
+    void logFrontendError({
+      level: 'warn',
+      source: 'attention-dock-badge',
+      message: `Dock badge sync failed: ${error instanceof Error ? error.message : String(error)}`
+    })
   }
 }
 
@@ -181,7 +211,124 @@ export async function notifyAttentionWithFallback(
 }
 
 /**
- * Jump directly to an attention item's project, worktree, and terminal pane,
+ * Jump directly to a terminal by ID (e.g. from the system tray menu),
+ * selecting its project/worktree, focusing its pane, and marking non-approval
+ * attention items for that terminal read.
+ */
+export function jumpToTerminalById(terminalId: string, projectId?: string): boolean {
+  if (!terminalId) return false
+  const terminalStore = useTerminalStore.getState()
+  const terminal = terminalStore.terminals.find((t) => t.id === terminalId)
+  const resolvedProjectId = projectId || terminal?.projectId || ''
+  const projectStore = useProjectStore.getState()
+  if (resolvedProjectId && projectStore.projects.some((p) => p.id === resolvedProjectId)) {
+    projectStore.selectProject(resolvedProjectId)
+    if (terminal?.worktreeId) {
+      projectStore.setActiveWorktree(resolvedProjectId, terminal.worktreeId)
+    }
+  }
+
+  const workspaceStore = useWorkspaceStore.getState()
+  if (terminal) {
+    terminalStore.selectTerminal(terminalId)
+    terminalStore.setTerminalNeedsAttention(terminalId, false)
+  }
+
+  const tabId = `term-${terminalId}`
+  const existingPane = findPaneContainingTab(workspaceStore.root, tabId)
+  if (existingPane) {
+    workspaceStore.setActiveTab(existingPane.id, tabId)
+    workspaceStore.setActivePane(existingPane.id)
+    focusPaneSurface(existingPane.id)
+  } else if (terminal) {
+    workspaceStore.ensureTerminalTab(terminalId, undefined, true)
+    const nextPane = findPaneContainingTab(useWorkspaceStore.getState().root, tabId)
+    if (nextPane) {
+      focusPaneSurface(nextPane.id)
+    }
+  }
+
+  useAttentionStore.getState().markTerminalRead(terminalId)
+  return Boolean(terminal || existingPane)
+}
+
+/**
+ * Build the current Needs You / Working terminal snapshot for the desktop system tray.
+ */
+export function buildTrayStatusSnapshot(): TrayStatusSnapshot {
+  const { items, mutedScopeIds } = useAttentionStore.getState()
+  const hookStates = useAgentHookStateStore.getState().states
+  const terminals = useTerminalStore.getState().terminals
+  const terminalById = new Map(terminals.map((t) => [t.id, t]))
+
+  const needsYou: TrayStatusEntry[] = []
+  const working: TrayStatusEntry[] = []
+  const placedTerminals = new Set<string>()
+
+  const orderedAttention = selectOrderedAttentionItems(items, mutedScopeIds, {
+    includeRead: false,
+    includeMuted: false
+  })
+  for (const item of orderedAttention) {
+    if (!item.terminalId || placedTerminals.has(item.terminalId)) continue
+    if (isUrgentAttentionKind(item.kind) || isFailureAttentionItem(item)) {
+      placedTerminals.add(item.terminalId)
+      needsYou.push({
+        terminalId: item.terminalId,
+        projectId: item.projectId || undefined,
+        title: item.title,
+        detail: item.toolName ?? item.detail
+      })
+    }
+  }
+
+  for (const hook of Object.values(hookStates)) {
+    if (
+      (hook.state === 'needs_approval' || hook.state === 'blocked' || hook.state === 'error') &&
+      !placedTerminals.has(hook.terminal_id)
+    ) {
+      placedTerminals.add(hook.terminal_id)
+      const terminal = terminalById.get(hook.terminal_id)
+      const projectId = hook.project_id || terminal?.projectId || undefined
+      needsYou.push({
+        terminalId: hook.terminal_id,
+        projectId,
+        title: terminal?.name ?? hook.identity.adapter_id ?? 'Agent',
+        detail: hook.tool_name
+      })
+    }
+  }
+
+  for (const hook of Object.values(hookStates)) {
+    if (hook.state === 'busy' && !placedTerminals.has(hook.terminal_id)) {
+      placedTerminals.add(hook.terminal_id)
+      const terminal = terminalById.get(hook.terminal_id)
+      const projectId = hook.project_id || terminal?.projectId || undefined
+      working.push({
+        terminalId: hook.terminal_id,
+        projectId,
+        title: terminal?.name ?? hook.identity.adapter_id ?? 'Agent',
+        detail: hook.tool_name
+      })
+    }
+  }
+
+  for (const terminal of terminals) {
+    if (terminal.agentState === 'working' && !placedTerminals.has(terminal.id)) {
+      placedTerminals.add(terminal.id)
+      working.push({
+        terminalId: terminal.id,
+        projectId: terminal.projectId || undefined,
+        title: terminal.agentName ?? terminal.name
+      })
+    }
+  }
+
+  return { needsYou, working }
+}
+
+/**
+ * Jump directly to an attention item's project, worktree, and terminal or chat pane,
  * focusing the surface and marking non-approval items read.
  */
 export function jumpToAttentionItem(item: AttentionItem): boolean {
@@ -214,6 +361,11 @@ export function jumpToAttentionItem(item: AttentionItem): boolean {
       if (nextPane) {
         focusPaneSurface(nextPane.id)
       }
+    }
+  } else if (item.sessionId) {
+    const workspaceStore = useWorkspaceStore.getState()
+    if (typeof workspaceStore.addAgentChatTab === 'function') {
+      workspaceStore.addAgentChatTab(item.sessionId)
     }
   }
 
@@ -264,6 +416,17 @@ function buildHookAttentionLabel(
   return { title: baseTitle, detail: 'Completed' }
 }
 
+function describeAcpToolCall(toolCall: unknown): string | undefined {
+  if (!toolCall || typeof toolCall !== 'object') return undefined
+  const record = toolCall as { title?: unknown; toolCallId?: unknown; name?: unknown }
+  if (typeof record.title === 'string' && record.title.trim()) return record.title.trim()
+  if (typeof record.name === 'string' && record.name.trim()) return record.name.trim()
+  if (typeof record.toolCallId === 'string' && record.toolCallId.trim()) {
+    return record.toolCallId.trim()
+  }
+  return undefined
+}
+
 // ---------------------------------------------------------------------------
 // Ref-counted module-level singleton subscription engine
 // ---------------------------------------------------------------------------
@@ -273,8 +436,69 @@ let bridgeTeardown: (() => void) | null = null
 
 function startAttentionBridgeSingleton(): () => void {
   let prevHookStates: Record<string, AgentHookRuntimeState> = {}
+  let prevAcpPermissionIds = new Set<string>()
   let lastBadgeCount: number | null = null
   let lastBadgeEnabled: boolean | null = null
+  let lastTraySnapshotKey: string | null = null
+
+  const syncTrayStatusFromStores = (): void => {
+    if (!isTauriContext()) return
+    const snapshot = buildTrayStatusSnapshot()
+    const key = JSON.stringify(snapshot)
+    if (key === lastTraySnapshotKey) return
+    lastTraySnapshotKey = key
+    void updateTrayStatus(snapshot)
+  }
+
+  const processAcpPermissions = (
+    pendingPermissions: Record<string, PendingPermission> | undefined
+  ): void => {
+    const permissions = pendingPermissions ?? {}
+    const attention = useAttentionStore.getState()
+    const acpSessions = useAcpStore.getState()?.sessions ?? {}
+    const nextIds = new Set(Object.keys(permissions))
+
+    for (const [requestId, pending] of Object.entries(permissions)) {
+      if (prevAcpPermissionIds.has(requestId)) continue
+      const session = acpSessions[pending.sessionId]
+      const projectId = session?.projectId ?? ''
+      const toolLabel = describeAcpToolCall(pending.toolCall)
+      const upserted = attention.upsertItem({
+        id: `${ACP_APPROVAL_ITEM_PREFIX}${requestId}`,
+        kind: 'approval',
+        projectId,
+        sessionId: pending.sessionId,
+        permissionRequestId: requestId,
+        agentId: pending.agentId,
+        title: session?.title || pending.agentId || 'Agent',
+        detail: toolLabel ? `Approval needed: ${toolLabel}` : 'Approval needed',
+        toolName: toolLabel,
+        pinned: true,
+        read: false
+      })
+      const windowVisibleAndFocused = isWindowFocusedAndVisible()
+      if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
+        if (shouldPlayAttentionSound(windowVisibleAndFocused, attention.soundPrefs)) {
+          playAttentionSound('approval', attention.soundPrefs)
+        }
+        if (!windowVisibleAndFocused) {
+          void notifyAttentionWithFallback(upserted)
+        }
+      }
+    }
+
+    for (const item of Object.values(useAttentionStore.getState().items)) {
+      if (
+        item.id.startsWith(ACP_APPROVAL_ITEM_PREFIX) &&
+        item.permissionRequestId &&
+        !nextIds.has(item.permissionRequestId)
+      ) {
+        attention.removeItem(item.id)
+      }
+    }
+
+    prevAcpPermissionIds = nextIds
+  }
 
   // 1. Bridge agent-hook runtime state transitions into attention-store
   const processHookStates = (hookStates: Record<string, AgentHookRuntimeState>): void => {
@@ -321,7 +545,9 @@ function startAttentionBridgeSingleton(): () => void {
           read: false
         })
         if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-          playAttentionSound('approval', attention.soundPrefs)
+          if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+            playAttentionSound('approval', attention.soundPrefs)
+          }
           if (!isViewingThisTerminal) {
             void notifyAttentionWithFallback(upserted)
           }
@@ -341,7 +567,9 @@ function startAttentionBridgeSingleton(): () => void {
           read: false
         })
         if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-          playAttentionSound('approval', attention.soundPrefs)
+          if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+            playAttentionSound('approval', attention.soundPrefs)
+          }
           if (!isViewingThisTerminal) {
             void notifyAttentionWithFallback(upserted)
           }
@@ -360,13 +588,23 @@ function startAttentionBridgeSingleton(): () => void {
           agentId: nextState.identity.adapter_id,
           read: isViewingThisTerminal
         })
-        if (!isViewingThisTerminal && !isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-          playAttentionSound('done', attention.soundPrefs)
-          void notifyAttentionWithFallback(upserted)
+        if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
+          if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+            playAttentionSound('done', attention.soundPrefs)
+          }
+          if (!isViewingThisTerminal) {
+            void notifyAttentionWithFallback(upserted)
+          }
         }
       } else if (nextState.state === 'busy') {
-        // Agent resumed work — clear any prior pending approvals/questions/done for this terminal.
-        attention.removeByTerminal(nextState.terminal_id, ['approval', 'question', 'done'])
+        // Agent resumed work — clear any prior pending approvals/questions/done/failures for this terminal.
+        attention.removeByTerminal(nextState.terminal_id, [
+          'approval',
+          'question',
+          'done',
+          'error',
+          'exited'
+        ])
       } else if (nextState.state === 'idle' && nextState.ready) {
         attention.removeByTerminal(nextState.terminal_id, ['approval', 'question'])
         if (prevState?.state === 'busy' || prevState?.state === 'needs_approval') {
@@ -382,9 +620,13 @@ function startAttentionBridgeSingleton(): () => void {
             agentId: nextState.identity.adapter_id,
             read: isViewingThisTerminal
           })
-          if (!isViewingThisTerminal && !isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
-            playAttentionSound('done', attention.soundPrefs)
-            void notifyAttentionWithFallback(upserted)
+          if (!isAttentionItemMuted(upserted, attention.mutedScopeIds)) {
+            if (shouldPlayAttentionSound(isViewingThisTerminal, attention.soundPrefs)) {
+              playAttentionSound('done', attention.soundPrefs)
+            }
+            if (!isViewingThisTerminal) {
+              void notifyAttentionWithFallback(upserted)
+            }
           }
         }
       } else if (nextState.state === 'ended') {
@@ -430,15 +672,29 @@ function startAttentionBridgeSingleton(): () => void {
     void syncDockBadge(unreadCount, enabled)
   }
 
-  // 4. Listen for Mod+Shift+U (`jumpToNextAttention`) shortcut & custom event
+  // 4. Listen for jumpToNextAttention (`Mod+Shift+U`) & openAttentionInbox (`Mod+Shift+Y`) shortcuts
   const handleKeyDown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) return
     const shortcutStore = useKeyboardShortcutsStore.getState()
+    const inTextField = isEditableEventTarget(event.target)
+
+    const inboxShortcut = shortcutStore.shortcuts.openAttentionInbox
+    const inboxKey = inboxShortcut?.customKey ?? inboxShortcut?.defaultKey
+    if (
+      inboxKey &&
+      matchesShortcut(event, inboxKey) &&
+      canShortcutRunInContext(inboxShortcut, { inTextField }) &&
+      shouldAppHandleTerminalShortcut('openAttentionInbox', shortcutStore.terminalShortcutPolicy)
+    ) {
+      event.preventDefault()
+      window.dispatchEvent(new CustomEvent(TOGGLE_ATTENTION_INBOX_EVENT))
+      return
+    }
+
     const shortcut = shortcutStore.shortcuts.jumpToNextAttention
     const activeKey = shortcut?.customKey ?? shortcut?.defaultKey
     if (!activeKey || !matchesShortcut(event, activeKey)) return
 
-    const inTextField = isEditableEventTarget(event.target)
     if (!canShortcutRunInContext(shortcut, { inTextField })) return
     if (
       !shouldAppHandleTerminalShortcut('jumpToNextAttention', shortcutStore.terminalShortcutPolicy)
@@ -458,19 +714,34 @@ function startAttentionBridgeSingleton(): () => void {
 
   // Initial sync on first mount
   processHookStates(useAgentHookStateStore.getState().states)
+  processAcpPermissions(useAcpStore.getState()?.pendingPermissions)
   clearActiveIfOnScreen(useTerminalStore.getState().activeTerminalId)
   syncDockBadgeFromStore()
+  syncTrayStatusFromStores()
 
   // Store subscriptions (imperative — zero React re-renders in callers!)
   const unsubHookStates = useAgentHookStateStore.subscribe((state, prev) => {
     if (state.states !== prev.states) {
       processHookStates(state.states)
+      syncTrayStatusFromStores()
     }
   })
+
+  const unsubAcpPermissions =
+    typeof useAcpStore.subscribe === 'function'
+      ? useAcpStore.subscribe((state, prev) => {
+          if (state.pendingPermissions !== prev.pendingPermissions) {
+            processAcpPermissions(state.pendingPermissions)
+          }
+        })
+      : () => {}
 
   const unsubTerminal = useTerminalStore.subscribe((state, prev) => {
     if (state.activeTerminalId !== prev.activeTerminalId) {
       clearActiveIfOnScreen(state.activeTerminalId)
+    }
+    if (state.terminals !== prev.terminals) {
+      syncTrayStatusFromStores()
     }
   })
 
@@ -481,7 +752,12 @@ function startAttentionBridgeSingleton(): () => void {
       state.soundPrefs.dockBadgeEnabled !== prev.soundPrefs.dockBadgeEnabled
     ) {
       syncDockBadgeFromStore()
+      syncTrayStatusFromStores()
     }
+  })
+
+  const unsubTrayJump = onTrayJumpToTerminal((target) => {
+    jumpToTerminalById(target.terminalId, target.projectId)
   })
 
   window.addEventListener('focus', handleVisibilityOrFocus)
@@ -491,8 +767,10 @@ function startAttentionBridgeSingleton(): () => void {
 
   return () => {
     unsubHookStates()
+    unsubAcpPermissions()
     unsubTerminal()
     unsubAttention()
+    unsubTrayJump()
     window.removeEventListener('focus', handleVisibilityOrFocus)
     document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
     window.removeEventListener('keydown', handleKeyDown)

@@ -1,5 +1,6 @@
 import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAttentionStore } from '@/stores/attention-store'
 import type { WorkspaceTab } from '@/stores/workspace-store'
 import type { DragPayload } from '@/types/workspace.types'
 import { WorkspaceTabBar } from './WorkspaceTabBar'
@@ -1251,5 +1252,37 @@ describe('plugin menu target wiring', () => {
     const chatTab = screen.getByText('Agent Chat').closest('div')!
     fireEvent(chatTab, new MouseEvent('auxclick', { button: 1, bubbles: true }))
     expect(mockCloseTab).toHaveBeenCalledWith('pane-a', 'chat-1')
+  })
+
+  it('shows the failed tab mark for unread terminal failure and clears it after markTerminalRead', async () => {
+    useAttentionStore.getState().reset()
+    useAttentionStore.getState().upsertItem({
+      kind: 'error',
+      projectId: 'proj-1',
+      terminalId: 'term-1',
+      title: 'Terminal 1'
+    })
+
+    try {
+      const { container } = render(
+        <WorkspaceTabBar
+          paneId="pane-a"
+          tabs={[{ id: 'tab-1', type: 'terminal', terminalId: 'term-1' }]}
+          activeTabId="tab-1"
+        />
+      )
+      await flushShellEffect()
+
+      const failedMark = container.querySelector('[data-agent-state="failed"]')
+      expect(failedMark).not.toBeNull()
+      expect(failedMark?.textContent).toBe('✕')
+
+      act(() => {
+        useAttentionStore.getState().markTerminalRead('term-1')
+      })
+      expect(container.querySelector('[data-agent-state="failed"]')).toBeNull()
+    } finally {
+      useAttentionStore.getState().reset()
+    }
   })
 })

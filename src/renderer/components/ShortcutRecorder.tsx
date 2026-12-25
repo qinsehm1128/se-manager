@@ -87,6 +87,7 @@ const CATEGORY_BY_ID: Record<string, ShortcutCategoryId> = {
   openAgentStatusDrawer: 'workspace',
   // navigation
   jumpToNextAttention: 'navigation',
+  openAttentionInbox: 'navigation',
   openWorkspace: 'navigation',
   openConversations: 'navigation',
   openTerminalBoard: 'navigation',

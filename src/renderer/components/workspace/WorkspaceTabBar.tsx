@@ -22,7 +22,11 @@ import { dispatchTerminalAgentViewAction } from '@/components/terminal/TerminalA
 import { SpringSlidingPill } from '@/components/ui/motion-primitives'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
-import { TabAgentMark, TabRunMark } from '@/components/workspace/tab-marks'
+import {
+  resolveTabAgentMarkState,
+  TabAgentMark,
+  TabRunMark
+} from '@/components/workspace/tab-marks'
 import { AgentIcon } from '@/features/agent-session/agents/AgentIcon'
 import { AgentBadge } from '@/features/agent-session/chat/AgentBadge'
 import { AgentConnectionLamp } from '@/features/agent-session/chat/AgentConnectionLamp'
@@ -36,6 +40,7 @@ import { isPreferredShell } from '@/lib/shell-api'
 import { closingKeepsProcessAlive } from '@/lib/terminal-close-intent'
 import { cn } from '@/lib/utils'
 import { useAnnotationStore } from '@/stores/annotation-store'
+import { hasUnreadTerminalFailure, useAttentionStore } from '@/stores/attention-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { type GitStatusState, useGitStatusStore } from '@/stores/git-status-store'
@@ -204,6 +209,9 @@ const TerminalTabInline = memo(function TerminalTabInline({
   )
   const storeHasActivity = useTerminalHasActivity(terminalId)
   const hasActivity = storeHasActivity || Boolean(terminal?.hasActivity)
+  const hasUnreadFailure = useAttentionStore((state) =>
+    hasUnreadTerminalFailure(state.items, terminalId)
+  )
 
   const terminalName = terminal?.name ?? ''
   const folder = pathBasename(terminal?.cwd)
@@ -361,7 +369,7 @@ const TerminalTabInline = memo(function TerminalTabInline({
           activity={hasActivity}
           running={terminal.healthStatus === 'running'}
         />
-        <TabAgentMark state={terminal.agentState} />
+        <TabAgentMark state={resolveTabAgentMarkState(terminal.agentState, hasUnreadFailure)} />
 
         {terminal.kind === 'agent' && terminal.agentId ? (
           <AgentIcon

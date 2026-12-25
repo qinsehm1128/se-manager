@@ -4,7 +4,8 @@
   "agentState": {
     "working": "Agent is working",
     "blocked": "Agent needs your input",
-    "idle": "Agent is idle"
+    "idle": "Agent is idle",
+    "failed": "Failed"
   },
   "fileWatcher": {
     "changedExternally": "File changed externally",

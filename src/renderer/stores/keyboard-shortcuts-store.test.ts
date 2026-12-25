@@ -780,7 +780,7 @@ describe('built-in shortcut defaults and categories', () => {
     expect(byCategory('terminal')).toHaveLength(17)
     expect(byCategory('panes')).toHaveLength(14)
     expect(byCategory('workspace')).toHaveLength(12)
-    expect(byCategory('navigation')).toHaveLength(11)
+    expect(byCategory('navigation')).toHaveLength(12)
     expect(byCategory('editor')).toHaveLength(3)
     expect(byCategory('worktree')).toHaveLength(8)
     expect(byCategory('appearance')).toHaveLength(4)

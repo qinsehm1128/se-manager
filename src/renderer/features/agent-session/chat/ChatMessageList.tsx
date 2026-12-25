@@ -14,6 +14,7 @@ import { useRuntimeTranslation } from '@/i18n/use-runtime-translation'
 import type { AgentId, SessionId } from '@/lib/acp-api'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
 import { cn } from '@/lib/utils'
+import { useAcpCollapseWorkProcess } from '@/stores/app-settings-store'
 import { ChatEmptyState } from './ChatEmptyState'
 import { ChatMessage } from './ChatMessage'
 import { ChatMessageContextMenu } from './ChatMessageContextMenu'
@@ -23,7 +24,12 @@ import {
   CHAT_STREAM_PAD_Y,
   chatTimelineRowClass
 } from './chat-layout'
-import { groupTurnActivity, type TimelineItem, type TurnTimelineItem } from './chat-timeline'
+import {
+  groupTurnActivity,
+  shouldCollapseTurnActivity,
+  type TimelineItem,
+  type TurnTimelineItem
+} from './chat-timeline'
 import { ThoughtGroup } from './ThoughtGroup'
 import { ToolCallCard } from './ToolCallCard'
 import { TurnActivity } from './TurnActivity'
@@ -124,6 +130,8 @@ interface ChatMessageListProps {
   agentId: AgentId
   /** True for the complete duration of an in-flight agent turn. */
   showRunningIndicator: boolean
+  /** True when the latest turn is waiting for user permission or question input. */
+  awaitingApproval?: boolean
   /** Seed the composer with a user message's text (edit affordance). */
   onEditMessage?: (text: string) => void
   /** Re-run the latest user turn (regenerate affordance on agent replies). */
@@ -180,6 +188,9 @@ interface TimelineRenderProps {
   sessionId: SessionId
   groupedItems: TurnTimelineItem[]
   lastMsgIndex: number
+  collapseWorkProcess: boolean
+  activityOpenOverrides: Readonly<Record<string, boolean>>
+  onToggleActivityOpen: (key: string, open: boolean) => void
   shouldAnimateEnter: (id: string) => boolean
   onEditMessage?: (text: string) => void
   onRetry?: () => void
@@ -201,6 +212,9 @@ function VirtualizedTimeline({
   sessionId,
   groupedItems,
   lastMsgIndex,
+  collapseWorkProcess,
+  activityOpenOverrides,
+  onToggleActivityOpen,
   shouldAnimateEnter,
   onEditMessage,
   onRetry,
@@ -216,7 +230,15 @@ function VirtualizedTimeline({
   const virtualizer = useVirtualizer({
     count: groupedItems.length,
     getScrollElement: () => viewportEl,
-    estimateSize: () => 120,
+    estimateSize: (index) => {
+      const item = groupedItems[index]
+      if (item?.kind === 'activity') {
+        const override = activityOpenOverrides[item.key]
+        const isOpen = override ?? !shouldCollapseTurnActivity(item, collapseWorkProcess)
+        return isOpen ? 120 : 40
+      }
+      return 120
+    },
     overscan: 6,
     getItemKey: (i) => groupedItems[i]?.key ?? i
   })
@@ -271,8 +293,14 @@ function VirtualizedTimeline({
           items={item.items}
           active={item.active}
           durationMs={item.durationMs}
+          stepCount={item.stepCount}
+          awaitingApproval={item.awaitingApproval}
+          hasFailedStep={item.hasFailedStep}
           attentionRequired={item.attentionRequired}
           hasFinalResponse={item.hasFinalResponse}
+          collapseWorkProcess={collapseWorkProcess}
+          openOverride={activityOpenOverrides[item.key]}
+          onOpenChange={(next) => onToggleActivityOpen(item.key, next)}
           shouldAnimateEnter={shouldAnimateEnter}
           filePathContext={filePathContext}
         />
@@ -387,6 +415,7 @@ export function ChatMessageList({
   sessionId,
   agentId,
   showRunningIndicator,
+  awaitingApproval = false,
   onEditMessage,
   onRetry,
   filePathContext,
@@ -396,13 +425,34 @@ export function ChatMessageList({
   onRewindToMessage,
   rewindDisabledReason
 }: ChatMessageListProps): React.JSX.Element {
+  const collapseWorkProcess = useAcpCollapseWorkProcess()
   const groupedItems = useMemo(
-    () => groupTurnActivity(items, showRunningIndicator),
-    [items, showRunningIndicator]
+    () => groupTurnActivity(items, showRunningIndicator, { awaitingApproval }),
+    [items, showRunningIndicator, awaitingApproval]
   )
   const lastMsgIndex = useMemo(() => lastMessageIndex(groupedItems), [groupedItems])
   const shouldAnimateEnter = useAnimateEnter(sessionId, items)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  const [overridesBySession, setOverridesBySession] = useState<{
+    sessionId: SessionId
+    overrides: Record<string, boolean>
+  }>({ sessionId, overrides: {} })
+
+  const activityOpenOverrides =
+    overridesBySession.sessionId === sessionId ? overridesBySession.overrides : {}
+
+  const handleToggleActivityOpen = useCallback(
+    (key: string, open: boolean) => {
+      setOverridesBySession((prev) => ({
+        sessionId,
+        overrides: {
+          ...(prev.sessionId === sessionId ? prev.overrides : {}),
+          [key]: open
+        }
+      }))
+    },
+    [sessionId]
+  )
 
   if (items.length === 0 && !showRunningIndicator) {
     return <ChatEmptyState agentId={agentId} onPick={onEditMessage} />
@@ -423,6 +473,9 @@ export function ChatMessageList({
               sessionId={sessionId}
               groupedItems={groupedItems}
               lastMsgIndex={lastMsgIndex}
+              collapseWorkProcess={collapseWorkProcess}
+              activityOpenOverrides={activityOpenOverrides}
+              onToggleActivityOpen={handleToggleActivityOpen}
               shouldAnimateEnter={shouldAnimateEnter}
               filePathContext={filePathContext}
               sshHost={sshHost}

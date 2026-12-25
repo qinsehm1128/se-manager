@@ -248,7 +248,11 @@
     "terminalFileOpenTarget": "终端与对话文件打开方式",
     "terminalFileOpenTargetHint": "点击终端输出或对话中的文件链接时显示在哪里。",
     "documentOpenFloating": "悬浮预览窗",
-    "documentOpenEditorTab": "工作区标签页"
+    "documentOpenEditorTab": "工作区标签页",
+    "notifications": "通知",
+    "attentionSoundEnabled": "提示音",
+    "attentionSoundWhenViewing": "正在查看终端时播放提示音",
+    "dockBadge": "Dock 角标"
   },
   "projectDefaults": {
     "description": "设置新项目的默认选项。",
@@ -284,7 +288,9 @@
     "cliResumeTitle": "CLI 恢复附加参数",
     "cliResumeDescription": "启动已扫描会话时，这些参数会加在恢复标志前面。可在这里编辑，也可在恢复对话框里一次性覆盖。",
     "cliResumePlaceholder": "无",
-    "cliResumeSaveFailed": "保存恢复默认参数失败"
+    "cliResumeSaveFailed": "保存恢复默认参数失败",
+    "chatDisplay": "聊天显示",
+    "collapseWorkProcess": "轮次结束后折叠工作过程"
   },
   "mcpServers": {
     "description": "配置全局 MCP 服务器，以便根据能力注入到新聊天中。"

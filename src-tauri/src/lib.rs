@@ -21,6 +21,7 @@ pub mod plugin_capability_registry;
 mod plugin_commands;
 mod plugin_ui_protocol;
 mod preview_protocol;
+pub mod tray;
 pub use se_agent_session as conversation;
 pub mod core;
 /// The injectable seam every OS-keychain read/write goes through. Public
@@ -218,6 +219,8 @@ const NATIVE_APP_MENU_LABEL_KEYS: &[&str] = &[
     "menu.quitKeepSessions",
     "menu.quitEndSessions",
     "tray.show",
+    "tray.needsYou",
+    "tray.working",
     "tray.quit",
     "tray.quitKeepSessions",
     "tray.quitEndSessions",
@@ -327,6 +330,8 @@ fn native_label_for(language: NativeUiLanguage, key: &str) -> &str {
         (NativeUiLanguage::ZhCn, "menu.quitKeepSessions") => "退出 Se（保留终端）",
         (NativeUiLanguage::ZhCn, "menu.quitEndSessions") => "退出 Se 并结束所有终端",
         (NativeUiLanguage::ZhCn, "tray.show") => "显示 Se",
+        (NativeUiLanguage::ZhCn, "tray.needsYou") => "待处理",
+        (NativeUiLanguage::ZhCn, "tray.working") => "工作中",
         (NativeUiLanguage::ZhCn, "tray.quit") => "退出 Se",
         (NativeUiLanguage::ZhCn, "tray.quitKeepSessions") => "退出 Se（保留终端）",
         (NativeUiLanguage::ZhCn, "tray.quitEndSessions") => "退出 Se 并结束所有终端",
@@ -378,6 +383,8 @@ fn native_label_for(language: NativeUiLanguage, key: &str) -> &str {
         (_, "menu.quitKeepSessions") => "Quit Se (Keep Terminals Running)",
         (_, "menu.quitEndSessions") => "Quit Se and End All Terminals",
         (_, "tray.show") => "Show Se",
+        (_, "tray.needsYou") => "Needs You",
+        (_, "tray.working") => "Working",
         (_, "tray.quit") => "Quit Se",
         (_, "tray.quitKeepSessions") => "Quit Se (Keep Terminals Running)",
         (_, "tray.quitEndSessions") => "Quit Se and End All Terminals",
@@ -1312,46 +1319,24 @@ pub(crate) fn open_external_url(url: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn current_tray_labels() -> tray::TrayMenuLabels {
+    let language = native_ui_language();
+    tray::TrayMenuLabels {
+        show: native_label_for(language, "tray.show"),
+        needs_you: native_label_for(language, "tray.needsYou"),
+        working: native_label_for(language, "tray.working"),
+        quit: native_label_for(language, "tray.quit"),
+        quit_keep_sessions: native_label_for(language, "tray.quitKeepSessions"),
+        quit_end_sessions: native_label_for(language, "tray.quitEndSessions"),
+        is_zh: matches!(language, NativeUiLanguage::ZhCn),
+    }
+}
+
 #[cfg(desktop)]
 fn build_tray_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
-    use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
-
-    let show_item =
-        MenuItemBuilder::with_id(TRAY_MENU_SHOW, native_label("tray.show")).build(app)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-
-    // Unix Cores outlive the GUI, so quitting offers keeping or ending their
-    // sessions. Windows runs the Cores in-process: quit always ends them.
-    #[cfg(unix)]
-    {
-        let quit_keep =
-            MenuItemBuilder::with_id(TRAY_MENU_QUIT, native_label("tray.quitKeepSessions"))
-                .build(app)?;
-        let quit_end = MenuItemBuilder::with_id(
-            TRAY_MENU_QUIT_END_SESSIONS,
-            native_label("tray.quitEndSessions"),
-        )
-        .build(app)?;
-        MenuBuilder::new(app)
-            .item(&show_item)
-            .item(&separator)
-            .item(&quit_keep)
-            .item(&quit_end)
-            .build()
-    }
-
-    #[cfg(not(unix))]
-    {
-        let quit_item =
-            MenuItemBuilder::with_id(TRAY_MENU_QUIT, native_label("tray.quit")).build(app)?;
-        MenuBuilder::new(app)
-            .item(&show_item)
-            .item(&separator)
-            .item(&quit_item)
-            .build()
-    }
+    tray::build_tray_menu(app, &current_tray_labels())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -4476,7 +4461,9 @@ pub fn run() {
                             id if id == TRAY_MENU_QUIT_END_SESSIONS => {
                                 request_renderer_quit(&app_handle, true);
                             }
-                            _ => {}
+                            id => {
+                                tray::handle_jump_menu_event(&app_handle, id);
+                            }
                         }
                     })
                     .on_tray_icon_event({
@@ -4523,6 +4510,7 @@ pub fn run() {
             suspend_app_menu,
             restore_app_menu,
             set_native_ui_language,
+            tray::update_tray_status,
             reveal_log_dir_command,
             set_log_retention_days,
             export_log_file_command,

@@ -21,7 +21,22 @@ export interface TurnActivityItem {
   active: boolean
   durationMs: number | null
   attentionRequired: boolean
+  /** True when waiting on a pending tool call or live approval/question prompt. */
+  awaitingApproval: boolean
+  /** True when any tool call in this turn failed. */
+  hasFailedStep: boolean
+  /** Number of tool calls and thought groups inside this turn's work process. */
+  stepCount: number
+  /** Number of tool calls inside this turn's work process. */
+  toolCount: number
+  /** Number of thought groups inside this turn's work process. */
+  thoughtCount: number
   hasFinalResponse: boolean
+}
+
+export interface GroupTurnActivityOptions {
+  /** True when the latest turn is waiting for user approval (permission or question). */
+  awaitingApproval?: boolean
 }
 
 export type TurnTimelineItem = TimelineItem | TurnActivityItem
@@ -160,6 +175,14 @@ function itemTimestamp(item: TimelineItem | undefined): number | null {
   return null
 }
 
+function activityHasFailedStep(items: TimelineItem[]): boolean {
+  return items.some((item) => item.kind === 'tool' && item.tool.status === 'failed')
+}
+
+function activityHasPendingTool(items: TimelineItem[]): boolean {
+  return items.some((item) => item.kind === 'tool' && item.tool.status === 'pending')
+}
+
 function activityNeedsAttention(items: TimelineItem[]): boolean {
   return items.some(
     (item) =>
@@ -171,6 +194,23 @@ function activityNeedsAttention(items: TimelineItem[]): boolean {
 }
 
 /**
+ * Whether a turn's work process should start collapsed into a single summary row.
+ * Never collapses in-progress turns, turns awaiting approval, turns containing
+ * failed steps, or when the user disabled auto-collapsing in settings.
+ */
+export function shouldCollapseTurnActivity(
+  item: Pick<
+    TurnActivityItem,
+    'active' | 'awaitingApproval' | 'hasFailedStep' | 'hasFinalResponse' | 'stepCount'
+  >,
+  collapseWorkProcess: boolean
+): boolean {
+  if (!collapseWorkProcess) return false
+  if (item.active || item.awaitingApproval || item.hasFailedStep) return false
+  return item.stepCount > 0 || item.hasFinalResponse
+}
+
+/**
  * Partition user-to-user turns into one activity disclosure plus visible
  * assistant response content. Media-bearing agent messages always remain
  * outside completed activity. While a turn is live, substantive agent messages
@@ -178,13 +218,17 @@ function activityNeedsAttention(items: TimelineItem[]): boolean {
  * moving/remounting the readable response; completion performs the one final
  * partition of text-only narration.
  */
-export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): TurnTimelineItem[] {
+export function groupTurnActivity(
+  items: TimelineItem[],
+  activeTurn: boolean,
+  options?: GroupTurnActivityOptions
+): TurnTimelineItem[] {
   const out: TurnTimelineItem[] = []
   let user: TimelineItem | null = null
   let turn: TimelineItem[] = []
   let turnIndex = 0
 
-  const flush = (active: boolean): void => {
+  const flush = (active: boolean, isLastTurn: boolean): void => {
     if (!user && turn.length === 0 && !active) return
 
     let finalTextIndex = -1
@@ -248,13 +292,25 @@ export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): T
           ? endedAt - startedAt
           : null
 
+      const toolCount = activityItems.filter((item) => item.kind === 'tool').length
+      const thoughtCount = activityItems.filter((item) => item.kind === 'thought-group').length
+      const stepCount = toolCount + thoughtCount
+      const hasFailedStep = activityHasFailedStep(activityItems)
+      const awaitingApproval =
+        activityHasPendingTool(activityItems) || (isLastTurn && Boolean(options?.awaitingApproval))
+
       out.push({
         kind: 'activity',
         key: `activity:${user?.key ?? turn[0]?.key ?? turnIndex}`,
         items: activityItems,
         active,
         durationMs,
-        attentionRequired: activityNeedsAttention(activityItems),
+        attentionRequired: activityNeedsAttention(activityItems) || awaitingApproval,
+        awaitingApproval,
+        hasFailedStep,
+        stepCount,
+        toolCount,
+        thoughtCount,
         hasFinalResponse: visibleResponses.length > 0
       })
     }
@@ -287,16 +343,16 @@ export function groupTurnActivity(items: TimelineItem[], activeTurn: boolean): T
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!
     if (item.kind === 'message' && item.message.role === 'user') {
-      if (user || turn.length > 0) flush(false)
+      if (user || turn.length > 0) flush(false, false)
       user = item
     } else {
       turn.push(item)
     }
 
-    if (i === items.length - 1) flush(activeTurn)
+    if (i === items.length - 1) flush(activeTurn, true)
   }
 
-  if (items.length === 0 && activeTurn) flush(true)
+  if (items.length === 0 && activeTurn) flush(true, true)
 
   return out
 }

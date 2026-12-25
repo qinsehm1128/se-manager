@@ -1,25 +1,27 @@
-import { motion, useReducedMotion } from 'framer-motion'
-import { ChevronRight } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { CollapseExpandMotion } from '@/components/ui/collapse-expand-motion'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { ShimmerText } from '@/components/ui/shimmer-text'
-import { useRuntimeTranslation } from '@/i18n/use-runtime-translation'
+import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
-import { cn } from '@/lib/utils'
 import { ChatMessage } from './ChatMessage'
-import { CHEVRON_TRANSITION } from './chat-motion'
-import type { TimelineItem } from './chat-timeline'
-import { formatTurnDuration } from './format-turn-duration'
+import { shouldCollapseTurnActivity, type TimelineItem } from './chat-timeline'
 import { ThoughtGroup } from './ThoughtGroup'
 import { ToolCallCard } from './ToolCallCard'
+import { WorkProcessSummary } from './WorkProcessSummary'
 
 interface TurnActivityProps {
   items: TimelineItem[]
   active: boolean
   durationMs: number | null
+  stepCount: number
+  awaitingApproval: boolean
+  hasFailedStep: boolean
   attentionRequired: boolean
   hasFinalResponse: boolean
+  /** Whether completed turns auto-collapse into a single summary line. */
+  collapseWorkProcess?: boolean
+  /** Controlled user toggle override preserved across virtualizer unmounts. */
+  openOverride?: boolean
+  onOpenChange?: (open: boolean) => void
   shouldAnimateEnter: (id: string) => boolean
   /** Filesystem roots used for "Open file" actions on file tool calls. */
   filePathContext?: FilePathResolutionContext
@@ -30,54 +32,45 @@ export function TurnActivity({
   items,
   active,
   durationMs,
+  stepCount,
+  awaitingApproval,
+  hasFailedStep,
   attentionRequired,
   hasFinalResponse,
+  collapseWorkProcess = true,
+  openOverride,
+  onOpenChange,
   shouldAnimateEnter,
   filePathContext
 }: TurnActivityProps): React.JSX.Element {
-  const t = useRuntimeTranslation('chat')
-  const reduced = useReducedMotion() ?? false
-  const [open, setOpen] = useState(active || (!attentionRequired && !hasFinalResponse))
-  const wasActive = useRef(active)
+  const [localOverride, setLocalOverride] = useState<boolean | undefined>(undefined)
 
-  useEffect(() => {
-    if (active) {
-      setOpen(true)
-    } else if (wasActive.current && (hasFinalResponse || attentionRequired)) {
-      setOpen(false)
+  const defaultOpen = !shouldCollapseTurnActivity(
+    { active, awaitingApproval, hasFailedStep, hasFinalResponse, stepCount },
+    collapseWorkProcess
+  )
+  const effectiveOverride = onOpenChange ? openOverride : localOverride
+  const open = effectiveOverride ?? defaultOpen
+
+  const handleOpenChange = (next: boolean): void => {
+    if (onOpenChange) {
+      onOpenChange(next)
+    } else {
+      setLocalOverride(next)
     }
-    wasActive.current = active
-  }, [active, attentionRequired, hasFinalResponse])
-
-  const duration = formatTurnDuration(durationMs)
-  const label = active
-    ? t('turn.working', 'Working…')
-    : duration
-      ? t('turn.workedFor', 'Worked for {{duration}}', { duration })
-      : t('turn.worked', 'Worked')
+  }
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="my-1 min-w-0">
-      <CollapsibleTrigger
-        data-press-feedback="off"
-        className={cn(
-          'flex min-h-8 w-full cursor-pointer items-center gap-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-          attentionRequired && !active && 'text-destructive'
-        )}
-      >
-        <motion.span
-          aria-hidden="true"
-          className="shrink-0"
-          animate={{ rotate: open ? 90 : 0 }}
-          transition={reduced ? { duration: 0 } : CHEVRON_TRANSITION}
-        >
-          <ChevronRight size={13} />
-        </motion.span>
-        <span className="font-medium">{active ? <ShimmerText text={label} /> : label}</span>
-        {attentionRequired && !active ? (
-          <span>{t('turn.needsAttention', '· needs attention')}</span>
-        ) : null}
-      </CollapsibleTrigger>
+    <Collapsible open={open} onOpenChange={handleOpenChange} className="my-1 min-w-0">
+      <WorkProcessSummary
+        open={open}
+        active={active}
+        durationMs={durationMs}
+        stepCount={stepCount}
+        awaitingApproval={awaitingApproval}
+        hasFailedStep={hasFailedStep}
+        attentionRequired={attentionRequired}
+      />
       <CollapsibleContent forceMount>
         <CollapseExpandMotion open={open}>
           <div className="min-w-0 pb-1 pl-4">

@@ -248,7 +248,11 @@
     "terminalFileOpenTarget": "Open terminal and chat files in",
     "terminalFileOpenTargetHint": "Where file links in terminal output or agent chats appear.",
     "documentOpenFloating": "Floating preview window",
-    "documentOpenEditorTab": "Workspace tab"
+    "documentOpenEditorTab": "Workspace tab",
+    "notifications": "Notifications",
+    "attentionSoundEnabled": "Notification sounds",
+    "attentionSoundWhenViewing": "Play sound while viewing terminal",
+    "dockBadge": "Dock badge"
   },
   "projectDefaults": {
     "description": "Set default options for new projects.",
@@ -284,7 +288,9 @@
     "cliResumeTitle": "CLI resume extra args",
     "cliResumeDescription": "Prefixed before the resume flag when launching a scanned session. Edit here or override once in the resume dialog.",
     "cliResumePlaceholder": "none",
-    "cliResumeSaveFailed": "Failed to save resume defaults"
+    "cliResumeSaveFailed": "Failed to save resume defaults",
+    "chatDisplay": "Chat Display",
+    "collapseWorkProcess": "Collapse completed work process"
   },
   "mcpServers": {
     "description": "Configure global MCP servers for capability-aware injection into new chats."

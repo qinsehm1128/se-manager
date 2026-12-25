@@ -734,6 +734,7 @@ Legend — class: **R** read, **W** write, **D** destructive, **SEC** secret-bea
 | app_menu.suspend | suspend_app_menu `src-tauri/src/lib.rs:537` | W | native menu (global) | none | OPEN | rust-main | Removes the app menu; a plugin could hide it. |
 | app_menu.restore | restore_app_menu `src-tauri/src/lib.rs:557` | W | native menu (global) | none | OPEN | rust-main | Rebuilds it. |
 | ui.set_native_language | set_native_ui_language `src-tauri/src/lib.rs:576` | W | global UI chrome + tray | none | OPEN | rust-main | Serialized against concurrent calls (lib.rs:226). |
+| tray.update_status | update_tray_status `src-tauri/src/tray.rs:412` | W | global tray | none | INTERNAL | rust-main | UI plumbing syncing Needs You / Working terminal summaries to the desktop tray menu (web/remote/se-server no-op; validates project scope against `ProjectRegistry`; emits `tray:jump-to-terminal` `{terminalId, projectId}` on item click). |
 | keybindings.load_schemes | keybinding_schemes_load `src-tauri/src/keybinding_schemes.rs:92` | R/W | scheme dir | none | OPEN | rust-main | `ensure_dir` makes the directory; otherwise a disk read. |
 | quit.set_end_core_sessions | set_quit_ends_core_sessions `src-tauri/src/lib.rs:1624` | W | global preference | none | OPEN | rust-main | Stores an atomic; only meaningful on the next quit. |
 | app.restart | restart_app `src-tauri/src/lib.rs:1649` | W | GUI process lifecycle | none | OPEN | rust-main | Runs the graceful exit cleanup, then restarts the GUI; Cores keep running and are adopted. Used by update install and Restart GUI. |

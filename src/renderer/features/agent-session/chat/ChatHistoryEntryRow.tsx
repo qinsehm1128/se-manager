@@ -2,6 +2,7 @@ import { isAgentBackedConversation } from '@shared/types/conversation.types'
 import type { ConversationLifecycleOutcome } from '@shared/types/conversation-lifecycle.types'
 import {
   Bot,
+  Download,
   Link2,
   MoreHorizontal,
   PauseCircle,
@@ -30,6 +31,7 @@ import { useConversationStore } from '@/features/agent-session/stores/conversati
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import { cn } from '@/lib/utils'
 import { AgentGlyph } from './AgentGlyph'
+import { exportSessionToMarkdown, SessionExportError } from './export-session-markdown'
 
 export interface ChatHistorySidebarEntry {
   id: string
@@ -79,6 +81,7 @@ function blockedResourceSummary(outcome: ConversationLifecycleOutcome): string {
 }
 
 export interface ConversationLifecycleActionsProps {
+  sessionId?: string
   conversationId?: string
   title: string
   onViewClosed?: () => void
@@ -91,6 +94,7 @@ export interface ConversationLifecycleActionsProps {
  * close-view stays renderer-local and immediate.
  */
 export function ConversationLifecycleActions({
+  sessionId,
   conversationId,
   title,
   onViewClosed,
@@ -125,6 +129,24 @@ export function ConversationLifecycleActions({
     if (!conversationId) return
     closeChatView(conversationId)
     onViewClosed?.()
+  }
+
+  const handleExportMarkdown = async (): Promise<void> => {
+    setRunning(true)
+    try {
+      const outcome = await exportSessionToMarkdown({ sessionId, conversationId, title })
+      if (outcome.status === 'exported') {
+        toast.success(t('export.success', { fileName: outcome.fileName }))
+      }
+    } catch (error) {
+      if (error instanceof SessionExportError && error.code === 'HISTORY_LOAD_FAILED') {
+        toast.error(t('export.historyFailed'))
+      } else {
+        toast.error(t('export.failed'))
+      }
+    } finally {
+      setRunning(false)
+    }
   }
 
   // 'replace' covers two different user intents: restart on the same agent, and
@@ -192,6 +214,12 @@ export function ConversationLifecycleActions({
             <X className="mr-2 size-4" aria-hidden="true" />
             {t('lifecycle.closeView')}
           </DropdownMenuItem>
+          {agentBacked && (
+            <DropdownMenuItem onSelect={() => void handleExportMarkdown()}>
+              <Download className="mr-2 size-4" aria-hidden="true" />
+              {t('lifecycle.exportMarkdown')}
+            </DropdownMenuItem>
+          )}
           {agentBacked && (
             <>
               <DropdownMenuSeparator />
@@ -380,6 +408,7 @@ export function ChatHistoryEntryRow({
       </button>
       {!entry.discovered && (
         <ConversationLifecycleActions
+          sessionId={entry.id}
           conversationId={entry.conversationId}
           title={entry.title}
           onViewClosed={onViewClosed}

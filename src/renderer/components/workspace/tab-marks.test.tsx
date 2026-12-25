@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { TabAgentMark, TabRunMark } from './tab-marks'
+import { resolveTabAgentMarkState, TabAgentMark, TabRunMark } from './tab-marks'
 
 function runMark(container: HTMLElement): HTMLElement | null {
   return container.querySelector('[data-run-mark]')
@@ -97,5 +97,43 @@ describe('TabAgentMark', () => {
     // Colour has to stand alone: with reduced motion on, it is the only channel
     // left, so two states sharing a tone would be indistinguishable.
     expect(new Set(tones).size).toBe(3)
+  })
+
+  it('draws a distinct destructive failed mark without pulse animation', () => {
+    const { container } = render(<TabAgentMark state="failed" />)
+    const mark = screen.getByRole('status')
+    expect(mark).toHaveAttribute('data-agent-state', 'failed')
+    expect(mark).toHaveTextContent('✕')
+    expect(mark.className).toContain('text-destructive')
+    expect(mark.className).not.toContain('animate-pulse')
+    expect(mark.getAttribute('aria-label')).toBeTruthy()
+    expect(container.firstElementChild).toBe(mark)
+  })
+
+  it('gives all four states distinct labels and colour tones', () => {
+    const states = ['working', 'blocked', 'idle', 'failed'] as const
+    const labels: Array<string | null> = []
+    const tones: string[] = []
+    for (const state of states) {
+      const { container, unmount } = render(<TabAgentMark state={state} />)
+      const mark = screen.getByRole('status')
+      labels.push(mark.getAttribute('aria-label'))
+      tones.push(
+        (container.firstElementChild?.className ?? '')
+          .split(' ')
+          .filter((token) => token.startsWith('text-'))
+          .join(' ')
+      )
+      unmount()
+    }
+    expect(new Set(labels).size).toBe(4)
+    expect(new Set(tones).size).toBe(4)
+  })
+
+  it('resolves failed state over agent state only while failure is unread', () => {
+    expect(resolveTabAgentMarkState('idle', true)).toBe('failed')
+    expect(resolveTabAgentMarkState(undefined, true)).toBe('failed')
+    expect(resolveTabAgentMarkState('idle', false)).toBe('idle')
+    expect(resolveTabAgentMarkState(undefined, false)).toBeUndefined()
   })
 })

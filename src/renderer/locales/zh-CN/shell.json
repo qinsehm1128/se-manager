@@ -400,6 +400,10 @@
         "label": "跳转到下一项待处理",
         "description": "跳转到下一个等待你输入的终端或代理"
       },
+      "openAttentionInbox": {
+        "label": "打开待处理收件箱",
+        "description": "打开或关闭待处理收件箱"
+      },
       "lastTerminal": {
         "label": "切换上一个终端",
         "description": "跳回此前使用的终端（不限所在位置）"

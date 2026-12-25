@@ -3,6 +3,8 @@ import {
   ATTENTION_MUTED_SCOPES_STORAGE_KEY,
   ATTENTION_SOUND_PREFS_STORAGE_KEY,
   computeAgentSignalState,
+  DEFAULT_ATTENTION_SOUND_PREFS,
+  hasUnreadTerminalFailure,
   selectOrderedAttentionItems,
   selectUnreadAttentionCount,
   selectUrgentAttentionCount,
@@ -149,9 +151,15 @@ describe('attention-store', () => {
   })
 
   it('persists sound preferences and clamps volume to [0, 1]', () => {
-    useAttentionStore.getState().updateSoundPrefs({ volume: 2.5, approvalSound: 'bell' })
+    expect(DEFAULT_ATTENTION_SOUND_PREFS.playWhenViewing).toBe(false)
+    expect(useAttentionStore.getState().soundPrefs.playWhenViewing).toBe(false)
+
+    useAttentionStore
+      .getState()
+      .updateSoundPrefs({ volume: 2.5, approvalSound: 'bell', playWhenViewing: true })
     expect(useAttentionStore.getState().soundPrefs.volume).toBe(1)
     expect(useAttentionStore.getState().soundPrefs.approvalSound).toBe('bell')
+    expect(useAttentionStore.getState().soundPrefs.playWhenViewing).toBe(true)
 
     useAttentionStore.getState().updateSoundPrefs({ volume: -0.4 })
     expect(useAttentionStore.getState().soundPrefs.volume).toBe(0)
@@ -159,6 +167,44 @@ describe('attention-store', () => {
     const persisted = JSON.parse(localStorage.getItem(ATTENTION_SOUND_PREFS_STORAGE_KEY) || '{}')
     expect(persisted.volume).toBe(0)
     expect(persisted.approvalSound).toBe('bell')
+    expect(persisted.playWhenViewing).toBe(true)
+  })
+
+  it('tracks unread terminal failures for errors and non-zero exits and clears on markTerminalRead', () => {
+    const store = useAttentionStore.getState()
+    expect(hasUnreadTerminalFailure(store.items, 't1')).toBe(false)
+
+    store.upsertItem({
+      kind: 'exited',
+      projectId: 'p1',
+      terminalId: 't1',
+      title: 'Clean exit',
+      exitCode: 0
+    })
+    expect(hasUnreadTerminalFailure(useAttentionStore.getState().items, 't1')).toBe(false)
+
+    store.upsertItem({
+      kind: 'exited',
+      projectId: 'p1',
+      terminalId: 't1',
+      title: 'Failed command',
+      exitCode: 1
+    })
+    expect(hasUnreadTerminalFailure(useAttentionStore.getState().items, 't1')).toBe(true)
+
+    store.markTerminalRead('t1')
+    expect(hasUnreadTerminalFailure(useAttentionStore.getState().items, 't1')).toBe(false)
+
+    store.upsertItem({
+      kind: 'error',
+      projectId: 'p1',
+      terminalId: 't2',
+      title: 'Agent error'
+    })
+    expect(hasUnreadTerminalFailure(useAttentionStore.getState().items, 't2')).toBe(true)
+
+    store.markTerminalRead('t2')
+    expect(hasUnreadTerminalFailure(useAttentionStore.getState().items, 't2')).toBe(false)
   })
 
   it('computes strict 4-state agent signal hierarchy', () => {
