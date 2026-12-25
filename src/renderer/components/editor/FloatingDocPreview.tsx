@@ -50,7 +50,6 @@ import { claimFloatingClose } from '@/lib/floating-close'
 import { logFrontendError } from '@/lib/log-api'
 import { shellApi } from '@/lib/shell-api'
 import { openerApi } from '@/lib/tauri-opener-api'
-import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { getDefaultCwdForProject } from '@/lib/worktree-context'
 import { useFloatingBallGlow, useFloatingBallVisible } from '@/stores/app-settings-store'
@@ -1334,7 +1333,7 @@ function DocumentBody({
   }
 
   if (isDiskPreview(previewKind) && previewKind) {
-    return previewKind === 'image' ? (
+    return previewKind === 'image' || previewKind === 'pdf' || previewKind === 'archive' ? (
       <FilePreview kind={previewKind} filePath={filePath} version={file.lastModified} />
     ) : (
       <FilePreview

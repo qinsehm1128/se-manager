@@ -7,7 +7,16 @@ import { isTauriContext } from '@/lib/tauri-runtime'
  * as does `table` (CSV and JSON Lines); the others have no text buffer. Raster images use binary preview transport;
  * desktop audio/video continue to use the asset protocol.
  */
-export type PreviewKind = 'image' | 'svg' | 'html' | 'audio' | 'video' | 'table' | 'sqlite'
+export type PreviewKind =
+  | 'image'
+  | 'svg'
+  | 'html'
+  | 'audio'
+  | 'video'
+  | 'table'
+  | 'sqlite'
+  | 'pdf'
+  | 'archive'
 
 const PREVIEW_KIND_BY_EXTENSION: Record<string, PreviewKind> = {
   png: 'image',
@@ -47,7 +56,11 @@ const PREVIEW_KIND_BY_EXTENSION: Record<string, PreviewKind> = {
   db: 'sqlite',
   db3: 'sqlite',
   sqlite: 'sqlite',
-  sqlite3: 'sqlite'
+  sqlite3: 'sqlite',
+  pdf: 'pdf',
+  zip: 'archive',
+  tar: 'archive',
+  tgz: 'archive'
 }
 
 /** Kinds that need the desktop asset protocol; the rest work in the browser too. */
@@ -67,6 +80,10 @@ function extensionOf(filePath: string): string {
  * the preview reports a decode error instead of opening binary bytes as text.
  */
 export function getPreviewKind(filePath: string): PreviewKind | null {
+  const name = filePath.split(/[\\/]/).pop() || filePath
+  if (name.length > 7 && name.toLowerCase().endsWith('.tar.gz')) {
+    return 'archive'
+  }
   const extension = extensionOf(filePath)
   const kind = Object.hasOwn(PREVIEW_KIND_BY_EXTENSION, extension)
     ? PREVIEW_KIND_BY_EXTENSION[extension]

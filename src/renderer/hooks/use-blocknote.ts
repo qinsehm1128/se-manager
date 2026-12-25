@@ -6,10 +6,13 @@ import {
   createExtension,
   defaultBlockSpecs
 } from '@blocknote/core'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { mermaidBlockSpec } from '@/components/editor/mermaid-block-spec'
 import type { TocHeading } from '@/hooks/use-toc-headings'
 import { requestSaveEditorFile } from '@/lib/editor-save'
+import { findWikilinksInText, unescapeWikilinksInMarkdown } from '@/lib/markdown-wikilink'
 import { isTauriContext, resolveTauriAssetPath } from '@/lib/tauri-runtime'
 
 function convertMermaidBlocks(
@@ -183,6 +186,40 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
     []
   )
 
+  const wikilinkDecorationExtension = useMemo(
+    () =>
+      createExtension(() => ({
+        key: 'seWikilinkDecoration',
+        prosemirrorPlugins: [
+          new Plugin({
+            key: new PluginKey('seWikilinkDecoration'),
+            props: {
+              decorations(state) {
+                const decorations: Decoration[] = []
+                state.doc.descendants((node, pos) => {
+                  if (node.type.name === 'codeBlock') return false
+                  if (!node.isText || !node.text) return true
+                  if (node.marks.some((mark) => mark.type.name === 'code')) return true
+                  for (const link of findWikilinksInText(node.text)) {
+                    decorations.push(
+                      Decoration.inline(pos + link.from, pos + link.to, {
+                        class: 'se-wikilink',
+                        'data-wikilink': link.raw,
+                        title: link.target
+                      })
+                    )
+                  }
+                  return true
+                })
+                return DecorationSet.create(state.doc, decorations)
+              }
+            }
+          })
+        ]
+      }))(),
+    []
+  )
+
   const editor = useMemo(() => {
     const schema = BlockNoteSchema.create({
       blockSpecs: {
@@ -193,10 +230,10 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
     })
     return BlockNoteEditor.create({
       schema,
-      extensions: [saveShortcutExtension],
+      extensions: [saveShortcutExtension, wikilinkDecorationExtension],
       resolveFileUrl: (url) => resolveImageFileUrl(url, filePathRef.current)
     })
-  }, [saveShortcutExtension])
+  }, [saveShortcutExtension, wikilinkDecorationExtension])
 
   // Reclaim the ProseMirror view when the editor instance changes or the hook
   // unmounts. Without `destroy()` the DOM observers, plugins, and full markdown
@@ -261,7 +298,9 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
         if (isReplacingRef.current) return
         try {
           const version = documentVersionRef.current
-          const markdown = await editor.blocksToMarkdownLossy(editor.document)
+          const markdown = unescapeWikilinksInMarkdown(
+            await editor.blocksToMarkdownLossy(editor.document)
+          )
           onChangeRef.current(markdown)
           syncedVersionRef.current = version
         } catch {
@@ -301,7 +340,9 @@ export function useBlockNote(options: UseBlockNoteOptions): UseBlockNoteResult {
     if (documentVersionRef.current === syncedVersionRef.current) return null
     try {
       const version = documentVersionRef.current
-      const markdown = await editor.blocksToMarkdownLossy(editor.document)
+      const markdown = unescapeWikilinksInMarkdown(
+        await editor.blocksToMarkdownLossy(editor.document)
+      )
       syncedVersionRef.current = version
       return markdown
     } catch {

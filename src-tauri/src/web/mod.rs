@@ -26,6 +26,8 @@ pub mod conversation_lifecycle_api;
 pub mod devices;
 pub mod devices_api;
 pub mod editor_workspaces_api;
+#[path = "../document_preview.rs"]
+pub mod document_preview;
 #[path = "../file_preview.rs"]
 pub mod file_preview;
 #[path = "../db_browser.rs"]

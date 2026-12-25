@@ -56,18 +56,29 @@ describe('raster preview routing', () => {
     expect(getRasterImageMimeType('/p/photo.heif')).toBe('image/heif')
   })
 
-  it('does not expand PDF, web HTML, audio or video binary support', () => {
+  it('does not expand PDF, web HTML, audio or video binary raster support', () => {
     runtime.desktop = false
-    for (const ext of ['pdf', 'html', 'htm', 'mp3', 'mp4', 'txt', 'constructor', '__proto__']) {
+    for (const ext of ['html', 'htm', 'mp3', 'mp4', 'txt', 'constructor', '__proto__']) {
       expect(getPreviewKind(`/p/file.${ext}`)).toBeNull()
       expect(getRasterImageMimeType(`/p/file.${ext}`)).toBeNull()
     }
+    expect(getRasterImageMimeType('/p/file.pdf')).toBeNull()
+    expect(getRasterImageMimeType('/p/bundle.zip')).toBeNull()
     expect(getPreviewKind('/p/art.svg')).toBe('svg')
     expect(getRasterImageMimeType('/p/art.svg')).toBeNull()
+    expect(getPreviewKind('/p/file.pdf')).toBe('pdf')
+    expect(getPreviewKind('/p/bundle.zip')).toBe('archive')
+    expect(getPreviewKind('/p/release.tar.gz')).toBe('archive')
     runtime.desktop = true
-    expect(getPreviewKind('/p/file.pdf')).toBeNull()
+    expect(getPreviewKind('/p/file.pdf')).toBe('pdf')
+    expect(getPreviewKind('/p/bundle.tar')).toBe('archive')
+    expect(getPreviewKind('/p/bundle.tgz')).toBe('archive')
     expect(getPreviewKind('/p/file.mp3')).toBe('audio')
     expect(getPreviewKind('/p/file.mp4')).toBe('video')
+    expect(isDiskPreview('pdf')).toBe(true)
+    expect(isDiskPreview('archive')).toBe(true)
+    expect(isTextPreview('pdf')).toBe(false)
+    expect(isTextPreview('archive')).toBe(false)
   })
 })
 

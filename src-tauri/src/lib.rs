@@ -95,6 +95,7 @@ pub mod search_filter;
 pub mod search_replace;
 pub mod web;
 pub use web::db_browser;
+pub use web::document_preview;
 pub use web::file_preview;
 pub use web::procs;
 /// Local memory timeline for the GUI and the WebKit helpers it owns. macOS
@@ -4510,6 +4511,9 @@ pub fn run() {
             db_browser::read_data_page,
             procs::list_processes,
             procs::end_process,
+            document_preview::read_pdf_preview,
+            document_preview::list_archive_entries,
+            document_preview::read_archive_entry,
             preview_protocol::open_file_in_browser,
             suspend_app_menu,
             restore_app_menu,

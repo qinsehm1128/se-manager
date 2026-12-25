@@ -4,6 +4,7 @@ import type { ImperativePanelGroupHandle, PanelOnResize } from 'react-resizable-
 import { useShallow } from 'zustand/shallow'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useCodeMirror, type VisibleLineRange } from '@/hooks/use-codemirror'
+import { useMarkdownWikilinks } from '@/hooks/use-markdown-wikilinks'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import {
   registerEditorContentFlusher,
@@ -14,10 +15,12 @@ import {
   PENDING_REVEAL_LINE_GLOBAL,
   type PendingRevealLineWindow
 } from '@/lib/editor-events'
+import { findActiveWikilinkQuery, type MarkdownFileEntry } from '@/lib/markdown-wikilink'
 import { useTocSettingsStore } from '@/stores/toc-settings-store'
 import { TOC_MAX_WIDTH, TOC_MIN_WIDTH } from '@/types/settings'
 import { type CodeExcerpt, SelectionDraftMenu, selectedCode } from './SelectionDraftMenu'
 import { TocPanel } from './TocPanel'
+import { WikilinkCompletionMenu, WikilinkDisambiguationMenu } from './WikilinkPopover'
 
 interface CodeEditorProps {
   filePath: string
@@ -69,6 +72,64 @@ export function CodeEditor({
   const [visibleRange, setVisibleRange] = useState<VisibleLineRange | undefined>()
   const [layoutWidth, setLayoutWidth] = useState(0)
   const [selection, setSelection] = useState<CodeExcerpt[] | null>(null)
+  const wikilinks = useMarkdownWikilinks(filePath)
+  const viewRefForWikilinks = useRef<ReturnType<typeof useCodeMirror>['view']>(null)
+
+  const applyWikilinkCompletion = useCallback(
+    (entry: MarkdownFileEntry) => {
+      const currentView = viewRefForWikilinks.current
+      const active = wikilinks.completion
+      if (!currentView || !active) return
+      const target = wikilinks.formatInsertTarget(entry)
+      const docLen = currentView.state.doc.length
+      const from = Math.max(0, Math.min(active.from, docLen))
+      const to = Math.max(from, Math.min(active.to, docLen))
+      const trailing = currentView.state.sliceDoc(to, Math.min(docLen, to + 2))
+      const replaceTo = trailing === ']]' ? to + 2 : to
+      const insert = `[[${target}]]`
+      currentView.dispatch({
+        changes: { from, to: replaceTo, insert },
+        selection: { anchor: from + insert.length }
+      })
+      wikilinks.closeCompletion()
+      currentView.focus()
+    },
+    [wikilinks]
+  )
+
+  const handleWikilinkKeyDown = useCallback(
+    (event: KeyboardEvent): boolean => {
+      if (!wikilinks.completion) return false
+      const count = Math.min(wikilinks.completionItems.length, 30)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        wikilinks.closeCompletion()
+        return true
+      }
+      if (count === 0) return false
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        wikilinks.setSelectedIndex((idx) => (idx + 1) % count)
+        return true
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        wikilinks.setSelectedIndex((idx) => (idx - 1 + count) % count)
+        return true
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        const chosen =
+          wikilinks.completionItems[wikilinks.selectedIndex] ?? wikilinks.completionItems[0]
+        if (!chosen) return false
+        event.preventDefault()
+        applyWikilinkCompletion(chosen)
+        return true
+      }
+      return false
+    },
+    [applyWikilinkCompletion, wikilinks]
+  )
+
   const { isTocHydrated, isTocVisible, tocWidth, setTocWidth } = useTocSettingsStore(
     useShallow((state) => ({
       isTocHydrated: state.isLoaded || state.loadFailed,
@@ -91,9 +152,37 @@ export function CodeEditor({
       onSelectionChange: (state) => {
         const excerpts = selectedCode(state)
         setSelection(excerpts.length ? excerpts : null)
+        if (language === 'markdown' && !readOnly && state.selection.main.empty) {
+          const head = state.selection.main.head
+          const line = state.doc.lineAt(head)
+          const before = line.text.slice(0, head - line.from)
+          const match = findActiveWikilinkQuery(before)
+          if (match) {
+            const coords = viewRefForWikilinks.current?.coordsAtPos(head)
+            wikilinks.openCompletion({
+              query: match.query,
+              from: line.from + match.startOffset,
+              to: head,
+              anchor: {
+                left: coords?.left ?? 120,
+                top: coords?.bottom ?? 120
+              }
+            })
+            return
+          }
+        }
+        wikilinks.closeCompletion()
       },
+      onWikilinkClick: (event) => {
+        void wikilinks.handleOpenWikilink(event.link, {
+          left: event.clientX,
+          top: event.clientY
+        })
+      },
+      onWikilinkKeyDown: handleWikilinkKeyDown,
       gitDiff
     })
+  viewRefForWikilinks.current = view
 
   const getPanelWidth = useCallback((): number => {
     return layoutWidth || layoutRef.current?.clientWidth || 1000
@@ -301,6 +390,26 @@ export function CodeEditor({
                 <div className="absolute bottom-3 right-4 z-10">
                   <SelectionDraftMenu filePath={filePath} excerpts={selection} />
                 </div>
+              )}
+              {isVisible && wikilinks.completion && (
+                <WikilinkCompletionMenu
+                  items={wikilinks.completionItems}
+                  allFiles={wikilinks.allFiles}
+                  selectedIndex={wikilinks.selectedIndex}
+                  anchor={wikilinks.completion.anchor}
+                  onSelect={applyWikilinkCompletion}
+                  onHover={wikilinks.setSelectedIndex}
+                  onClose={wikilinks.closeCompletion}
+                />
+              )}
+              {isVisible && wikilinks.disambiguation && (
+                <WikilinkDisambiguationMenu
+                  query={wikilinks.disambiguation.query}
+                  candidates={wikilinks.disambiguation.candidates}
+                  anchor={wikilinks.disambiguation.anchor}
+                  onPick={(entry) => void wikilinks.pickDisambiguationCandidate(entry)}
+                  onClose={wikilinks.closeDisambiguation}
+                />
               )}
               {!isReady && (
                 <div

@@ -5,18 +5,31 @@ import { useShallow } from 'zustand/shallow'
 import { FrontmatterProperties } from '@/components/editor/FrontmatterProperties'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useBlockNote } from '@/hooks/use-blocknote'
+import { useMarkdownWikilinks } from '@/hooks/use-markdown-wikilinks'
 import {
   registerEditorContentFlusher,
   unregisterEditorContentFlusher
 } from '@/lib/editor-content-flush'
 import {
+  EDITOR_REVEAL_LINE_EVENT,
+  PENDING_REVEAL_LINE_GLOBAL,
+  type PendingRevealLineWindow
+} from '@/lib/editor-events'
+import {
   composeFullMarkdown,
   type FrontmatterMap,
   splitFrontmatter
 } from '@/lib/markdown-frontmatter'
+import {
+  findActiveWikilinkQuery,
+  type MarkdownFileEntry,
+  normalizeHeadingForMatch,
+  parseWikilinkInner
+} from '@/lib/markdown-wikilink'
 import { useTocSettingsStore } from '@/stores/toc-settings-store'
 import { TOC_MAX_WIDTH, TOC_MIN_WIDTH } from '@/types/settings'
 import { TocPanel } from './TocPanel'
+import { WikilinkCompletionMenu, WikilinkDisambiguationMenu } from './WikilinkPopover'
 import '@blocknote/react/style.css'
 
 interface MarkdownEditorProps {
@@ -159,6 +172,7 @@ export function MarkdownEditor({
   }, [])
 
   const isDark = useIsDark()
+  const wikilinks = useMarkdownWikilinks(filePath)
   const layoutRef = useRef<HTMLDivElement>(null)
   const blockNoteScrollRootRef = useRef<HTMLDivElement>(null)
   const panelGroupRef = useRef<ImperativePanelGroupHandle>(null)
@@ -237,6 +251,195 @@ export function MarkdownEditor({
     setBlockNoteContainer(blockNoteScrollRootRef.current)
   }, [])
 
+  // Track `[[` wikilink completion in BlockNote rich-text mode.
+  useEffect(() => {
+    const tiptap = (
+      editor as unknown as {
+        _tiptapEditor?: {
+          state?: {
+            selection?: {
+              empty: boolean
+              $from: {
+                pos: number
+                parentOffset: number
+                parent: {
+                  type?: { name?: string }
+                  textBetween: (from: number, to: number) => string
+                }
+                marks: () => Array<{ type?: { name?: string } }>
+              }
+            }
+          }
+          view?: { coordsAtPos: (pos: number) => { left: number; bottom: number } }
+          on?: (event: string, fn: () => void) => void
+          off?: (event: string, fn: () => void) => void
+        }
+      }
+    )._tiptapEditor
+    if (!tiptap?.on || !tiptap?.off) return
+
+    const syncWikilinkCompletion = (): void => {
+      const selection = tiptap.state?.selection
+      if (!selection?.empty) {
+        wikilinks.closeCompletion()
+        return
+      }
+      const { $from } = selection
+      if ($from.parent.type?.name === 'codeBlock') {
+        wikilinks.closeCompletion()
+        return
+      }
+      if ($from.marks().some((mark) => mark.type?.name === 'code')) {
+        wikilinks.closeCompletion()
+        return
+      }
+      const before = $from.parent.textBetween(0, $from.parentOffset)
+      const match = findActiveWikilinkQuery(before)
+      if (!match) {
+        wikilinks.closeCompletion()
+        return
+      }
+      const blockStart = $from.pos - $from.parentOffset
+      let anchor = { left: 120, top: 120 }
+      try {
+        const coords = tiptap.view?.coordsAtPos($from.pos)
+        if (coords) anchor = { left: coords.left, top: coords.bottom }
+      } catch {
+        // Fallback coordinates when view layout is unavailable (e.g. jsdom).
+      }
+      wikilinks.openCompletion({
+        query: match.query,
+        from: blockStart + match.startOffset,
+        to: $from.pos,
+        anchor
+      })
+    }
+
+    tiptap.on('selectionUpdate', syncWikilinkCompletion)
+    tiptap.on('update', syncWikilinkCompletion)
+    return () => {
+      tiptap.off?.('selectionUpdate', syncWikilinkCompletion)
+      tiptap.off?.('update', syncWikilinkCompletion)
+    }
+  }, [editor, wikilinks.closeCompletion, wikilinks.openCompletion])
+
+  const applyRichWikilinkCompletion = useCallback(
+    (entry: MarkdownFileEntry) => {
+      const active = wikilinks.completion
+      const tiptap = (
+        editor as unknown as {
+          _tiptapEditor?: {
+            state?: {
+              doc: { textBetween: (from: number, to: number) => string; content: { size: number } }
+              tr: { insertText: (text: string, from: number, to: number) => unknown }
+            }
+            view?: { dispatch: (tr: unknown) => void; focus: () => void }
+          }
+        }
+      )._tiptapEditor
+      if (!active || !tiptap?.state || !tiptap.view) return
+      const docSize = tiptap.state.doc.content.size
+      const from = Math.max(0, Math.min(active.from, docSize))
+      const to = Math.max(from, Math.min(active.to, docSize))
+      const trailing = tiptap.state.doc.textBetween(to, Math.min(docSize, to + 2))
+      const replaceTo = trailing === ']]' ? to + 2 : to
+      const insert = `[[${wikilinks.formatInsertTarget(entry)}]]`
+      tiptap.view.dispatch(tiptap.state.tr.insertText(insert, from, replaceTo))
+      wikilinks.closeCompletion()
+      tiptap.view.focus()
+    },
+    [editor, wikilinks]
+  )
+
+  // Scroll to heading block when navigated via `[[name#heading]]`.
+  useEffect(() => {
+    const scrollToHeadingText = (headingText?: string): boolean => {
+      if (!headingText) return false
+      const targetNorm = normalizeHeadingForMatch(headingText)
+      const matched = getHeadings().find((h) => normalizeHeadingForMatch(h.text) === targetNorm)
+      if (!matched?.blockId) return false
+      scrollToBlock(matched.blockId)
+      return true
+    }
+
+    const pending = (window as unknown as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL]
+    if (pending && pending.filePath === filePath && isVisible && pending.searchTerm) {
+      if (scrollToHeadingText(pending.searchTerm)) {
+        ;(window as unknown as PendingRevealLineWindow)[PENDING_REVEAL_LINE_GLOBAL] = undefined
+      }
+    }
+
+    const handler = (event: Event): void => {
+      const detail = (event as CustomEvent<{ filePath?: string; searchTerm?: string }>).detail
+      if (!detail || detail.filePath !== filePath || !detail.searchTerm || !isVisible) return
+      scrollToHeadingText(detail.searchTerm)
+    }
+
+    window.addEventListener(EDITOR_REVEAL_LINE_EVENT, handler)
+    return () => window.removeEventListener(EDITOR_REVEAL_LINE_EVENT, handler)
+  }, [filePath, getHeadings, isVisible, scrollToBlock])
+
+  useEffect(() => {
+    const root = blockNoteScrollRootRef.current
+    if (!root) return
+    const onClick = (event: MouseEvent): void => {
+      if (event.button !== 0) return
+      const selection = typeof window !== 'undefined' ? window.getSelection() : null
+      if (selection && !selection.isCollapsed) return
+      const el =
+        event.target instanceof HTMLElement
+          ? event.target.closest<HTMLElement>('.se-wikilink[data-wikilink]')
+          : null
+      if (!el) return
+      const raw = el.getAttribute('data-wikilink')
+      if (!raw?.startsWith('[[') || !raw.endsWith(']]')) return
+      const parsed = parseWikilinkInner(raw.slice(2, -2))
+      if (!parsed) return
+      event.preventDefault()
+      void wikilinks.handleOpenWikilink(
+        { raw, from: 0, to: raw.length, ...parsed },
+        { left: event.clientX, top: event.clientY }
+      )
+    }
+    root.addEventListener('click', onClick)
+    return () => root.removeEventListener('click', onClick)
+  }, [wikilinks])
+
+  const handleRichWikilinkKeyDownCapture = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!wikilinks.completion) return
+      const count = Math.min(wikilinks.completionItems.length, 30)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        wikilinks.closeCompletion()
+        return
+      }
+      if (count === 0) return
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        event.stopPropagation()
+        wikilinks.setSelectedIndex((idx) => (idx + 1) % count)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        event.stopPropagation()
+        wikilinks.setSelectedIndex((idx) => (idx - 1 + count) % count)
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        const chosen =
+          wikilinks.completionItems[wikilinks.selectedIndex] ?? wikilinks.completionItems[0]
+        if (!chosen) return
+        event.preventDefault()
+        event.stopPropagation()
+        applyRichWikilinkCompletion(chosen)
+      }
+    },
+    [applyRichWikilinkCompletion, wikilinks]
+  )
+
   useEffect(() => {
     const element = layoutRef.current
     if (!element) {
@@ -298,6 +501,7 @@ export function MarkdownEditor({
           <ResizablePanel defaultSize={canRenderToc ? 100 - tocPanelDefaultSize : 100} minSize={60}>
             <div
               ref={blockNoteScrollRootRef}
+              onKeyDownCapture={handleRichWikilinkKeyDownCapture}
               className="markdown-editor flex h-full flex-col overflow-auto"
             >
               <div className="markdown-editor-document flex min-h-full w-full flex-col">
@@ -318,6 +522,26 @@ export function MarkdownEditor({
                   />
                 </div>
               </div>
+              {isVisible && wikilinks.completion && (
+                <WikilinkCompletionMenu
+                  items={wikilinks.completionItems}
+                  allFiles={wikilinks.allFiles}
+                  selectedIndex={wikilinks.selectedIndex}
+                  anchor={wikilinks.completion.anchor}
+                  onSelect={applyRichWikilinkCompletion}
+                  onHover={wikilinks.setSelectedIndex}
+                  onClose={wikilinks.closeCompletion}
+                />
+              )}
+              {isVisible && wikilinks.disambiguation && (
+                <WikilinkDisambiguationMenu
+                  query={wikilinks.disambiguation.query}
+                  candidates={wikilinks.disambiguation.candidates}
+                  anchor={wikilinks.disambiguation.anchor}
+                  onPick={(entry) => void wikilinks.pickDisambiguationCandidate(entry)}
+                  onClose={wikilinks.closeDisambiguation}
+                />
+              )}
             </div>
           </ResizablePanel>
 
