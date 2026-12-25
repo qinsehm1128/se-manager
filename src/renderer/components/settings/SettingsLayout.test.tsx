@@ -253,4 +253,50 @@ describe('SettingsLayout', () => {
     fireEvent.keyDown(last, { key: 'ArrowDown' })
     expect(first).toHaveFocus()
   })
+
+  it('switches to the section containing a hash-only anchor, repeats on re-navigation, and ignores hidden anchors', () => {
+    const scroll = window.HTMLElement.prototype.scrollIntoView as ReturnType<typeof vi.fn>
+    const tree = (anchor: string, key: string) => (
+      <SettingsLayout
+        categories={categories}
+        searchIndex={searchIndex}
+        initialAnchorId={anchor}
+        sectionRequestKey={key}
+      >
+        <SettingsSection id="appearance">
+          <h2>Appearance</h2>
+        </SettingsSection>
+        <SettingsSection id="shell">
+          <div id="shell-anchor" />
+        </SettingsSection>
+      </SettingsLayout>
+    )
+
+    const { container, rerender } = render(tree('shell-anchor', 'nav-1'))
+    expect(container.querySelector('[data-settings-section="shell"]')).not.toHaveClass('hidden')
+    expect(screen.getByRole('button', { name: 'Shell' })).toHaveAttribute('aria-current', 'true')
+    expect(scroll.mock.contexts).toContain(container.querySelector('#shell-anchor'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }))
+    expect(container.querySelector('[data-settings-section="shell"]')).toHaveClass('hidden')
+
+    scroll.mockClear()
+    rerender(tree('shell-anchor', 'nav-2'))
+    expect(container.querySelector('[data-settings-section="shell"]')).not.toHaveClass('hidden')
+    expect(scroll.mock.contexts).toContain(container.querySelector('#shell-anchor'))
+
+    expect(() => rerender(tree('platform-hidden-anchor', 'nav-3'))).not.toThrow()
+  })
+
+  it('moves focus sensibly when switching between list and detail on a narrow screen', () => {
+    renderLayout()
+    const shellButton = screen.getByRole('button', { name: 'Shell' })
+    shellButton.focus()
+    fireEvent.click(shellButton)
+    const backButton = screen.getByRole('button', { name: 'All settings' })
+    expect(backButton).toHaveFocus()
+
+    fireEvent.click(backButton)
+    expect(shellButton).toHaveFocus()
+  })
 })

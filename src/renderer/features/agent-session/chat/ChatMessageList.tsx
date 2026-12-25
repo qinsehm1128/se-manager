@@ -25,9 +25,11 @@ import {
   chatTimelineRowClass
 } from './chat-layout'
 import {
+  countFailedTurnSteps,
   groupTurnActivity,
   shouldCollapseTurnActivity,
   type TimelineItem,
+  type TurnActivityItem,
   type TurnTimelineItem
 } from './chat-timeline'
 import { ThoughtGroup } from './ThoughtGroup'
@@ -183,14 +185,36 @@ function useAnimateEnter(sessionId: SessionId, items: TimelineItem[]): (id: stri
   return useCallback((id: string) => !initialIdsRef.current.has(id), [])
 }
 
+interface ActivityOpenOverride {
+  open: boolean
+  awaitingApproval: boolean
+  failedStepCount: number
+}
+
+function resolveActivityOpenOverride(
+  override: ActivityOpenOverride | undefined,
+  item: TurnActivityItem
+): boolean | undefined {
+  if (!override) return undefined
+  if (override.open) return true
+  const failedStepCount = countFailedTurnSteps(item.items, item.hasFailedStep)
+  if (
+    (item.awaitingApproval && !override.awaitingApproval) ||
+    failedStepCount > override.failedStepCount
+  ) {
+    return undefined
+  }
+  return false
+}
+
 /** Props shared between the list and its virtualized inner timeline. */
 interface TimelineRenderProps {
   sessionId: SessionId
   groupedItems: TurnTimelineItem[]
   lastMsgIndex: number
   collapseWorkProcess: boolean
-  activityOpenOverrides: Readonly<Record<string, boolean>>
-  onToggleActivityOpen: (key: string, open: boolean) => void
+  activityOpenOverrides: Readonly<Record<string, ActivityOpenOverride>>
+  onToggleActivityOpen: (item: TurnActivityItem, open: boolean) => void
   shouldAnimateEnter: (id: string) => boolean
   onEditMessage?: (text: string) => void
   onRetry?: () => void
@@ -233,7 +257,7 @@ function VirtualizedTimeline({
     estimateSize: (index) => {
       const item = groupedItems[index]
       if (item?.kind === 'activity') {
-        const override = activityOpenOverrides[item.key]
+        const override = resolveActivityOpenOverride(activityOpenOverrides[item.key], item)
         const isOpen = override ?? !shouldCollapseTurnActivity(item, collapseWorkProcess)
         return isOpen ? 120 : 40
       }
@@ -299,8 +323,8 @@ function VirtualizedTimeline({
           attentionRequired={item.attentionRequired}
           hasFinalResponse={item.hasFinalResponse}
           collapseWorkProcess={collapseWorkProcess}
-          openOverride={activityOpenOverrides[item.key]}
-          onOpenChange={(next) => onToggleActivityOpen(item.key, next)}
+          openOverride={resolveActivityOpenOverride(activityOpenOverrides[item.key], item)}
+          onOpenChange={(next) => onToggleActivityOpen(item, next)}
           shouldAnimateEnter={shouldAnimateEnter}
           filePathContext={filePathContext}
         />
@@ -435,19 +459,23 @@ export function ChatMessageList({
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [overridesBySession, setOverridesBySession] = useState<{
     sessionId: SessionId
-    overrides: Record<string, boolean>
+    overrides: Record<string, ActivityOpenOverride>
   }>({ sessionId, overrides: {} })
 
   const activityOpenOverrides =
     overridesBySession.sessionId === sessionId ? overridesBySession.overrides : {}
 
   const handleToggleActivityOpen = useCallback(
-    (key: string, open: boolean) => {
+    (item: TurnActivityItem, open: boolean) => {
       setOverridesBySession((prev) => ({
         sessionId,
         overrides: {
           ...(prev.sessionId === sessionId ? prev.overrides : {}),
-          [key]: open
+          [item.key]: {
+            open,
+            awaitingApproval: item.awaitingApproval,
+            failedStepCount: countFailedTurnSteps(item.items, item.hasFailedStep)
+          }
         }
       }))
     },

@@ -223,7 +223,7 @@ export function ProcessPanel({ isVisible }: { isVisible: boolean }): React.JSX.E
           aria-rowcount={rows.length + 1}
           tabIndex={0}
           onKeyDown={onKeyDown}
-          className="grid w-full text-xs outline-none"
+          className="grid w-full text-xs outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <thead className="sticky top-0 z-10 grid bg-background">
             <tr className={GRID_CLASS}>

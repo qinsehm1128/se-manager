@@ -405,6 +405,70 @@ describe('ChatMessageList', () => {
       'false'
     )
   })
+
+  it('auto-expands a manually collapsed active turn when awaiting approval appears, shows the cue, and respects collapsing again', () => {
+    const { rerender } = render(
+      <ChatMessageList
+        items={[userItem, toolItem]}
+        sessionId="session-1"
+        agentId="agent-1"
+        showRunningIndicator
+      />
+    )
+
+    const initialTrigger = screen.getByRole('button', { name: /Working/ })
+    expect(initialTrigger).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(initialTrigger)
+    expect(initialTrigger).toHaveAttribute('aria-expanded', 'false')
+
+    rerender(
+      <ChatMessageList
+        items={[userItem, toolItem]}
+        sessionId="session-1"
+        agentId="agent-1"
+        showRunningIndicator
+        awaitingApproval
+      />
+    )
+
+    const alertedTrigger = screen.getByRole('button', { name: /Working.*awaiting approval/ })
+    expect(alertedTrigger).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.click(alertedTrigger)
+    expect(alertedTrigger).toHaveAttribute('aria-expanded', 'false')
+    expect(alertedTrigger).toHaveTextContent('awaiting approval')
+  })
+
+  it('auto-expands a manually collapsed active turn when a failed step appears, shows the cue, and respects collapsing again', () => {
+    const { rerender } = render(
+      <ChatMessageList
+        items={[userItem, toolItem]}
+        sessionId="session-1"
+        agentId="agent-1"
+        showRunningIndicator
+      />
+    )
+
+    const initialTrigger = screen.getByRole('button', { name: /Working/ })
+    fireEvent.click(initialTrigger)
+    expect(initialTrigger).toHaveAttribute('aria-expanded', 'false')
+
+    rerender(
+      <ChatMessageList
+        items={[userItem, toolItem, failedToolItem]}
+        sessionId="session-1"
+        agentId="agent-1"
+        showRunningIndicator
+      />
+    )
+
+    const failedTrigger = screen.getByRole('button', { name: /Working.*needs attention/ })
+    expect(failedTrigger).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.click(failedTrigger)
+    expect(failedTrigger).toHaveAttribute('aria-expanded', 'false')
+    expect(failedTrigger).toHaveTextContent('needs attention')
+  })
 })
 
 describe('ChatHistoryLoadingStatus', () => {

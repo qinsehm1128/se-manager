@@ -193,20 +193,33 @@ function activityNeedsAttention(items: TimelineItem[]): boolean {
   )
 }
 
+/** Count failed tool calls inside an activity disclosure (at least 1 when `hasFailedStep` is set). */
+export function countFailedTurnSteps(items: TimelineItem[], hasFailedStep: boolean): number {
+  let count = 0
+  for (const item of items) {
+    if (item.kind === 'tool' && item.tool.status === 'failed') {
+      count += 1
+    }
+  }
+  return Math.max(count, hasFailedStep ? 1 : 0)
+}
+
 /**
  * Whether a turn's work process should start collapsed into a single summary row.
  * Never collapses in-progress turns, turns awaiting approval, turns containing
- * failed steps, or when the user disabled auto-collapsing in settings.
+ * failed or attention-requiring steps, or when the user disabled auto-collapsing in settings.
  */
 export function shouldCollapseTurnActivity(
   item: Pick<
     TurnActivityItem,
     'active' | 'awaitingApproval' | 'hasFailedStep' | 'hasFinalResponse' | 'stepCount'
-  >,
+  > & { attentionRequired?: boolean },
   collapseWorkProcess: boolean
 ): boolean {
   if (!collapseWorkProcess) return false
-  if (item.active || item.awaitingApproval || item.hasFailedStep) return false
+  if (item.active || item.awaitingApproval || item.hasFailedStep || item.attentionRequired) {
+    return false
+  }
   return item.stepCount > 0 || item.hasFinalResponse
 }
 

@@ -261,6 +261,7 @@ describe('exportSessionToMarkdown', () => {
     URL.revokeObjectURL = revokeObjectURL
 
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.useFakeTimers()
     try {
       const outcome = await exportSessionToMarkdown({ sessionId: 's-1', title: 'Web Session' })
       expect(outcome).toEqual({
@@ -271,8 +272,11 @@ describe('exportSessionToMarkdown', () => {
       expect(mockSaveDialog).not.toHaveBeenCalled()
       expect(createObjectURL).toHaveBeenCalledTimes(1)
       expect(clickSpy).toHaveBeenCalledTimes(1)
+      expect(revokeObjectURL).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1000)
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-export')
     } finally {
+      vi.useRealTimers()
       clickSpy.mockRestore()
       URL.createObjectURL = origCreate
       URL.revokeObjectURL = origRevoke
@@ -295,5 +299,69 @@ describe('exportSessionToMarkdown', () => {
     } finally {
       URL.createObjectURL = origCreate
     }
+  })
+
+  it('refuses export with HISTORY_LOAD_FAILED when durable history is null and live memory cannot prove completeness', async () => {
+    mockAcpState.messages = {
+      's-1': [msg('m-49', 'user', 'Recent question', 49), msg('m-50', 'agent', 'Recent answer', 50)]
+    }
+    mockAcpState.sessionIndex = [
+      { id: 's-1', title: 'Large Session', messageCount: 50, lastSeq: 50 }
+    ]
+    mockAcpState.historyBackfill = {}
+    mockLoadSessionPayload.mockResolvedValue(null)
+
+    await expect(exportSessionToMarkdown({ sessionId: 's-1' })).rejects.toMatchObject({
+      name: 'SessionExportError',
+      code: 'HISTORY_LOAD_FAILED'
+    })
+    expect(mockSaveDialog).not.toHaveBeenCalled()
+    expect(mockWriteTextFile).not.toHaveBeenCalled()
+  })
+
+  it('does not pass mismatched index metadata or export another session when live session id differs from index id', async () => {
+    mockAcpState.sessions = {
+      's-reopened': {
+        id: 's-reopened',
+        agentId: 'a-1',
+        title: 'Reopened Session',
+        conversationId: 'conv-1'
+      }
+    }
+    mockAcpState.messages = {
+      's-reopened': [msg('m-new', 'user', 'Current reopened message', 1)]
+    }
+    mockAcpState.toolCalls = { 's-reopened': [] }
+    mockAcpState.sessionIndex = [
+      {
+        id: 's-other',
+        conversationId: 'conv-1',
+        title: 'Other Session',
+        messageCount: 10,
+        lastSeq: 10
+      }
+    ]
+    mockLoadSessionPayload.mockImplementation(
+      async (id: string, opts?: { metadata?: { id: string } }) => {
+        if (opts?.metadata && opts.metadata.id !== id) {
+          throw new Error('history metadata id does not match the requested session')
+        }
+        return {
+          metadata: { id, title: 'Reopened Session' },
+          messages: [msg('m-new', 'user', 'Current reopened message', 1)],
+          toolCalls: []
+        }
+      }
+    )
+    mockSaveDialog.mockResolvedValue('/tmp/reopened.md')
+    mockWriteTextFile.mockResolvedValue(undefined)
+
+    const outcome = await exportSessionToMarkdown({ conversationId: 'conv-1' })
+
+    expect(outcome).toMatchObject({ status: 'exported', path: '/tmp/reopened.md' })
+    expect(mockLoadSessionPayload).toHaveBeenCalledWith('s-reopened', {})
+    const written = mockWriteTextFile.mock.calls[0]?.[1] as string
+    expect(written).toContain('Current reopened message')
+    expect(written).not.toContain('Other Session')
   })
 })

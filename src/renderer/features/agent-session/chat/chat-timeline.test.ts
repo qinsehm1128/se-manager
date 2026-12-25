@@ -415,5 +415,6 @@ describe('shouldCollapseTurnActivity', () => {
     expect(shouldCollapseTurnActivity({ ...base, active: true }, true)).toBe(false)
     expect(shouldCollapseTurnActivity({ ...base, awaitingApproval: true }, true)).toBe(false)
     expect(shouldCollapseTurnActivity({ ...base, hasFailedStep: true }, true)).toBe(false)
+    expect(shouldCollapseTurnActivity({ ...base, attentionRequired: true }, true)).toBe(false)
   })
 })

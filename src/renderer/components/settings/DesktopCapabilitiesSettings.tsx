@@ -19,7 +19,8 @@ const modifiers: Record<string, string> = {
   shift: 'Shift'
 }
 
-function toRecorderKey(shortcut: string): string {
+function toRecorderKey(shortcut: unknown): string {
+  if (typeof shortcut !== 'string' || !shortcut) return ''
   return shortcut
     .toLowerCase()
     .split('+')
@@ -50,7 +51,10 @@ export function DesktopCapabilitiesSettings(): React.JSX.Element | null {
   const [autostart, setAutostart] = useState<boolean | null>(null)
   const [sleepSupported, setSleepSupported] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const hotkey = settings.desktopQuickTerminalHotkey
+  const hotkey =
+    typeof settings.desktopQuickTerminalHotkey === 'string'
+      ? settings.desktopQuickTerminalHotkey
+      : ''
 
   const report = useCallback((reason: unknown): void => {
     const message = reason instanceof Error ? reason.message : String(reason)

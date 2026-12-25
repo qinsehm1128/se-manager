@@ -220,9 +220,9 @@ function resolveSessionIdForTarget(target: ExportSessionTarget): {
       (s) => s.conversationId === target.conversationId
     )
     if (liveSession) {
-      const indexEntry = acpState.sessionIndex?.find(
-        (e) => e.id === liveSession.id || e.conversationId === target.conversationId
-      )
+      const indexEntry =
+        acpState.sessionIndex?.find((e) => e.id === liveSession.id) ??
+        acpState.sessionIndex?.find((e) => e.conversationId === target.conversationId)
       return { sessionId: liveSession.id, indexEntry }
     }
     const indexEntry = acpState.sessionIndex?.find(
@@ -266,6 +266,61 @@ function logExportFailure(message: string, error?: unknown): void {
   })
 }
 
+function isLiveTranscriptProvablyComplete(
+  liveMessages: ChatMessage[],
+  liveToolCalls: ToolCall[],
+  expectedMessageCount: number,
+  expectedLastSeq: number,
+  backfillComplete: boolean
+): boolean {
+  const seqSet = new Set<number>()
+  let minSeq = Number.POSITIVE_INFINITY
+  let maxSeq = 0
+  for (const message of liveMessages) {
+    if (typeof message.seq === 'number' && Number.isInteger(message.seq) && message.seq > 0) {
+      seqSet.add(message.seq)
+      if (message.seq < minSeq) minSeq = message.seq
+      if (message.seq > maxSeq) maxSeq = message.seq
+    }
+  }
+  for (const toolCall of liveToolCalls) {
+    if (typeof toolCall.seq === 'number' && Number.isInteger(toolCall.seq) && toolCall.seq > 0) {
+      seqSet.add(toolCall.seq)
+      if (toolCall.seq < minSeq) minSeq = toolCall.seq
+      if (toolCall.seq > maxSeq) maxSeq = toolCall.seq
+    }
+  }
+
+  // If the in-memory window starts after seq 1, earlier items are missing.
+  if (seqSet.size > 0 && minSeq > 1) {
+    return false
+  }
+
+  const expectsPersistedHistory = expectedMessageCount > 0 || expectedLastSeq > 0
+  if (!expectsPersistedHistory) {
+    return true
+  }
+
+  if (liveMessages.length === 0 && liveToolCalls.length === 0) {
+    return false
+  }
+  if (expectedMessageCount > 0 && liveMessages.length < expectedMessageCount) {
+    return false
+  }
+  if (expectedLastSeq > 0) {
+    if (seqSet.size === 0 || maxSeq < expectedLastSeq) {
+      return false
+    }
+    if (!backfillComplete) {
+      for (let seq = 1; seq <= expectedLastSeq; seq += 1) {
+        if (!seqSet.has(seq)) return false
+      }
+    }
+  }
+
+  return true
+}
+
 /**
  * Load the complete transcript (including unloaded older history) for export.
  * Fails closed on any durable history read failure so a partial file is never produced.
@@ -278,6 +333,7 @@ export async function loadCompleteSessionForExport(
     throw new SessionExportError('EMPTY_SESSION', 'No session available to export.')
   }
 
+  const matchingIndexEntry = indexEntry?.id === sessionId ? indexEntry : undefined
   const acpState = useAcpStore.getState()
   const liveMessages = acpState.messages?.[sessionId] ?? []
   const liveToolCalls = acpState.toolCalls?.[sessionId] ?? []
@@ -297,7 +353,10 @@ export async function loadCompleteSessionForExport(
   if (mode !== 'live_only') {
     let payload: Awaited<ReturnType<typeof loadSessionPayload>>
     try {
-      payload = await loadSessionPayload(sessionId, indexEntry ? { metadata: indexEntry } : {})
+      payload = await loadSessionPayload(
+        sessionId,
+        matchingIndexEntry ? { metadata: matchingIndexEntry } : {}
+      )
     } catch (error) {
       logExportFailure(`Failed to load full history for session export (${sessionId})`, error)
       throw new SessionExportError(
@@ -307,18 +366,35 @@ export async function loadCompleteSessionForExport(
     }
 
     if (payload) {
+      if (payload.metadata?.id && payload.metadata.id !== sessionId) {
+        logExportFailure(
+          `Loaded history payload id mismatch for session export (expected=${sessionId} got=${payload.metadata.id})`
+        )
+        throw new SessionExportError(
+          'HISTORY_LOAD_FAILED',
+          'Loaded conversation history does not match the requested session.'
+        )
+      }
       persistedMessages = payload.messages ?? []
       persistedToolCalls = payload.toolCalls ?? []
       persistedTitle = payload.metadata?.title
     } else {
-      // Older messages are known to be missing from what is loaded.
+      // Older messages are known or suspected to be missing from what is loaded.
       const isPartlyLoaded = Boolean(backfill && !backfill.complete)
-      const expectsPersistedHistory =
-        (indexEntry != null &&
-          ((indexEntry.messageCount ?? 0) > 0 || (indexEntry.lastSeq ?? 0) > 0)) ||
-        (conversationSummary != null && (conversationSummary.lastSeq ?? 0) > 0)
+      const expectedMessageCount = matchingIndexEntry?.messageCount ?? 0
+      const expectedLastSeq = Math.max(
+        matchingIndexEntry?.lastSeq ?? 0,
+        conversationSummary?.lastSeq ?? 0
+      )
+      const provablyComplete = isLiveTranscriptProvablyComplete(
+        liveMessages,
+        liveToolCalls,
+        expectedMessageCount,
+        expectedLastSeq,
+        Boolean(backfill?.complete)
+      )
 
-      if (isPartlyLoaded || (expectsPersistedHistory && liveMessages.length === 0)) {
+      if (isPartlyLoaded || !provablyComplete) {
         logExportFailure(`Durable history missing for session export (${sessionId})`)
         throw new SessionExportError(
           'HISTORY_LOAD_FAILED',
@@ -341,13 +417,13 @@ export async function loadCompleteSessionForExport(
     target.title?.trim() ||
     conversationSummary?.title?.trim() ||
     persistedTitle?.trim() ||
-    indexEntry?.title?.trim() ||
+    matchingIndexEntry?.title?.trim() ||
     session?.title?.trim() ||
     'Untitled Conversation'
 
   return {
     title,
-    agentName: resolveAgentName(sessionId, indexEntry),
+    agentName: resolveAgentName(sessionId, matchingIndexEntry),
     messages,
     toolCalls
   }

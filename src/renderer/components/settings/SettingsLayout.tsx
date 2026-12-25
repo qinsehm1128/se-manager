@@ -1,8 +1,31 @@
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { type SettingsSearchEntry, searchSettings } from '@/lib/settings-search'
 import { cn } from '@/lib/utils'
+
+function escapeSelectorId(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value)
+  }
+  return value.replace(/[^A-Za-z0-9_-]/g, '\\$&')
+}
+
+function isNarrowViewport(): boolean {
+  return (
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function' ||
+    !window.matchMedia('(min-width: 768px)').matches
+  )
+}
 
 /** A settings page listed in the left sidebar. */
 export interface SettingsCategory {
@@ -27,7 +50,9 @@ interface SettingsLayoutProps {
   sidebarFooter?: React.ReactNode
   /** Page to open, e.g. from a deep link. */
   initialSectionId?: string
-  /** Changes on every navigation so a repeated ?section= link opens its page again. */
+  /** Element id to scroll to, e.g. from a `#hash` deep link. */
+  initialAnchorId?: string
+  /** Changes on every navigation so a repeated ?section= or #hash link opens again. */
   sectionRequestKey?: string
 }
 
@@ -79,28 +104,33 @@ export function SettingsLayout({
   children,
   sidebarFooter,
   initialSectionId,
+  initialAnchorId,
   sectionRequestKey
 }: SettingsLayoutProps): React.JSX.Element {
   const { t } = useTranslation('settings')
   const contentRef = useRef<HTMLDivElement | null>(null)
   const navRef = useRef<HTMLElement | null>(null)
+  const backButtonRef = useRef<HTMLButtonElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const pendingFocusRef = useRef<'list' | 'detail' | null>(null)
+  const handledAnchorRequestRef = useRef<string | null>(null)
   const isListed = (id: string | undefined): id is string =>
     id !== undefined && categories.some((category) => category.id === id)
 
   const [target, setTarget] = useState<PageTarget | undefined>(() =>
-    isListed(initialSectionId) ? { id: initialSectionId } : undefined
+    isListed(initialSectionId) ? { id: initialSectionId, anchorId: initialAnchorId } : undefined
   )
   const [isListOpen, setIsListOpen] = useState(target === undefined)
   const [query, setQuery] = useState('')
 
   // Follow a new deep link while rendering, not in an effect: the page has to be
-  // visible before the parent's own effects scroll to a #hash inside it.
-  const request = `${sectionRequestKey ?? ''}:${initialSectionId ?? ''}`
+  // visible before scrolling to a #hash inside it.
+  const request = `${sectionRequestKey ?? ''}:${initialSectionId ?? ''}:${initialAnchorId ?? ''}`
   const [handledRequest, setHandledRequest] = useState(request)
   if (request !== handledRequest) {
     setHandledRequest(request)
     if (isListed(initialSectionId)) {
-      setTarget({ id: initialSectionId })
+      setTarget({ id: initialSectionId, anchorId: initialAnchorId })
       setIsListOpen(false)
     }
   }
@@ -119,21 +149,64 @@ export function SettingsLayout({
     return grouped
   }, [categories])
 
+  // Resolve hash-only deep links (`#anchor` without `?section=`) by locating the
+  // owning section in the mounted DOM; missing or platform-hidden anchors no-op.
+  useLayoutEffect(() => {
+    if (!initialAnchorId || categories.some((category) => category.id === initialSectionId)) return
+    if (handledAnchorRequestRef.current === request) return
+    handledAnchorRequestRef.current = request
+    const root = contentRef.current
+    if (!root) return
+    const anchor = root.querySelector<HTMLElement>(`#${escapeSelectorId(initialAnchorId)}`)
+    const sectionId =
+      anchor?.closest<HTMLElement>('[data-settings-section]')?.dataset.settingsSection
+    if (!sectionId || !categories.some((category) => category.id === sectionId)) return
+    setTarget({ id: sectionId, anchorId: initialAnchorId })
+    setIsListOpen(false)
+  }, [request, initialAnchorId, initialSectionId, categories])
+
   useEffect(() => {
     const root = contentRef.current
     if (!target || !root) return
     const anchor = target.anchorId
-      ? root.querySelector<HTMLElement>(`#${CSS.escape(target.anchorId)}`)
+      ? root.querySelector<HTMLElement>(`#${escapeSelectorId(target.anchorId)}`)
       : null
     const page = root.querySelector<HTMLElement>(
-      `[data-settings-section="${CSS.escape(target.id)}"]`
+      `[data-settings-section="${escapeSelectorId(target.id)}"]`
     )
     ;(anchor ?? page)?.scrollIntoView({ block: 'start' })
   }, [target])
 
+  useEffect(() => {
+    if (pendingFocusRef.current === 'detail' && !isListOpen) {
+      pendingFocusRef.current = null
+      backButtonRef.current?.focus()
+      return
+    }
+    if (pendingFocusRef.current === 'list' && isListOpen) {
+      pendingFocusRef.current = null
+      const activeButton = activeId
+        ? navRef.current?.querySelector<HTMLButtonElement>(
+            `[data-category-id="${escapeSelectorId(activeId)}"]`
+          )
+        : null
+      const fallbackButton =
+        navRef.current?.querySelector<HTMLButtonElement>('[data-category-button]')
+      ;(activeButton ?? fallbackButton ?? searchInputRef.current)?.focus()
+    }
+  }, [isListOpen, activeId])
+
   const openPage = (id: string, anchorId?: string): void => {
+    if (isListOpen && isNarrowViewport()) {
+      pendingFocusRef.current = 'detail'
+    }
     setTarget({ id, anchorId })
     setIsListOpen(false)
+  }
+
+  const returnToList = (): void => {
+    pendingFocusRef.current = 'list'
+    setIsListOpen(true)
   }
 
   const handlePageKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
@@ -162,6 +235,7 @@ export function SettingsLayout({
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              ref={searchInputRef}
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -224,6 +298,7 @@ export function SettingsLayout({
                       key={page.id}
                       type="button"
                       data-category-button
+                      data-category-id={page.id}
                       aria-current={isActive ? 'true' : undefined}
                       onClick={() => openPage(page.id)}
                       onKeyDown={handlePageKeyDown}
@@ -261,8 +336,9 @@ export function SettingsLayout({
         )}
       >
         <button
+          ref={backButtonRef}
           type="button"
-          onClick={() => setIsListOpen(true)}
+          onClick={returnToList}
           className="flex h-11 shrink-0 items-center gap-1 border-b border-border/70 px-3 text-sm text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring md:hidden"
         >
           <ChevronLeft size={16} aria-hidden="true" />

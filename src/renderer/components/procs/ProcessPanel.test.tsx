@@ -154,4 +154,14 @@ describe('ProcessPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('cargo')).toBeInTheDocument()
   })
+
+  it('shows a visible keyboard focus ring on the process grid', async () => {
+    render(<ProcessPanel isVisible />)
+    const grid = await screen.findByRole('grid', { name: 'Processes' })
+    expect(grid).toHaveClass(
+      'focus-visible:ring-1',
+      'focus-visible:ring-inset',
+      'focus-visible:ring-ring'
+    )
+  })
 })

@@ -11,7 +11,7 @@ describe('SettingsRow', () => {
       </SettingsRow>
     )
     expect(container.querySelector('[data-setting-modified="true"]')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Font size' }))
     expect(onReset).toHaveBeenCalledTimes(1)
   })
 
@@ -22,6 +22,15 @@ describe('SettingsRow', () => {
       </SettingsRow>
     )
     expect(container.querySelector('[data-setting-modified="true"]')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Reset/ })).not.toBeInTheDocument()
+  })
+
+  it('includes the setting label in the per-row reset button accessible name', () => {
+    render(
+      <SettingsRow label="Font size" onReset={vi.fn()}>
+        <span>18px</span>
+      </SettingsRow>
+    )
+    expect(screen.getByRole('button', { name: 'Reset Font size' })).toBeInTheDocument()
   })
 })

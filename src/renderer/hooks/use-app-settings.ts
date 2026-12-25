@@ -1,7 +1,11 @@
 import { brandCanonical, LEGACY } from '@shared/brand'
 import { useCallback, useEffect } from 'react'
+import { toast } from '@/hooks/use-toast'
 import { runtimeT } from '@/i18n/runtime'
 import { acpApi, logApi, persistenceApi, terminalApi } from '@/lib/api'
+import { desktopCapabilitiesApi } from '@/lib/desktop-capabilities-api'
+import { logFrontendError } from '@/lib/log-api'
+import { isTauriContext } from '@/lib/tauri-runtime'
 import { getSystemAppearance, normalizeThemeFamilyId } from '@/lib/themes/theme-appearance'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useCliSessionPanelStore } from '@/stores/cli-session-panel-store'
@@ -17,8 +21,20 @@ import {
   isUiLanguagePreference,
   normalizeFloatingBallGlow,
   normalizeSidebarFontSize,
+  normalizeTerminalBackgroundOpacity,
   normalizeUiContrast
 } from '@/types/settings'
+
+const VALIDATED_BOOLEAN_SETTING_KEYS = [
+  'shellIntegration',
+  'confirmMultilinePaste',
+  'copyOnSelect',
+  'allowOsc52',
+  'vimMode',
+  'languageServers',
+  'acpCollapseWorkProcess',
+  'desktopPreventSleep'
+] as const
 
 type PanelSettingKey = AppPanelVisibilitySettingKey
 
@@ -245,6 +261,41 @@ export function useAppSettingsLoader(): void {
           }
           shouldPersistSettings = true
         }
+        for (const key of VALIDATED_BOOLEAN_SETTING_KEYS) {
+          if (typeof settings[key] !== 'boolean') {
+            settings = { ...settings, [key]: DEFAULT_APP_SETTINGS[key] }
+            shouldPersistSettings = true
+          }
+        }
+        if (
+          settings.terminalBackground !== null &&
+          (typeof settings.terminalBackground !== 'string' ||
+            settings.terminalBackground.trim().length === 0)
+        ) {
+          settings = {
+            ...settings,
+            terminalBackground: DEFAULT_APP_SETTINGS.terminalBackground
+          }
+          shouldPersistSettings = true
+        }
+        const terminalBackgroundOpacity = normalizeTerminalBackgroundOpacity(
+          settings.terminalBackgroundOpacity
+        )
+        if (terminalBackgroundOpacity !== settings.terminalBackgroundOpacity) {
+          settings = {
+            ...settings,
+            terminalBackgroundOpacity:
+              terminalBackgroundOpacity ?? DEFAULT_APP_SETTINGS.terminalBackgroundOpacity
+          }
+          shouldPersistSettings = true
+        }
+        if (typeof settings.desktopQuickTerminalHotkey !== 'string') {
+          settings = {
+            ...settings,
+            desktopQuickTerminalHotkey: DEFAULT_APP_SETTINGS.desktopQuickTerminalHotkey
+          }
+          shouldPersistSettings = true
+        }
 
         // Migrate persisted "canvas" renderer preference to "dom"
         // xterm 6.0 removed @xterm/addon-canvas; DOM is now the built-in fallback
@@ -400,18 +451,54 @@ export function useUpdatePanelVisibility(): (
 
 export function useResetAppSettings(): () => Promise<void> {
   const resetToDefaults = useAppSettingsStore((state) => state.resetToDefaults)
+  const updateSetting = useAppSettingsStore((state) => state.updateSetting)
 
   return useCallback(async () => {
-    resetToDefaults()
-    useSidebarStore.getState().setVisible(DEFAULT_APP_SETTINGS.sidebarVisible)
-    useFileExplorerStore.getState().setVisible(DEFAULT_APP_SETTINGS.fileExplorerVisible)
-    useSSHPanelStore.getState().setVisible(DEFAULT_APP_SETTINGS.sshPanelVisible)
-    useCliSessionPanelStore.getState().setVisible(DEFAULT_APP_SETTINGS.cliSessionPanelVisible)
-    useTerminalListPanelStore.getState().setVisible(DEFAULT_APP_SETTINGS.terminalListPanelVisible)
+    const previousHotkey = useAppSettingsStore.getState().settings.desktopQuickTerminalHotkey
+    let hotkeyResetFailed = false
 
-    const result = await persistenceApi.write(APP_SETTINGS_KEY, DEFAULT_APP_SETTINGS)
+    if (isTauriContext()) {
+      try {
+        await desktopCapabilitiesApi.setQuickTerminalHotkey(null)
+      } catch (error) {
+        hotkeyResetFailed = true
+        const message = error instanceof Error ? error.message : String(error)
+        void logFrontendError({
+          level: 'warn',
+          source: 'useResetAppSettings',
+          message: `Failed to clear quick terminal global hotkey: ${message}`
+        })
+        toast({
+          title: runtimeT(
+            'settings',
+            'desktop.quickTerminalHotkeyResetFailed',
+            'Could not clear quick terminal global hotkey'
+          ),
+          variant: 'destructive'
+        })
+      }
+    }
+
+    const nextSettings: AppSettings =
+      hotkeyResetFailed && typeof previousHotkey === 'string' && previousHotkey.length > 0
+        ? { ...DEFAULT_APP_SETTINGS, desktopQuickTerminalHotkey: previousHotkey }
+        : { ...DEFAULT_APP_SETTINGS }
+
+    resetToDefaults()
+    if (
+      nextSettings.desktopQuickTerminalHotkey !== DEFAULT_APP_SETTINGS.desktopQuickTerminalHotkey
+    ) {
+      updateSetting('desktopQuickTerminalHotkey', nextSettings.desktopQuickTerminalHotkey)
+    }
+    useSidebarStore.getState().setVisible(nextSettings.sidebarVisible)
+    useFileExplorerStore.getState().setVisible(nextSettings.fileExplorerVisible)
+    useSSHPanelStore.getState().setVisible(nextSettings.sshPanelVisible)
+    useCliSessionPanelStore.getState().setVisible(nextSettings.cliSessionPanelVisible)
+    useTerminalListPanelStore.getState().setVisible(nextSettings.terminalListPanelVisible)
+
+    const result = await persistenceApi.write(APP_SETTINGS_KEY, nextSettings)
     if (result.success) {
-      syncPersistedPanelSettingsSnapshot(DEFAULT_APP_SETTINGS)
+      syncPersistedPanelSettingsSnapshot(nextSettings)
     }
     // Clear the in-process ACP timeout overrides too (mirrors the load
     // hook's push, so a reset doesn't leave stale overrides in the Rust core).
@@ -445,5 +532,5 @@ export function useResetAppSettings(): () => Promise<void> {
     } catch (error) {
       console.error('Failed to reset ACP local npm install preference:', error)
     }
-  }, [resetToDefaults])
+  }, [resetToDefaults, updateSetting])
 }

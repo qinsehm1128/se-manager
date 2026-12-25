@@ -401,7 +401,8 @@
     "preventSleep": "Agent 工作时防休眠",
     "quickTerminalHotkey": "快捷终端全局热键",
     "unsupported": "当前平台不支持",
-    "quickTerminalHotkeyModifierRequired": "至少使用一个修饰键"
+    "quickTerminalHotkeyModifierRequired": "至少使用一个修饰键",
+    "quickTerminalHotkeyResetFailed": "无法注销快捷终端全局热键"
   },
   "updates": {
     "description": "管理应用更新和版本信息。",

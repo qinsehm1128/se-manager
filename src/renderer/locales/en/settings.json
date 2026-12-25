@@ -401,7 +401,8 @@
     "preventSleep": "Prevent sleep while agents work",
     "quickTerminalHotkey": "Quick terminal global hotkey",
     "unsupported": "Not supported on this platform",
-    "quickTerminalHotkeyModifierRequired": "Use at least one modifier key"
+    "quickTerminalHotkeyModifierRequired": "Use at least one modifier key",
+    "quickTerminalHotkeyResetFailed": "Could not clear quick terminal global hotkey"
   },
   "updates": {
     "description": "Manage application updates and version information.",

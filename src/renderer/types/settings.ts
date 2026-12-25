@@ -109,6 +109,18 @@ export function normalizeFloatingBallGlow(value: unknown): number | null {
   return rounded >= FLOATING_BALL_GLOW_MIN && rounded <= FLOATING_BALL_GLOW_MAX ? rounded : null
 }
 
+/** Terminal background image opacity bounds (0–25%). */
+export const TERMINAL_BACKGROUND_OPACITY_MIN = 0
+export const TERMINAL_BACKGROUND_OPACITY_MAX = 25
+
+/** A persisted terminal background opacity as a valid 0–25 value, or null when unusable. */
+export function normalizeTerminalBackgroundOpacity(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return value >= TERMINAL_BACKGROUND_OPACITY_MIN && value <= TERMINAL_BACKGROUND_OPACITY_MAX
+    ? value
+    : null
+}
+
 // Application-wide settings
 export interface AppSettings {
   terminalFontFamily: string

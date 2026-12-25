@@ -46,8 +46,8 @@ export function WorkProcessSummary({
       data-press-feedback="off"
       className={cn(
         'flex min-h-8 w-full cursor-pointer items-center gap-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-        hasFailedStep && !active && 'text-destructive',
-        !hasFailedStep && awaitingApproval && !active && 'text-warning'
+        hasFailedStep && 'text-destructive',
+        !hasFailedStep && awaitingApproval && 'text-warning'
       )}
     >
       <motion.span
@@ -67,12 +67,12 @@ export function WorkProcessSummary({
           <span className="tabular-nums opacity-80">· {stepsLabel}</span>
         </>
       ) : null}
-      {awaitingApproval && !active ? (
+      {awaitingApproval ? (
         <>
           {' '}
           <span>{t('turn.awaitingApproval', '· awaiting approval')}</span>
         </>
-      ) : (hasFailedStep || attentionRequired) && !active ? (
+      ) : hasFailedStep || (!active && attentionRequired) ? (
         <>
           {' '}
           <span>{t('turn.needsAttention', '· needs attention')}</span>

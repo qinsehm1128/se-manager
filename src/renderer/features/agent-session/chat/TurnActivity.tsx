@@ -3,7 +3,11 @@ import { CollapseExpandMotion } from '@/components/ui/collapse-expand-motion'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
 import { ChatMessage } from './ChatMessage'
-import { shouldCollapseTurnActivity, type TimelineItem } from './chat-timeline'
+import {
+  countFailedTurnSteps,
+  shouldCollapseTurnActivity,
+  type TimelineItem
+} from './chat-timeline'
 import { ThoughtGroup } from './ThoughtGroup'
 import { ToolCallCard } from './ToolCallCard'
 import { WorkProcessSummary } from './WorkProcessSummary'
@@ -44,15 +48,38 @@ export function TurnActivity({
   filePathContext
 }: TurnActivityProps): React.JSX.Element {
   const [localOverride, setLocalOverride] = useState<boolean | undefined>(undefined)
+  const failedStepCount = countFailedTurnSteps(items, hasFailedStep)
+  const [prevAlert, setPrevAlert] = useState({ awaitingApproval, failedStepCount })
+  const [alertVersion, setAlertVersion] = useState(0)
+  const [overrideAlertVersion, setOverrideAlertVersion] = useState(0)
+
+  if (
+    prevAlert.awaitingApproval !== awaitingApproval ||
+    prevAlert.failedStepCount !== failedStepCount
+  ) {
+    const newlyAlerted =
+      (awaitingApproval && !prevAlert.awaitingApproval) ||
+      failedStepCount > prevAlert.failedStepCount
+    setPrevAlert({ awaitingApproval, failedStepCount })
+    if (newlyAlerted) {
+      setAlertVersion((version) => version + 1)
+      if (localOverride === false) {
+        setLocalOverride(undefined)
+      }
+    }
+  }
 
   const defaultOpen = !shouldCollapseTurnActivity(
-    { active, awaitingApproval, hasFailedStep, hasFinalResponse, stepCount },
+    { active, awaitingApproval, hasFailedStep, attentionRequired, hasFinalResponse, stepCount },
     collapseWorkProcess
   )
   const effectiveOverride = onOpenChange ? openOverride : localOverride
-  const open = effectiveOverride ?? defaultOpen
+  const overrideApplies =
+    effectiveOverride !== undefined && (effectiveOverride || overrideAlertVersion === alertVersion)
+  const open = overrideApplies ? effectiveOverride : defaultOpen
 
   const handleOpenChange = (next: boolean): void => {
+    setOverrideAlertVersion(alertVersion)
     if (onOpenChange) {
       onOpenChange(next)
     } else {

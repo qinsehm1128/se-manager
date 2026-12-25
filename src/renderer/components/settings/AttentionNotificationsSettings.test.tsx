@@ -46,7 +46,9 @@ describe('AttentionNotificationsSettings', () => {
     expect(useAttentionStore.getState().soundPrefs.playWhenViewing).toBe(true)
 
     // Per-row reset restores default false
-    const resetButtons = screen.getAllByRole('button', { name: 'Reset' })
+    const resetButtons = screen.getAllByRole('button', {
+      name: 'Reset Play sound while viewing terminal'
+    })
     expect(resetButtons).toHaveLength(1)
     fireEvent.click(resetButtons[0])
     expect(useAttentionStore.getState().soundPrefs.playWhenViewing).toBe(false)
@@ -80,13 +82,12 @@ describe('AttentionNotificationsSettings', () => {
     expect(mockSetBadgeCount).toHaveBeenLastCalledWith(1)
   })
 
-  it('disables the Dock badge switch outside Tauri desktop context', () => {
+  it('hides the Dock badge row outside Tauri desktop context', () => {
     mockIsTauriContext.mockReturnValue(false)
     render(<AttentionNotificationsSettings />)
 
-    const dockToggle = screen.getByRole('switch', { name: 'Dock badge' })
-    expect(dockToggle).toBeDisabled()
-    fireEvent.click(dockToggle)
+    expect(screen.queryByRole('switch', { name: 'Dock badge' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Dock badge')).not.toBeInTheDocument()
     expect(mockSetBadgeCount).not.toHaveBeenCalled()
   })
 })

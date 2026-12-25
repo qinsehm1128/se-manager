@@ -347,18 +347,18 @@ describe('AppPreferences settings controls', () => {
     const size = await screen.findByLabelText('Sidebar text size')
     const row = size.closest('[data-settings-row]') as HTMLElement
     expect(row).not.toBeNull()
-    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /^Reset / })).not.toBeInTheDocument()
 
     const changed = DEFAULT_APP_SETTINGS.sidebarFontSize + 1
     fireEvent.change(size, { target: { value: String(changed) } })
-    fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+    fireEvent.click(await within(row).findByRole('button', { name: 'Reset Sidebar text size' }))
 
     await waitFor(() => {
       expect(useAppSettingsStore.getState().settings.sidebarFontSize).toBe(
         DEFAULT_APP_SETTINGS.sidebarFontSize
       )
     })
-    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /^Reset / })).not.toBeInTheDocument()
   })
 
   it('configures floating ball visibility and glow intensity from Appearance preferences', async () => {
@@ -388,7 +388,7 @@ describe('AppPreferences settings controls', () => {
       expect(toggle).toHaveAttribute('aria-checked', String(initial))
       fireEvent.click(toggle)
       expect(useAppSettingsStore.getState().settings[key]).toBe(!initial)
-      fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+      fireEvent.click(await within(row).findByRole('button', { name: /^Reset / }))
       expect(useAppSettingsStore.getState().settings[key]).toBe(initial)
     }
   })
@@ -399,7 +399,7 @@ describe('AppPreferences settings controls', () => {
     const toggle = await screen.findByRole('switch', { name: 'Shell integration' })
     expect(toggle).toHaveAttribute('aria-checked', 'true')
     const row = toggle.closest('[data-settings-row]') as HTMLElement
-    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /^Reset / })).not.toBeInTheDocument()
 
     fireEvent.click(toggle)
     await waitFor(() => {
@@ -408,11 +408,11 @@ describe('AppPreferences settings controls', () => {
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     expect(mockWriteDebounced).toHaveBeenCalled()
 
-    fireEvent.click(await within(row).findByRole('button', { name: 'Reset' }))
+    fireEvent.click(await within(row).findByRole('button', { name: 'Reset Shell integration' }))
     await waitFor(() => {
       expect(useAppSettingsStore.getState().settings.shellIntegration).toBe(true)
     })
-    expect(within(row).queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /^Reset / })).not.toBeInTheDocument()
   })
 
   it('keeps logs for the chosen days and tells the host at once', async () => {
@@ -994,12 +994,14 @@ describe('AppPreferences updates and runtime grouping', () => {
     desktop = true,
     platform = 'MacIntel',
     language = 'en',
-    section
+    section,
+    hash
   }: {
     desktop?: boolean
     platform?: string
     language?: 'en' | 'zh-CN'
     section?: 'updates' | 'runtime' | 'agent-hooks'
+    hash?: string
   } = {}) {
     if (desktop) tauriWindow.__TAURI_INTERNALS__ = {}
     else delete tauriWindow.__TAURI_INTERNALS__
@@ -1027,7 +1029,11 @@ describe('AppPreferences updates and runtime grouping', () => {
     const { default: HostAppPreferences } = await import('./AppPreferences')
     const rendered = render(
       <I18nextProvider i18n={i18n}>
-        <HostMemoryRouter initialEntries={[`/preferences${section ? `?section=${section}` : ''}`]}>
+        <HostMemoryRouter
+          initialEntries={[
+            `/preferences${section ? `?section=${section}` : ''}${hash ? `#${hash}` : ''}`
+          ]}
+        >
           <HostAppPreferences />
         </HostMemoryRouter>
       </I18nextProvider>
@@ -1251,5 +1257,24 @@ describe('AppPreferences updates and runtime grouping', () => {
     expect(coreRuntimeApi.status).not.toHaveBeenCalled()
     expect(coreRuntimeApi.restartCore).not.toHaveBeenCalled()
     expect(coreRuntimeApi.restartGui).not.toHaveBeenCalled()
+  })
+
+  it('opens the section owning a hash-only deep link and scrolls to its anchor without failing on hidden anchors', async () => {
+    const { container } = await renderHostPage({ hash: 'terminal-shortcut-policy' })
+    const shortcuts = getSection(container, 'shortcuts')
+    expect(shortcuts).not.toHaveClass('hidden')
+    const anchor = container.querySelector('#terminal-shortcut-policy')
+    expect(anchor).toBeInTheDocument()
+    expect(scrollIntoView.mock.contexts).toContain(anchor)
+  })
+
+  it('hides the Dock badge row and excludes it from settings search in browser mode', async () => {
+    const { search } = await renderHostPage({ desktop: false, platform: 'Linux x86_64' })
+    expect(screen.queryByRole('switch', { name: 'Dock badge' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'dock' } })
+    expect(search.mock.calls.at(-1)?.[1].some((entry) => entry.keywords?.includes('dock'))).toBe(
+      false
+    )
+    expect(screen.queryByText('Dock badge')).not.toBeInTheDocument()
   })
 })
