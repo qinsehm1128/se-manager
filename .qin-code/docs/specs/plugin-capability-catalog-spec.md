@@ -805,6 +805,7 @@ All of these persist through `persistenceApi` (`src/renderer/lib/persistence-api
 | theme.custom.write | lib/persistence-api.ts:26 (`themes/custom`) | W | themes/custom doc | per-call | OPEN | renderer | Import/delete a user theme rewrites the list; validate the token schema before writing. |
 | shortcuts.set | keyboard-shortcuts-store.ts:45 (`updateShortcut`) | W | shortcuts doc | none | OPEN | renderer | Single binding override or unbind (`""`) across all 59 categorized built-in actions (`ShortcutCategory`) and plugin shortcuts. |
 | shortcuts.reset | keyboard-shortcuts-store.ts:46 / :47 | W | shortcuts doc | none | OPEN | renderer | One or all. |
+| se.terminal.search | WorkspaceLayout.tsx (`terminal:search`) → ConnectedTerminal.tsx | R | terminal | none | INTERNAL | renderer | `shortcuts.set` terminalSearch opens the local xterm search bar on the active terminal. Event carries only terminal record id; no query or matches leave the renderer. |
 | shortcuts.scheme.apply | keyboard-shortcuts-store.ts:51 (`applyScheme`) | W | shortcuts doc | none | OPEN | renderer | Switches the whole scheme. |
 | shortcuts.plugin.register | keyboard-shortcuts-store.ts:33 / :38 | W | plugin shortcut table | none | OPEN | renderer | Plugin-declared bindings with generation fencing; plugin-facing already. |
 

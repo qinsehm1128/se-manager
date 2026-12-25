@@ -143,6 +143,7 @@ import {
 import { CommandBar } from './CommandBar'
 import { commandBlocks } from './command-blocks'
 import { dispatchTerminalAgentViewAction } from './TerminalAgentSurface'
+import { searchDecorations, TerminalSearchBar } from './TerminalSearchBar'
 import { cacheTerminal, takeCachedTerminal } from './terminal-cache'
 import { readTerminalCellSize } from './terminal-cell-size'
 import { applyTerminalRenderOptions, getTerminalOptions } from './terminal-config'
@@ -962,6 +963,18 @@ function ConnectedTerminalComponent({
   const terminalRef = useRef<Terminal | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
   const searchAddonRef = useRef<SearchAddon | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  useEffect(() => {
+    if (!isVisible || canvasPreview) {
+      setSearchOpen(false)
+      return
+    }
+    const openSearch = (event: Event) => {
+      if (targetId && (event as CustomEvent<string>).detail === targetId) setSearchOpen(true)
+    }
+    window.addEventListener('terminal:search', openSearch)
+    return () => window.removeEventListener('terminal:search', openSearch)
+  }, [targetId, isVisible, canvasPreview])
   const webglAddonRef = useRef<WebglAddon | null>(null)
   const fileLinkProviderDisposableRef = useRef<IDisposable | null>(null)
   const webglRecoveryAttemptsRef = useRef<number>(0)
@@ -3694,13 +3707,6 @@ function ConnectedTerminalComponent({
     scopedQuickCommands.all.length > 0 ? scopedQuickCommands.all : SUGGESTED_QUICK_COMMANDS
 
   useImperativeHandle(searchRef, () => {
-    const searchDecorations = {
-      matchBackground: '#444444',
-      activeMatchBackground: '#FFFF00',
-      matchOverviewRuler: '#444444',
-      activeMatchColorOverviewRuler: '#FFFF00'
-    }
-
     return {
       findNext: (term: string) =>
         searchAddonRef.current?.findNext(term, { decorations: searchDecorations }) ?? false,
@@ -3753,9 +3759,18 @@ function ConnectedTerminalComponent({
               />
             </div>
             <TerminalScreenObservationStatus terminalId={externalTerminalId ?? targetId} />
-            {isVisible && !parkedByPhone && !showProcessEnded && !cleanupRecovery && (
-              <CommandBar terminal={terminalInstance} />
+            {searchOpen && terminalInstance && searchAddonRef.current && (
+              <TerminalSearchBar
+                addon={searchAddonRef.current}
+                terminal={terminalInstance}
+                onClose={() => setSearchOpen(false)}
+              />
             )}
+            {!searchOpen &&
+              isVisible &&
+              !parkedByPhone &&
+              !showProcessEnded &&
+              !cleanupRecovery && <CommandBar terminal={terminalInstance} />}
             {parkedByPhone && !isMobileWebShell ? (
               <div
                 className="pointer-events-none absolute inset-x-3 top-3 z-40 flex justify-center"
@@ -3915,6 +3930,9 @@ function ConnectedTerminalComponent({
             {t('contextMenu.paste')} <ContextMenuShortcut>{SHORTCUT_MOD}+V</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => setSearchOpen(true)} className="cursor-pointer">
+            {t('search.label')}
+          </ContextMenuItem>
           <ContextMenuItem onSelect={handleSelectAll} className="cursor-pointer">
             {t('contextMenu.selectAll')} <ContextMenuShortcut>{SHORTCUT_MOD}+A</ContextMenuShortcut>
           </ContextMenuItem>

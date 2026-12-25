@@ -35,7 +35,10 @@
   "search": {
     "label": "Search terminal",
     "placeholder": "Search...",
-    "matchFound": "Match found",
+    "case": "Match case",
+    "regex": "Regular expression",
+    "invalidRegex": "Invalid regular expression",
+    "failed": "Search failed",
     "noMatches": "No matches",
     "previous": "Previous match (Shift+Enter)",
     "next": "Next match (Enter)",
