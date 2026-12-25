@@ -20,7 +20,8 @@ export interface BroadcastTarget {
 export function getVisibleBroadcastTargets(
   root: PaneNode,
   fullscreenPaneId: string | null,
-  terminals: readonly Terminal[]
+  terminals: readonly Terminal[],
+  projectId?: string
 ): BroadcastTarget[] {
   const leaves = getAllLeafPanes(root)
   const visibleLeaves = fullscreenPaneId
@@ -41,6 +42,7 @@ export function getVisibleBroadcastTargets(
     if (activeTab?.type !== 'terminal') continue
     const terminal = terminalById.get(activeTab.terminalId)
     if (!terminal?.ptyId) continue
+    if (projectId && terminal.projectId !== projectId) continue
     if (
       terminal.healthStatus === 'disconnected' ||
       terminal.healthStatus === 'exited' ||

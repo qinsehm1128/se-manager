@@ -14,7 +14,7 @@
 //! Parsing reuses the streaming [`OscScanner`] so a sequence split across PTY
 //! reads is still decoded, and an unterminated one is bounded.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use super::cwd_tracker::CwdTracker;
 use super::osc_title_tracker::OscScanner;
@@ -57,6 +57,9 @@ impl OscCwdTracker {
                 return;
             }
             if let Some(cwd) = parse_osc7_cwd(body, local_hosts) {
+                if !Path::new(&cwd).is_dir() {
+                    return;
+                }
                 if cwd_tracker.report_observed_cwd(terminal_id, &cwd) {
                     log::debug!("[pty] osc7 cwd terminal_id={terminal_id}");
                 }
@@ -67,8 +70,9 @@ impl OscCwdTracker {
 
 /// Parses one complete OSC body (`7;file://HOST/PATH`) into a local directory.
 ///
-/// `None` when the body is not OSC 7, is not a `file:` URL or bare absolute
-/// path, names another host, or fails to percent-decode into valid UTF-8.
+/// `None` when the body is not OSC 7, is not a local `file:` URL, names another
+/// host, or fails to percent-decode into valid UTF-8. Directory existence is
+/// checked by [`OscCwdTracker::observe`] immediately before reporting.
 #[must_use]
 pub fn parse_osc7_cwd(body: &[u8], local_hosts: &[String]) -> Option<String> {
     let payload = body.strip_prefix(b"7;")?;
@@ -77,7 +81,6 @@ pub fn parse_osc7_cwd(body: &[u8], local_hosts: &[String]) -> Option<String> {
         return None;
     }
 
-    // Two accepted shapes: a file URL, or a bare absolute path some tools send.
     let (host, path): (Option<&str>, &str) = if let Some(rest) = payload.strip_prefix("file://") {
         // authority ends at the first `/`; `?` and `#` end the path portion.
         let authority_end = rest.find('/').unwrap_or(rest.len());
@@ -86,8 +89,6 @@ pub fn parse_osc7_cwd(body: &[u8], local_hosts: &[String]) -> Option<String> {
         let host = authority.rsplit('@').next().unwrap_or("").trim();
         let host = (!host.is_empty()).then_some(host);
         (host, path)
-    } else if payload.starts_with('/') {
-        (None, payload)
     } else {
         return None;
     };
@@ -323,8 +324,8 @@ mod tests {
             parse("file://user@macbook-pro/tmp/x"),
             Some("/tmp/x".to_string())
         );
-        // A bare absolute path (no scheme) is accepted as local too.
-        assert_eq!(parse("/opt/src/x%20y"), Some("/opt/src/x y".to_string()));
+        // Bare absolute paths are no longer OSC 7 reports.
+        assert_eq!(parse("/opt/src/x%20y"), None);
     }
 
     #[test]
@@ -381,14 +382,25 @@ mod tests {
         }
     }
 
+    /// Only directories that exist are reported.
+    fn directory(name: &str) -> (tempfile::TempDir, String) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join(name);
+        std::fs::create_dir(&path).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        (root, path)
+    }
+
     #[tokio::test]
     async fn tracker_folds_local_reports_into_the_cwd_tracker_and_emits_once() {
         let (mut tracker, cwd, mut rx) = tracker();
-        tracker.observe(b"\x1b]7;file://localhost/Users/me/proj\x07");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/Users/me/proj"));
-        assert_eq!(cwd.get_cwd("term-1").as_deref(), Some("/Users/me/proj"));
+        let (_root, dir) = directory("proj");
+        let report = format!("\x1b]7;file://localhost{dir}\x07");
+        tracker.observe(report.as_bytes());
+        assert_eq!(next_cwd(&mut rx), Some(dir.clone()));
+        assert_eq!(cwd.get_cwd("term-1"), Some(dir));
         // Repeated identical report: state refreshed, no second event.
-        tracker.observe(b"\x1b]7;file://localhost/Users/me/proj\x07");
+        tracker.observe(report.as_bytes());
         assert_eq!(next_cwd(&mut rx), None);
         assert!(cwd.osc_trusted("term-1"));
     }
@@ -403,21 +415,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tracker_ignores_a_local_file_url_that_is_not_an_existing_directory() {
+        let (mut tracker, cwd, mut rx) = tracker();
+        tracker.observe(b"\x1b]7;file://localhost/definitely-not-a-real-se-manager-dir\x07");
+        assert_eq!(next_cwd(&mut rx), None);
+        assert_eq!(cwd.get_cwd("term-1").as_deref(), Some("/start"));
+    }
+
+    #[tokio::test]
     async fn tracker_reassembles_a_report_split_across_chunks() {
         let (mut tracker, _, mut rx) = tracker();
+        let (_root, dir) = directory("a b");
         tracker.observe(b"\x1b]7;file://localh");
         assert_eq!(next_cwd(&mut rx), None);
-        tracker.observe(b"ost/Users/me/a%20b\x1b\\");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/Users/me/a b"));
+        tracker.observe(format!("ost{}\x1b\\", dir.replace(' ', "%20")).as_bytes());
+        assert_eq!(next_cwd(&mut rx), Some(dir));
     }
 
     #[tokio::test]
     async fn tracker_reassembles_a_split_percent_escape() {
         let (mut tracker, _, mut rx) = tracker();
-        tracker.observe(b"\x1b]7;file:///tmp/a%2");
+        let (_root, dir) = directory("a b");
+        let start = dir.strip_suffix(" b").unwrap();
+        tracker.observe(format!("\x1b]7;file://{start}%2").as_bytes());
         assert_eq!(next_cwd(&mut rx), None);
         tracker.observe(b"0b\x07");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp/a b"));
+        assert_eq!(next_cwd(&mut rx), Some(dir));
     }
 
     #[tokio::test]
@@ -433,8 +456,8 @@ mod tests {
         tracker.observe(&huge);
         assert_eq!(next_cwd(&mut rx), None);
         // The next well-formed report is still captured.
-        tracker.observe(b"\x1b]7;file:///tmp/ok\x07");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp/ok"));
+        tracker.observe(b"\x1b]7;file:///tmp\x07");
+        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp"));
     }
 
     #[tokio::test]
@@ -453,7 +476,7 @@ mod tests {
         let (mut tracker, _, mut rx) = tracker();
         tracker.observe(b"\x1bPtmux;\x1b]7;file:///tmp/inner\x07\x1b\\");
         assert_eq!(next_cwd(&mut rx), None);
-        tracker.observe(b"\x1b]7;file:///tmp/outer\x07");
-        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp/outer"));
+        tracker.observe(b"\x1b]7;file:///tmp\x07");
+        assert_eq!(next_cwd(&mut rx).as_deref(), Some("/tmp"));
     }
 }

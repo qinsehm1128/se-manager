@@ -58,7 +58,7 @@ import { type TerminalLayoutChange, useTerminalResizeV2 } from '@/hooks/use-term
 import { isTerminalPendingPtyAssignment } from '@/hooks/use-terminal-restore'
 import { agentChatApi } from '@/lib/agent-chat-api'
 import { systemApi, terminalApi } from '@/lib/api'
-import { writeTerminalInput } from '@/lib/broadcast-input'
+import { type TerminalInputOrigin, writeTerminalInput } from '@/lib/broadcast-input'
 import { openTerminalUrl } from '@/lib/browser/terminal-url-navigation'
 import { prepareCommandForHistory } from '@/lib/command-capture'
 import { copyText } from '@/lib/copy-text'
@@ -1376,7 +1376,7 @@ function ConnectedTerminalComponent({
       if (confirmPaste && !(await confirmPaste(text))) return
       if (ptyId !== ptyIdRef.current || !terminalRef.current || !isVisibleRef.current) return
       try {
-        const result = await writeTerminalInput(ptyId, text)
+        const result = await writeTerminalInput(ptyId, text, 'user')
         if (!result.success && onErrorRef.current) {
           onErrorRef.current(result.error)
         }
@@ -1392,7 +1392,7 @@ function ConnectedTerminalComponent({
       const ptyId = ptyIdRef.current
       if (!ptyId) return
       // Send Ctrl+V byte to PTY - CLI apps like OpenCode read the OS clipboard directly
-      await writeTerminalInput(ptyId, '\x16')
+      await writeTerminalInput(ptyId, '\x16', 'user')
     }
   })
 
@@ -1432,55 +1432,60 @@ function ConnectedTerminalComponent({
   )
 
   // Handle input from xterm to PTY
-  const handleTerminalData = useCallback(async (data: string): Promise<void> => {
-    const ptyId = ptyIdRef.current
-    if (!ptyId) return
-    // A phone owns this terminal's geometry, so the desktop must not type into
-    // it. Blocking input here rather than with a full-bleed overlay is what
-    // lets the overlay pass pointer events through: the output stays
-    // scrollable, selectable and copyable while the keyboard stays disabled.
-    if (parkedByPhoneRef.current) return
+  const handleTerminalData = useCallback(
+    async (data: string, origin: TerminalInputOrigin = 'user'): Promise<void> => {
+      const ptyId = ptyIdRef.current
+      if (!ptyId) return
+      // A phone owns this terminal's geometry, so the desktop must not type into
+      // it. Blocking input here rather than with a full-bleed overlay is what
+      // lets the overlay pass pointer events through: the output stays
+      // scrollable, selectable and copyable while the keyboard stays disabled.
+      if (parkedByPhoneRef.current) return
 
-    // Track command input for history
-    if (data === '\r' || data === '\n') {
-      // Enter pressed - capture command.
-      //
-      // Read the screen before forwarding the newline to the PTY: the cursor is
-      // still on the line the user just typed, which is what the echo guard
-      // needs to see. Once the shell processes the newline that row is gone.
-      const line = currentLineRef.current
-      currentLineRef.current = ''
-      if (onCommandRef.current) {
-        const command = prepareCommandForHistory(terminalRef.current, line)
-        if (command) {
-          onCommandRef.current(command)
+      // Track command input for history
+      if (data === '\r' || data === '\n') {
+        // Enter pressed - capture command.
+        //
+        // Read the screen before forwarding the newline to the PTY: the cursor is
+        // still on the line the user just typed, which is what the echo guard
+        // needs to see. Once the shell processes the newline that row is gone.
+        const line = currentLineRef.current
+        currentLineRef.current = ''
+        if (onCommandRef.current) {
+          const command = prepareCommandForHistory(terminalRef.current, line)
+          if (command) {
+            onCommandRef.current(command)
+          }
+        }
+      } else if (data === '\x7f' || data === '\b') {
+        // Backspace
+        currentLineRef.current = currentLineRef.current.slice(0, -1)
+      } else if (data === '\x03') {
+        // Ctrl+C - clear current line
+        currentLineRef.current = ''
+      } else if (data.length === 1 && data.charCodeAt(0) >= 32) {
+        // Printable character
+        currentLineRef.current += data
+      } else if (data.length > 1) {
+        // Pasted text
+        currentLineRef.current += data
+      }
+
+      try {
+        const result = await writeTerminalInput(ptyId, data, origin)
+        if (!result.success && onErrorRef.current) {
+          onErrorRef.current(result.error)
+        }
+      } catch (err) {
+        if (onErrorRef.current) {
+          onErrorRef.current(
+            err instanceof Error ? err.message : tRef.current('errors.writeFailed')
+          )
         }
       }
-    } else if (data === '\x7f' || data === '\b') {
-      // Backspace
-      currentLineRef.current = currentLineRef.current.slice(0, -1)
-    } else if (data === '\x03') {
-      // Ctrl+C - clear current line
-      currentLineRef.current = ''
-    } else if (data.length === 1 && data.charCodeAt(0) >= 32) {
-      // Printable character
-      currentLineRef.current += data
-    } else if (data.length > 1) {
-      // Pasted text
-      currentLineRef.current += data
-    }
-
-    try {
-      const result = await writeTerminalInput(ptyId, data)
-      if (!result.success && onErrorRef.current) {
-        onErrorRef.current(result.error)
-      }
-    } catch (err) {
-      if (onErrorRef.current) {
-        onErrorRef.current(err instanceof Error ? err.message : tRef.current('errors.writeFailed'))
-      }
-    }
-  }, [])
+    },
+    []
+  )
 
   /**
    * The single way this component puts bytes on screen.
@@ -2373,8 +2378,23 @@ function ConnectedTerminalComponent({
     }
     pasteContainer?.addEventListener('paste', handlePasteCapture, { capture: true })
 
+    // xterm fires this internal event right before onData for keys, pastes and the
+    // mouse, but not for its own answers. Without it the origin stays unknown.
+    let isUserInput = false
+    const userInputDisposable = (
+      terminal as unknown as {
+        _core?: { coreService?: { onUserInput?: (listener: () => void) => IDisposable } }
+      }
+    )._core?.coreService?.onUserInput?.(() => {
+      isUserInput = true
+    })
+
     // Listen for input from xterm
-    const dataDisposable = terminal.onData(handleTerminalData)
+    const dataDisposable = terminal.onData((data) => {
+      const origin = isUserInput ? 'user' : 'terminal'
+      isUserInput = false
+      void handleTerminalData(data, userInputDisposable ? origin : 'unknown')
+    })
 
     // The live-write gate has to open before the attach round trip (F2/DOD-2:
     // it flips in the same tick as the capture gate, or both write the same
@@ -2389,7 +2409,7 @@ function ConnectedTerminalComponent({
     // stitches them back together.
     //
     // `null` means "not holding" — the ordinary write-through state.
-    let replayHold: Uint8Array[] | null = null
+    let replayHold: Array<{ data: Uint8Array; replay: boolean }> | null = null
     let replayHoldBytes = 0
     let replayHoldOverflowed = false
 
@@ -2410,7 +2430,7 @@ function ConnectedTerminalComponent({
       if (!held || held.length === 0) return
       for (const chunk of held) {
         try {
-          const failure = writeToTerminal(terminal, chunk)
+          const failure = writeToTerminal(terminal, chunk.data, !chunk.replay)
           if (failure) throw failure
         } catch (error) {
           // A disposed terminal is the realistic cause, and the remaining
@@ -2432,7 +2452,7 @@ function ConnectedTerminalComponent({
       if (id === ptyIdRef.current && terminalRef.current) {
         outputEpochScrollMemoryRef.current.markOutput()
         if (replayHold) {
-          replayHold.push(data)
+          replayHold.push({ data, replay })
           replayHoldBytes += data.length
           if (replayHoldBytes >= MAX_REPLAY_HOLD_BYTES) {
             replayHoldOverflowed = true
@@ -3139,6 +3159,7 @@ function ConnectedTerminalComponent({
       webglScrollRepairRef.current?.dispose()
       webglScrollRepairRef.current = null
       dataDisposable.dispose()
+      userInputDisposable?.dispose()
       if (cleanupDataListenerRef.current) {
         cleanupDataListenerRef.current()
         cleanupDataListenerRef.current = null

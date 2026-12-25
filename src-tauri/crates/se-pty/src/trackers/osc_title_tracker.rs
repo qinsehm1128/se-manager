@@ -23,6 +23,8 @@ use super::{TerminalEvent, TerminalEventHub};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
+const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
 
 /// Hard cap on one OSC body. A child that opens a sequence and never terminates
 /// it must not grow this buffer without bound; past the cap the body is dropped
@@ -128,6 +130,10 @@ impl OscScanner {
                 },
                 OscScanState::Body => match byte {
                     BEL => self.finish_body(&mut on_body),
+                    CAN | SUB => {
+                        self.body.clear();
+                        self.state = OscScanState::Ground;
+                    }
                     ESC => self.state = OscScanState::BodyEscape,
                     _ => self.push_body(byte),
                 },
@@ -148,6 +154,10 @@ impl OscScanner {
                         } else {
                             self.state = OscScanState::Ground;
                         }
+                    }
+                    CAN | SUB => {
+                        self.body.clear();
+                        self.state = OscScanState::Ground;
                     }
                     // A stray ESC inside the body is malformed. Keep it as
                     // payload and stay in the body so the sequence still ends at
@@ -177,14 +187,21 @@ impl OscScanner {
                     }
                 }
                 OscScanState::Discarding => match byte {
-                    BEL => self.state = OscScanState::Ground,
+                    BEL | CAN | SUB => self.state = OscScanState::Ground,
                     ESC => self.state = OscScanState::DiscardingEscape,
                     _ => {}
                 },
                 OscScanState::DiscardingEscape => {
-                    if byte == b'\\' {
+                    if byte == b'\\' || matches!(byte, BEL | CAN | SUB) {
                         self.state = OscScanState::Ground;
-                    } else if byte != ESC {
+                    } else if byte == b']' {
+                        self.body.clear();
+                        self.state = OscScanState::Body;
+                    } else if is_string_intro(byte) {
+                        self.state = OscScanState::IgnoringString;
+                    } else if byte == ESC {
+                        self.state = OscScanState::DiscardingEscape;
+                    } else {
                         self.state = OscScanState::Discarding;
                     }
                 }
@@ -372,6 +389,27 @@ mod tests {
         // next well-formed title is still captured.
         t.observe(b"\x07\x1b]0;claude\x07");
         assert_eq!(next_title(&mut rx).as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn recovers_from_discarded_osc_with_cancel_and_substitute() {
+        for terminator in [CAN, SUB] {
+            let (mut t, mut rx) = tracker();
+            t.observe(b"\x1b]0;");
+            t.observe(&vec![b'a'; MAX_BODY_BYTES + 1]);
+            t.observe(&[terminator]);
+            t.observe(b"\x1b]0;recovered\x07");
+            assert_eq!(next_title(&mut rx).as_deref(), Some("recovered"));
+        }
+    }
+
+    #[test]
+    fn an_escape_starts_a_new_osc_while_discarding() {
+        let (mut t, mut rx) = tracker();
+        t.observe(b"\x1b]0;");
+        t.observe(&vec![b'a'; MAX_BODY_BYTES + 1]);
+        t.observe(b"\x1b]0;recovered\x07");
+        assert_eq!(next_title(&mut rx).as_deref(), Some("recovered"));
     }
 
     #[test]

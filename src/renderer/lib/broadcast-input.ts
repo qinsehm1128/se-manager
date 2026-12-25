@@ -2,21 +2,27 @@ import type { IpcResult } from '@shared/types/ipc.types'
 import { terminalApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
 import { getVisibleBroadcastTargets, useBroadcastInputStore } from '@/stores/broadcast-input-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useTerminalStore } from '@/stores/terminal-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
+/** Mouse reports are user input, but their coordinates only fit the terminal they came from. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences start with ESC.
+const MOUSE_REPORT = /^(?:\x1b\[(?:M[\s\S]{3}|<[\d;]+[Mm]))+$/
+
 /**
- * What a terminal sends by itself: answers to queries (device attributes, cursor
- * position, modes, colors), focus changes and mouse reports. They describe one
- * terminal; any other would receive them as typed text.
+ * What a terminal sends by itself: focus changes and answers to queries, possibly
+ * several at once. Only a guess, for input whose origin xterm does not tell.
  */
 const TERMINAL_REPORT =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences start with ESC.
-  /^\x1b(?:\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*(?:c|n|u|R|\$y)|\d+;\d+R|0n|\d+;\d+\$y|[468];\d+;\d+t)|[\]P][\s\S]*)$/
+  /^(?:\x1b\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*[ -/]*[@-~]|\d+(?:;\d+)*(?:c|n|R|t|\$y))|\x1b[\]P][\s\S]+)+$/
 
 export function isTerminalReport(data: string): boolean {
   return TERMINAL_REPORT.test(data)
 }
+
+export type TerminalInputOrigin = 'user' | 'terminal' | 'unknown'
 
 /**
  * Send terminal keyboard input or paste data to the focused PTY, or fan it out
@@ -27,15 +33,28 @@ export function isTerminalReport(data: string): boolean {
  */
 export async function writeTerminalInput(
   sourcePtyId: string,
-  data: string
+  data: string,
+  origin: TerminalInputOrigin = 'unknown'
 ): Promise<IpcResult<void>> {
-  if (!useBroadcastInputStore.getState().enabled || isTerminalReport(data)) {
+  const staysHere =
+    origin === 'user' ? MOUSE_REPORT.test(data) : origin === 'terminal' || isTerminalReport(data)
+  if (staysHere || !useBroadcastInputStore.getState().enabled) {
     return terminalApi.write(sourcePtyId, data)
   }
 
   const workspace = useWorkspaceStore.getState()
   const terminals = useTerminalStore.getState().terminals
-  const targets = getVisibleBroadcastTargets(workspace.root, workspace.fullscreenPaneId, terminals)
+  const activeProjectId = useProjectStore.getState().activeProjectId
+  const sourceTerminal = terminals.find((terminal) => terminal.ptyId === sourcePtyId)
+  if (activeProjectId && sourceTerminal?.projectId !== activeProjectId) {
+    return terminalApi.write(sourcePtyId, data)
+  }
+  const targets = getVisibleBroadcastTargets(
+    workspace.root,
+    workspace.fullscreenPaneId,
+    terminals,
+    activeProjectId
+  )
 
   const includesSource = targets.some((target) => target.ptyId === sourcePtyId)
   if (!includesSource || targets.length <= 1) {
