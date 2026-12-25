@@ -48,6 +48,7 @@ import {
   SettingsLayout,
   SettingsSection
 } from '@/components/settings/SettingsLayout'
+import { TermulCliInstall } from '@/components/settings/TermulCliInstall'
 import { UpdateComponentDiff } from '@/components/settings/UpdateComponentDiff'
 import { WorkspaceOpsSettings } from '@/components/settings/WorkspaceOpsSettings'
 import { Switch } from '@/components/ui/switch'
@@ -344,6 +345,13 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'categories.shell',
     descriptionKey: 'shell.description',
     keywords: ['bash', 'zsh', 'powershell', 'fish']
+  },
+  {
+    categoryId: 'shell',
+    desktopOnly: true,
+    labelKey: 'termulCli.label',
+    descriptionKey: 'termulCli.install',
+    keywords: ['termul', 'cli', 'path', 'command line', '命令行']
   },
   {
     categoryId: 'open-in-links',
@@ -1023,8 +1031,10 @@ export default function AppPreferences(): React.JSX.Element {
   )
   const searchIndex = useMemo<SettingsSearchEntry[]>(
     () =>
-      APP_PREF_SEARCH_DEFS.filter((entry) =>
-        isSettingsCategoryAvailable(entry.categoryId, HOST)
+      APP_PREF_SEARCH_DEFS.filter(
+        (entry) =>
+          (!('desktopOnly' in entry) || HOST.isDesktop) &&
+          isSettingsCategoryAvailable(entry.categoryId, HOST)
       ).map((entry) => ({
         categoryId: entry.categoryId,
         ...('anchorId' in entry ? { anchorId: entry.anchorId } : {}),
@@ -1839,6 +1849,7 @@ export default function AppPreferences(): React.JSX.Element {
                     ))}
                   </select>
                 </SettingsRow>
+                <TermulCliInstall />
               </SettingsGroup>
             </div>
           </SettingsSection>

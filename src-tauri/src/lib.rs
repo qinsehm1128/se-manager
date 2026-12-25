@@ -4311,6 +4311,7 @@ pub fn run() {
             // Create SSH Manager
             let ssh_manager = Arc::new(ssh::SSHManager::new(handle.clone()));
             app.manage(Arc::clone(&ssh_manager));
+            cli::desktop::start(handle.clone(), project_registry.clone());
             {
                 use crate::mcp_core::{host_adapters::{DesktopProfiles, HostCredentials}, host_bridge::{HostBridge, descriptor_path}, host_policy::HostPolicyStore, host_service::HostCapabilityService};
                 let profiles = Arc::new(DesktopProfiles(ssh_manager));
@@ -4940,6 +4941,8 @@ pub fn run() {
             worktree_ops_commands::agent_accounts_mark_rate_limited,
             worktree_ops_commands::agent_accounts_rotate,
             worktree_ops_commands::doctor_run,
+            cli::install::install_termul_cli,
+            cli::desktop::cli_complete_capture,
             worktree_ops_commands::github_status,
             worktree_ops_commands::github_parse_url,
             worktree_ops_commands::github_work_item,

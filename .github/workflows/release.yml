@@ -562,6 +562,38 @@ jobs:
             exit 1
           fi
 
+      - name: Verify Windows installer contains termul.exe
+        if: startsWith(matrix.platform, 'windows-')
+        shell: pwsh
+        run: |
+          $dir = 'src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis'
+          $setup = @(Get-ChildItem "$dir/*.exe")
+          if ($setup.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $listing = & 7z l -slt $setup[0].FullName
+          if ($LASTEXITCODE -ne 0 -or !($listing -match '^Path = (.*[\\/])?termul\.exe$')) {
+            throw 'Missing termul.exe in the NSIS installer'
+          }
+
+      - name: Verify termul CLI is bundled
+        if: startsWith(matrix.platform, 'macos-')
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=("src-tauri/target/$RUST_TARGET/release/bundle/macos"/*.app)
+          if [[ "${#apps[@]}" -ne 1 ]]; then
+            echo "Expected exactly one macOS app bundle." >&2
+            exit 1
+          fi
+          termul="${apps[0]}/Contents/MacOS/termul"
+          if [[ ! -f "$termul" || ! -x "$termul" ]]; then
+            echo "termul CLI is missing from ${apps[0]}: $termul" >&2
+            exit 1
+          fi
+          file "$termul"
+
       - name: Verify se-relay is bundled inside macOS app
         if: startsWith(matrix.platform, 'macos-')
         shell: bash
@@ -684,6 +716,8 @@ jobs:
           fi
 
           codesign --verify --deep --strict --verbose=2 "$app"
+          termul="$app/Contents/MacOS/termul"
+          codesign --verify --strict --verbose=2 "$termul"
           spctl --assess --type execute --verbose=4 "$app"
           xcrun stapler validate "$app"
           codesign --verify --strict --verbose=2 "$dmg"
@@ -710,6 +744,8 @@ jobs:
           fi
           app="${apps[0]}"
           codesign --verify --deep --strict --verbose=2 "$app"
+          termul="$app/Contents/MacOS/termul"
+          codesign --verify --strict --verbose=2 "$termul"
           requirement="$(codesign -d -r- "$app" 2>&1)"
           printf '%s\n' "$requirement"
           expected_root="certificate root = H\"$(tr 'A-F' 'a-f' <<< "$APPLE_SIGNING_IDENTITY")\""

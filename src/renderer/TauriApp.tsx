@@ -15,6 +15,7 @@ import { WhatsNewModal } from '@/components/WhatsNewModal'
 import { ConversationHostStatus } from '@/features/agent-session/conversation/ConversationHostStatus'
 import { ConversationRecoveryPanel } from '@/features/agent-session/conversation/ConversationRecoveryPanel'
 import { isPluginFloatingRoute, PluginFloatingHost } from '@/features/plugins/PluginFloatingHost'
+import { useCliCapture } from '@/hooks/use-cli-capture'
 import { usePreventDevToolsShortcuts } from '@/hooks/use-prevent-devtools-shortcuts'
 import { useWhatsNew } from '@/hooks/use-whats-new'
 import { useWindowState } from '@/hooks/use-window-state'
@@ -39,6 +40,7 @@ function PluginFloatingRoot(): React.JSX.Element {
 }
 
 function MainRoot(): React.JSX.Element {
+  useCliCapture()
   usePreventDevToolsShortcuts()
   const isWindowStateReady = useWindowState()
   const whatsNew = useWhatsNew()

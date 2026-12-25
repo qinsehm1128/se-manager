@@ -200,6 +200,16 @@
     "systemDefault": "System Default",
     "overrideHint": "This can be overridden per-project in project settings."
   },
+  "termulCli": {
+    "label": "termul CLI",
+    "install": "Install to PATH",
+    "installing": "Installing…",
+    "installed": "Installed at {{path}}",
+    "addToPath": "Installed. Add {{directory}} to your user PATH.",
+    "conflict": "{{path}} already exists and was not overwritten.",
+    "missingBundle": "The bundled termul CLI is missing or not executable.",
+    "unavailable": "Installation failed. Check your home directory permissions."
+  },
   "behavior": {
     "description": "Configure terminal cleanup and editor auto-save behavior.",
     "openLinks": "Open Terminal Links In",

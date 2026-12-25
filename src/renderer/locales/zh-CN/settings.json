@@ -200,6 +200,16 @@
     "systemDefault": "系统默认",
     "overrideHint": "可在项目设置中为各项目单独覆盖。"
   },
+  "termulCli": {
+    "label": "termul 命令行工具",
+    "install": "安装到 PATH",
+    "installing": "安装中…",
+    "installed": "已安装到 {{path}}",
+    "addToPath": "已安装。请将 {{directory}} 加入用户 PATH。",
+    "conflict": "{{path}} 已存在，未覆盖。",
+    "missingBundle": "未找到可用的内置 termul 命令行工具。",
+    "unavailable": "安装失败，请检查用户目录权限。"
+  },
   "behavior": {
     "description": "配置终端清理和编辑器自动保存行为。",
     "openLinks": "终端链接打开方式",

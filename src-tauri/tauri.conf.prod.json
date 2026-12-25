@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "com.se-manager.app",
   "build": {
-    "features": ["ghostty-vt"]
+    "features": ["ghostty-vt", "termul-cli"]
   },
   "bundle": {
     "resources": {
