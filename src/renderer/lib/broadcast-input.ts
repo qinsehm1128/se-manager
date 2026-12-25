@@ -16,7 +16,7 @@ const MOUSE_REPORT = /^(?:\x1b\[(?:M[\s\S]{3}|<[\d;]+[Mm]))+$/
  */
 const TERMINAL_REPORT =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences start with ESC.
-  /^(?:\x1b\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*[ -/]*[@-~]|\d+(?:;\d+)*(?:c|n|R|t|\$y))|\x1b[\]P][\s\S]+)+$/
+  /^(?=\x1b)(?:\x1b\[(?:[IO]|M[\s\S]{3}|<[\d;]+[Mm]|[?>][\d;]*[ -/]*[@-~]|\d+(?:;\d+)*(?:c|n|R|t|\$y)))*(?:\x1b[\]P][\s\S]+)?$/
 
 export function isTerminalReport(data: string): boolean {
   return TERMINAL_REPORT.test(data)

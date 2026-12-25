@@ -81,17 +81,12 @@ pub fn parse_osc7_cwd(body: &[u8], local_hosts: &[String]) -> Option<String> {
         return None;
     }
 
-    let (host, path): (Option<&str>, &str) = if let Some(rest) = payload.strip_prefix("file://") {
-        // authority ends at the first `/`; `?` and `#` end the path portion.
-        let authority_end = rest.find('/').unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
-        let path = rest.get(authority_end..).unwrap_or("");
-        let host = authority.rsplit('@').next().unwrap_or("").trim();
-        let host = (!host.is_empty()).then_some(host);
-        (host, path)
-    } else {
-        return None;
-    };
+    let rest = payload.strip_prefix("file://")?;
+    // authority ends at the first `/`; `?` and `#` end the path portion.
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    let host = authority.rsplit('@').next().unwrap_or("").trim();
+    let host = (!host.is_empty()).then_some(host);
 
     let path = path.split(['?', '#']).next().unwrap_or("");
     let decoded = percent_decode(path.as_bytes())?;

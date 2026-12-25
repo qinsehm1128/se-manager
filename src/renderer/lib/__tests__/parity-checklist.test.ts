@@ -775,7 +775,8 @@ describe('Parity Checklist Automation', () => {
         'history-paging-facade'
       ])
       expect(semanticRepositoryFindings().filter((finding) => rules.has(finding.rule))).toEqual([])
-    })
+      // Parses the whole repository, which takes more than the default 5s on CI.
+    }, 30_000)
 
     it('delegates Rust auth, write-admission, and no-teardown proof to the locked syn guard', () => {
       const guardPath = join(
