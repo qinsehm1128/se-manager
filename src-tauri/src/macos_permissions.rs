@@ -973,7 +973,7 @@ mod tests {
 
     #[test]
     fn reads_ehostunreach_as_the_local_network_denial() {
-        let (state, detail) = classify_local_network_probe(-1, libc::EHOSTUNREACH);
+        let (state, detail) = classify_local_network_probe(-1, EHOSTUNREACH);
         assert_eq!(state, PermissionState::Denied);
         assert_eq!(detail.as_deref(), Some("EHOSTUNREACH"));
     }

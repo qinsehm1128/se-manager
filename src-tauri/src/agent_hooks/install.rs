@@ -2755,6 +2755,12 @@ mod v3 {
         // user's login-shell PATH, the same one `discover` and PTYs use, or a
         // CLI the user can run is reported as missing and install is refused.
         let search_path = crate::pty::env_refresh::path_for_resolution();
+        // Lets a test supply its own CLI instead of needing one on the machine.
+        #[cfg(test)]
+        let search_path = std::env::join_paths(
+            std::iter::once(home.join("test-bin")).chain(std::env::split_paths(&search_path)),
+        )
+        .expect("test search path");
         // The first PATH resolution may run the login shell; it must not eat
         // the CLI probe's own deadline.
         let start = Instant::now();

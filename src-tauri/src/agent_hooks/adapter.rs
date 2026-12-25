@@ -1461,12 +1461,15 @@ mod tests {
                 cmd.env("SE_AGENT_HOOK_TOKEN", "envtoken");
             }
             let mut child = cmd.spawn().unwrap();
-            child
+            // A hook that refuses its environment exits without reading its input.
+            if let Err(error) = child
                 .stdin
                 .take()
                 .unwrap()
                 .write_all(b"{\"session_id\":\"s\",\"hook_event_name\":\"SessionStart\"}")
-                .unwrap();
+            {
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+            }
             assert!(child.wait().unwrap().success());
         };
         run(2, instance);

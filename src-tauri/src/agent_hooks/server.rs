@@ -621,6 +621,14 @@ mod tests {
             AdapterId, HookAction, HookConfirmRequest, HookPreviewRequest,
         };
         let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("test-bin/claude");
+        std::fs::create_dir(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "#!/bin/sh\necho '2.1.261 (Claude Code)'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let adapter = AdapterId::try_from("claude-code".to_string()).unwrap();
         let preview = install::preview_v3(
             home.path(),
