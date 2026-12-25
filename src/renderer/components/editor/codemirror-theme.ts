@@ -95,6 +95,27 @@ export function createSeTheme(
         '.cm-panels.cm-panels-bottom': {
           borderTop: '1px solid hsl(var(--border))'
         },
+        '.cm-search': {
+          padding: '0.35rem 0.5rem',
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: '0.35rem'
+        },
+        '.cm-search .cm-textfield': {
+          backgroundColor: 'hsl(var(--background))',
+          color: 'hsl(var(--foreground))',
+          border: '1px solid hsl(var(--border))',
+          borderRadius: '0.25rem',
+          padding: '0.2rem 0.4rem'
+        },
+        '.cm-search .cm-button': {
+          backgroundColor: 'hsl(var(--secondary))',
+          color: 'hsl(var(--secondary-foreground))',
+          border: '1px solid hsl(var(--border))',
+          borderRadius: '0.25rem',
+          padding: '0.2rem 0.45rem'
+        },
         '.cm-searchMatch': {
           backgroundColor: 'hsl(var(--accent) / 0.3)',
           outline: '1px solid hsl(var(--accent))'

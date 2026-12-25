@@ -2681,6 +2681,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
       // ── Below this: only runs when NOT in input/editor ────────────────
       // Terminal search (Ctrl+F) - handled at pane level
       if (matchesShortcut(e, getActiveKey('terminalSearch'))) {
+        if (isInEditor) return
         if (isWorkspaceRoute) {
           e.preventDefault()
           e.stopPropagation()

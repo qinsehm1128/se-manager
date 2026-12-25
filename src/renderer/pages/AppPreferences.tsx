@@ -117,7 +117,8 @@ import {
   useTerminalSymbolFontFamily,
   useUiContrast,
   useUiLanguage,
-  useUiZoomLevel
+  useUiZoomLevel,
+  useVimMode
 } from '@/stores/app-settings-store'
 import {
   detectShortcutConflicts,
@@ -381,6 +382,12 @@ const APP_PREF_SEARCH_DEFS = [
     labelKey: 'behavior.autoSaveDelay',
     descriptionKey: 'behavior.autoSaveDelayHint',
     keywords: ['editor', 'autosave', 'delay', 'timeout']
+  },
+  {
+    categoryId: 'behavior',
+    labelKey: 'behavior.vimMode',
+    descriptionKey: 'behavior.vimModeHint',
+    keywords: ['editor', 'vim', 'modal editing', 'vi', '编辑器', 'vim']
   },
   {
     categoryId: 'behavior',
@@ -1083,6 +1090,7 @@ export default function AppPreferences(): React.JSX.Element {
   const acpTurnTimeoutSecs = useAcpTurnTimeout()
   const editorAutoSave = useEditorAutoSave()
   const editorAutoSaveDelayMs = useEditorAutoSaveDelayMs()
+  const vimMode = useVimMode()
   const acpTurnIdleTimeoutSecs = useAcpTurnIdleTimeout()
   const acpSessionNewTimeoutSecs = useAcpSessionNewTimeout()
   const acpSessionReopenTimeoutSecs = useAcpSessionReopenTimeout()
@@ -2011,6 +2019,24 @@ export default function AppPreferences(): React.JSX.Element {
                       </option>
                     ))}
                   </select>
+                </SettingsRow>
+              </SettingsGroup>
+
+              <SettingsGroup title={tSettings('behavior.editor')}>
+                <SettingsRow
+                  label={tSettings('behavior.vimMode')}
+                  hint={tSettings('behavior.vimModeHint')}
+                  onReset={resetTo(vimMode, DEFAULT_APP_SETTINGS.vimMode, (value) =>
+                    updateSetting('vimMode', value)
+                  )}
+                  htmlFor="editor-vim-mode-switch"
+                >
+                  <Switch
+                    id="editor-vim-mode-switch"
+                    checked={vimMode}
+                    aria-label={tSettings('behavior.vimMode')}
+                    onCheckedChange={(checked) => void updateSetting('vimMode', checked)}
+                  />
                 </SettingsRow>
               </SettingsGroup>
 
