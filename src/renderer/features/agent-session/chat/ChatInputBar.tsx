@@ -47,6 +47,7 @@ import {
 import { CHAT_GUTTER_X, useComposerToolbarMode } from './chat-layout'
 import { iconPop } from './chat-motion'
 import { ChatComposerEditor } from './composer/ChatComposerEditor'
+import { ExportMarkdownButton } from './ExportMarkdownButton'
 import { FastModeToggle } from './FastModeToggle'
 import { FileMentionMenu } from './FileMentionMenu'
 import { McpBadge } from './McpBadge'
@@ -769,6 +770,11 @@ export function ChatInputBar({
                 {mcpBadge}
                 <ConversationTerminalButton />
                 <PermissionPolicyBadge session={session} />
+                <ExportMarkdownButton
+                  sessionId={session.id}
+                  conversationId={session.conversationId}
+                  title={session.title ?? undefined}
+                />
               </div>
               <div
                 className={cn(

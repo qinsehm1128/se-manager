@@ -30,6 +30,7 @@ import { buildTimeline, consolidateThoughtGroups } from './chat-timeline'
 import { PermissionDialog } from './PermissionDialog'
 import { PlanPanel } from './PlanPanel'
 import { ScheduledTaskDraftCard } from './ScheduledTaskDraftCard'
+import { SubagentFollowPanel } from './SubagentFollowPanel'
 
 function settingErrorMessage(
   err: unknown,
@@ -590,6 +591,7 @@ export function AgentChatPanel({
         onDismiss={() => setDismissedError(session.lastError)}
       />
       <PlanPanel key={`plan-${session.id}`} entries={plan} />
+      <SubagentFollowPanel key={`subagents-${session.id}`} toolCalls={toolCalls} />
       {scheduledTaskDraft ? <ScheduledTaskDraftCard task={scheduledTaskDraft} /> : null}
       <ChatMessageList
         items={timeline}

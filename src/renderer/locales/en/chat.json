@@ -130,6 +130,34 @@
     "narrowInlineOnly": "Side-by-side diff requires a wider pane",
     "noChanges": "No line changes"
   },
+  "export": {
+    "markdown": "Export Markdown",
+    "success": "Exported {{fileName}}",
+    "historyFailed": "Failed to load complete conversation history. Export cancelled.",
+    "failed": "Failed to export Markdown."
+  },
+  "subagents": {
+    "title": "Subagents ({{count}})",
+    "listAria": "Subagents",
+    "readOnly": "Read-only",
+    "runningCount": "{{count}} running",
+    "failedCount": "{{count}} failed",
+    "idLabel": "ID",
+    "parentLabel": "Parent",
+    "sessionLabel": "Session",
+    "prompt": "Task",
+    "steps_one": "{{count}} step",
+    "steps_other": "{{count}} steps",
+    "output": "Output",
+    "waitingOutput": "Waiting for output…",
+    "noOutput": "No output returned",
+    "status": {
+      "pending": "Pending",
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed"
+    }
+  },
   "history": {
     "unsupported": "Agent does not support loading or resuming sessions",
     "resumeTitle": "{{title}} — {{agent}} (resume from CLI history)",
@@ -154,6 +182,7 @@
     "actionsFor": "Conversation actions for {{title}}",
     "legacyReadOnly": "Legacy chat history is read-only",
     "closeView": "Close chat view",
+    "exportMarkdown": "Export Markdown",
     "detach": "Detach binding",
     "rebind": "Rebind detached agent",
     "suspend": "Suspend agent",

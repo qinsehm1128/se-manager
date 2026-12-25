@@ -130,6 +130,34 @@
     "narrowInlineOnly": "较窄宽度下自动使用上下对比",
     "noChanges": "无行级变更"
   },
+  "export": {
+    "markdown": "导出 Markdown",
+    "success": "已导出 {{fileName}}",
+    "historyFailed": "完整历史记录读取失败，已取消导出。",
+    "failed": "导出 Markdown 失败。"
+  },
+  "subagents": {
+    "title": "子代理（{{count}}）",
+    "listAria": "子代理列表",
+    "readOnly": "只读",
+    "runningCount": "{{count}} 个运行中",
+    "failedCount": "{{count}} 个失败",
+    "idLabel": "标识",
+    "parentLabel": "父调用",
+    "sessionLabel": "会话",
+    "prompt": "任务",
+    "steps_one": "{{count}} 步",
+    "steps_other": "{{count}} 步",
+    "output": "输出",
+    "waitingOutput": "等待输出…",
+    "noOutput": "无返回输出",
+    "status": {
+      "pending": "等待中",
+      "running": "运行中",
+      "completed": "已完成",
+      "failed": "失败"
+    }
+  },
   "history": {
     "unsupported": "代理不支持加载或恢复会话",
     "resumeTitle": "{{title}} — {{agent}}（从 CLI 历史记录恢复）",
@@ -154,6 +182,7 @@
     "actionsFor": "{{title}} 的对话操作",
     "legacyReadOnly": "旧版对话历史为只读",
     "closeView": "关闭对话视图",
+    "exportMarkdown": "导出 Markdown",
     "detach": "分离代理绑定",
     "rebind": "重新绑定已分离代理",
     "suspend": "暂停代理",
