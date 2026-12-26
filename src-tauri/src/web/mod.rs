@@ -491,7 +491,6 @@ pub async fn serve_router(
     // startup. Both `serve` (se-server) and the desktop shared-live host enter
     // here, so both compositions share the same policy and directory.
     crate::remote_attachments::cleanup_at_startup();
-    crate::web::desktop_files_api::cleanup_at_startup();
     let bind_addr = cfg.bind_addr().ok_or_else(|| {
         format!(
             "invalid host '{}': use 127.0.0.1 (default) or 0.0.0.0 (expose)",

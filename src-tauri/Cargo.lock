@@ -5460,6 +5460,7 @@ dependencies = [
  "chrono-tz",
  "cron",
  "csv",
+ "dirs 6.0.0",
  "encoding_rs",
  "enigo",
  "flate2",

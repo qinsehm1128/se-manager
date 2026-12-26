@@ -146,6 +146,7 @@ tokio-util = "0.7"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 tower = "0.5"
 bytes = "1"
+dirs = "6"
 hex = "0.4"
 parking_lot = "0.12"
 futures = "0.3"
@@ -380,7 +381,6 @@ todo = "deny"
 
 [lints]
 workspace = true
-
 
 
 

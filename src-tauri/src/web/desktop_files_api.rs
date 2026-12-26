@@ -21,6 +21,8 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
+#[cfg(test)]
+use futures_util::stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -29,12 +31,15 @@ use uuid::Uuid;
 static GLOBAL_UPLOADS: std::sync::OnceLock<Arc<UploadManager>> = std::sync::OnceLock::new();
 
 use super::{auth::RemotePrincipal, ws::AppState};
-use crate::{remote::desktop::DesktopService, remote_attachments::sanitize_file_name, screen};
+#[cfg(not(test))]
+use crate::screen;
+use crate::{remote::desktop::DesktopService, remote_attachments::sanitize_file_name};
 
 pub const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_UPLOADS_PER_DEVICE: usize = 4;
 const PART_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const COMPLETED_UPLOAD_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 const PART_PREFIX: &str = ".se-mobile-upload-";
 const PART_SUFFIX: &str = ".part";
 
@@ -42,6 +47,8 @@ const PART_SUFFIX: &str = ".part";
 pub struct UploadManager {
     root: PathBuf,
     uploads: Arc<Mutex<HashMap<Uuid, Arc<Upload>>>>,
+    completed: Arc<Mutex<HashMap<Uuid, CompletedUpload>>>,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 struct Upload {
@@ -52,25 +59,47 @@ struct Upload {
     io: Mutex<()>,
 }
 
+struct CompletedUpload {
+    owner: String,
+    file_name: String,
+    completed_at: SystemTime,
+}
+
 impl UploadManager {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Arc<Self> {
+        Self::new_with_clock(root, Arc::new(SystemTime::now))
+    }
+
+    fn new_with_clock(
+        root: impl Into<PathBuf>,
+        clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             root: root.into(),
             uploads: Arc::new(Mutex::new(HashMap::new())),
+            completed: Arc::new(Mutex::new(HashMap::new())),
+            clock,
         })
     }
 
-    fn cleanup_expired_sync(&self) -> io::Result<()> {
+    fn cleanup_expired_sync(&self) -> io::Result<Vec<Uuid>> {
         self.cleanup_expired_sync_at(SystemTime::now())
     }
 
-    fn cleanup_expired_sync_at(&self, now: SystemTime) -> io::Result<()> {
+    fn cleanup_expired_sync_at(&self, now: SystemTime) -> io::Result<Vec<Uuid>> {
         if !self.root.is_dir() {
-            return Ok(());
+            return Ok(Vec::new());
         }
+        let mut expired = Vec::new();
         for entry in fs::read_dir(&self.root)? {
-            let entry = entry?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    log::warn!(target: "se_manager::web::desktop_files", "operation=desktop_file_cleanup stable_code=DOWNLOADS_DENIED elapsed_ms=0 bytes=0 error_kind={:?}", error.kind());
+                    continue;
+                }
+            };
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
                 continue;
@@ -84,7 +113,13 @@ impl UploadManager {
             if Uuid::parse_str(id_text).is_err() {
                 continue;
             }
-            let metadata = fs::symlink_metadata(&path)?;
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    log::warn!(target: "se_manager::web::desktop_files", "operation=desktop_file_cleanup stable_code=DOWNLOADS_DENIED elapsed_ms=0 bytes=0 error_kind={:?}", error.kind());
+                    continue;
+                }
+            };
             if !metadata.file_type().is_file() {
                 continue;
             }
@@ -94,10 +129,19 @@ impl UploadManager {
                 .and_then(|at| now.duration_since(at).ok())
                 .is_some_and(|age| age > PART_MAX_AGE)
             {
-                fs::remove_file(path)?;
+                match fs::remove_file(&path) {
+                    Ok(()) => {
+                        if let Ok(id) = Uuid::parse_str(id_text) {
+                            expired.push(id);
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!(target: "se_manager::web::desktop_files", "operation=desktop_file_cleanup stable_code=DOWNLOADS_DENIED elapsed_ms=0 bytes=0 error_kind={:?}", error.kind())
+                    }
+                }
             }
         }
-        Ok(())
+        Ok(expired)
     }
 
     async fn create(
@@ -110,10 +154,16 @@ impl UploadManager {
             return Err("PAYLOAD_TOO_LARGE");
         }
         let cleanup = self.clone();
-        tokio::task::spawn_blocking(move || cleanup.cleanup_expired_sync())
+        let expired = tokio::task::spawn_blocking(move || cleanup.cleanup_expired_sync())
             .await
             .map_err(|_| "DOWNLOADS_DENIED")?
             .map_err(|_| "DOWNLOADS_DENIED")?;
+        if !expired.is_empty() {
+            let mut uploads = self.uploads.lock().await;
+            for id in expired {
+                uploads.remove(&id);
+            }
+        }
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || fs::create_dir_all(root))
             .await
@@ -126,7 +176,7 @@ impl UploadManager {
             .count()
             >= MAX_UPLOADS_PER_DEVICE
         {
-            return Err("PAYLOAD_TOO_LARGE");
+            return Err("TOO_MANY_UPLOADS");
         }
         let id = Uuid::new_v4();
         let part = self.root.join(format!("{PART_PREFIX}{id}{PART_SUFFIX}"));
@@ -185,31 +235,70 @@ impl UploadManager {
             .map_err(|_| "DOWNLOADS_DENIED")
     }
 
-    async fn complete(&self, id: Uuid, owner: &str) -> Result<String, &'static str> {
-        let upload = self.get(id, owner).await?;
+    async fn completed_name(&self, id: Uuid, owner: &str) -> Option<String> {
+        let now = (self.clock)();
+        let mut completed = self.completed.lock().await;
+        completed.retain(|_, record| {
+            now.duration_since(record.completed_at)
+                .is_ok_and(|age| age <= COMPLETED_UPLOAD_MAX_AGE)
+        });
+        completed
+            .get(&id)
+            .and_then(|record| (record.owner == owner).then(|| record.file_name.clone()))
+    }
+
+    async fn complete_detailed(
+        &self,
+        id: Uuid,
+        owner: &str,
+    ) -> Result<String, (&'static str, Option<u64>)> {
+        if let Some(file_name) = self.completed_name(id, owner).await {
+            return Ok(file_name);
+        }
+        let upload = self.get(id, owner).await.map_err(|code| (code, None))?;
         let _guard = upload.io.lock().await;
         let part = upload.part.clone();
         let actual = tokio::task::spawn_blocking(move || part_metadata(&part))
             .await
-            .map_err(|_| "UPLOAD_NOT_FOUND")?
-            .map_err(|_| "UPLOAD_NOT_FOUND")?
+            .map_err(|_| ("UPLOAD_NOT_FOUND", None))?
+            .map_err(|_| ("UPLOAD_NOT_FOUND", None))?
             .len();
         if actual != upload.size {
-            return Err("OFFSET_MISMATCH");
+            return Err(("OFFSET_MISMATCH", Some(actual)));
         }
+        let part = upload.part.clone();
+        tokio::task::spawn_blocking(move || sync_part(&part))
+            .await
+            .map_err(|_| ("DOWNLOADS_DENIED", None))?
+            .map_err(|_| ("DOWNLOADS_DENIED", None))?;
         let part = upload.part.clone();
         let root = self.root.clone();
         let name = upload.name.clone();
         let final_path = tokio::task::spawn_blocking(move || move_unique(&part, &root, &name))
             .await
-            .map_err(|_| "DOWNLOADS_DENIED")?
-            .map_err(|_| "DOWNLOADS_DENIED")?;
-        self.uploads.lock().await.remove(&id);
-        Ok(final_path
+            .map_err(|_| ("DOWNLOADS_DENIED", None))?
+            .map_err(|_| ("DOWNLOADS_DENIED", None))?;
+        let file_name = final_path
             .file_name()
             .and_then(|v| v.to_str())
             .unwrap_or("file.bin")
-            .to_string())
+            .to_string();
+        self.uploads.lock().await.remove(&id);
+        self.completed.lock().await.insert(
+            id,
+            CompletedUpload {
+                owner: owner.to_string(),
+                file_name: file_name.clone(),
+                completed_at: (self.clock)(),
+            },
+        );
+        Ok(file_name)
+    }
+
+    async fn complete(&self, id: Uuid, owner: &str) -> Result<String, &'static str> {
+        self.complete_detailed(id, owner)
+            .await
+            .map_err(|(code, _)| code)
     }
 }
 
@@ -263,19 +352,26 @@ async fn append_chunk(
     let result = tokio::task::spawn_blocking(move || {
         let mut file = open_part_for_append(&path)?;
         file.write_all(&chunk)?;
-        file.sync_data()
+        Ok::<(), io::Error>(())
     })
     .await;
-    if result.is_err() || result.is_ok_and(|value| value.is_err()) {
-        let path = upload.part.clone();
-        let actual = tokio::task::spawn_blocking(move || part_metadata(&path))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .map_or(current, |metadata| metadata.len());
-        return Err(("DISK_FULL", actual));
-    }
-    Ok(current + chunk_len)
+    let error = match result {
+        Ok(Ok(())) => return Ok(current + chunk_len),
+        Ok(Err(error)) => error,
+        Err(_) => io::Error::other("upload write task failed"),
+    };
+    let path = upload.part.clone();
+    let actual = tokio::task::spawn_blocking(move || part_metadata(&path))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map_or(current, |metadata| metadata.len());
+    let code = match error.kind() {
+        io::ErrorKind::PermissionDenied => "DOWNLOADS_DENIED",
+        io::ErrorKind::StorageFull | io::ErrorKind::WriteZero => "DISK_FULL",
+        _ => "DOWNLOADS_DENIED",
+    };
+    Err((code, actual))
 }
 
 fn open_part_for_append(path: &Path) -> io::Result<File> {
@@ -287,6 +383,17 @@ fn open_part_for_append(path: &Path) -> io::Result<File> {
         options.custom_flags(libc::O_NOFOLLOW);
     }
     options.open(path)
+}
+
+fn sync_part(path: &Path) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)?.sync_data()
 }
 
 fn move_unique(part: &Path, root: &Path, name: &str) -> io::Result<PathBuf> {
@@ -304,7 +411,13 @@ fn move_unique(part: &Path, root: &Path, name: &str) -> io::Result<PathBuf> {
         }
         match fs::hard_link(part, &candidate) {
             Ok(()) => {
-                fs::remove_file(part)?;
+                if let Err(error) = fs::remove_file(part) {
+                    log::warn!(
+                        target: "se_manager::web::desktop_files",
+                        "operation=desktop_file_complete stable_code=DOWNLOADS_DENIED elapsed_ms=0 bytes=0 error_kind={:?}",
+                        error.kind()
+                    );
+                }
                 return Ok(candidate);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -318,38 +431,37 @@ fn move_unique(part: &Path, root: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 fn default_downloads() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("Downloads"))
-        .unwrap_or_default()
+    dirs::download_dir().unwrap_or_default()
 }
 
-fn manager(extension: Option<Extension<Arc<UploadManager>>>) -> Arc<UploadManager> {
-    extension
-        .map(|Extension(manager)| manager)
-        .unwrap_or_else(|| {
-            Arc::clone(GLOBAL_UPLOADS.get_or_init(|| UploadManager::new(default_downloads())))
-        })
-}
-
-pub fn cleanup_at_startup() {
-    let manager =
-        Arc::clone(GLOBAL_UPLOADS.get_or_init(|| UploadManager::new(default_downloads())));
-    tokio::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || manager.cleanup_expired_sync()).await;
-        if let Ok(Err(_error)) = result {
-            log::warn!(
-                target: "se_manager::web::desktop_files",
-                "operation=desktop_file_cleanup stable_code=DOWNLOADS_DENIED elapsed_ms=0 bytes=0"
-            );
-        }
-    });
+fn manager(
+    extension: Option<Extension<Arc<UploadManager>>>,
+) -> Result<Arc<UploadManager>, &'static str> {
+    if let Some(Extension(manager)) = extension {
+        return Ok(manager);
+    }
+    let root = default_downloads();
+    if root.as_os_str().is_empty() {
+        return Err("DOWNLOADS_DENIED");
+    }
+    Ok(Arc::clone(
+        GLOBAL_UPLOADS.get_or_init(|| UploadManager::new(root)),
+    ))
 }
 
 fn gate(
     authority: Option<Extension<Arc<super::auth::RemoteAccessAuthority>>>,
     principal: Option<Extension<RemotePrincipal>>,
     service: &Option<Extension<Arc<DesktopService>>>,
+) -> Result<RemotePrincipal, Response> {
+    gate_with_platform(authority, principal, service, desktop_platform_supported())
+}
+
+fn gate_with_platform(
+    authority: Option<Extension<Arc<super::auth::RemoteAccessAuthority>>>,
+    principal: Option<Extension<RemotePrincipal>>,
+    service: &Option<Extension<Arc<DesktopService>>>,
+    platform_supported: bool,
 ) -> Result<RemotePrincipal, Response> {
     let Some(Extension(authority)) = authority else {
         return Err(error("UNAUTHORIZED", StatusCode::UNAUTHORIZED));
@@ -360,7 +472,7 @@ fn gate(
     authority
         .require_scope(&principal, "screen.control")
         .map_err(|_| error("FORBIDDEN", StatusCode::FORBIDDEN))?;
-    if cfg!(feature = "standalone-server") || !screen::supported() {
+    if !platform_supported {
         return Err(error("SCREEN_UNSUPPORTED", StatusCode::NOT_IMPLEMENTED));
     }
     let service = service
@@ -373,12 +485,23 @@ fn gate(
     Ok(principal)
 }
 
+fn desktop_platform_supported() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        !cfg!(feature = "standalone-server") && screen::supported()
+    }
+}
+
 fn error(code: &'static str, status: StatusCode) -> Response {
     log::info!(
         target: "se_manager::web::desktop_files",
         "operation=desktop_file stable_code={code} elapsed_ms=0 bytes=0"
     );
-    (status, Json(serde_json::json!({"error": code}))).into_response()
+    (status, Json(serde_json::json!({"code": code}))).into_response()
 }
 
 fn result_error(code: &'static str, offset: Option<u64>) -> Response {
@@ -391,11 +514,14 @@ fn result_error(code: &'static str, offset: Option<u64>) -> Response {
         "OFFSET_MISMATCH" => StatusCode::CONFLICT,
         "UPLOAD_NOT_FOUND" => StatusCode::NOT_FOUND,
         "PAYLOAD_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
+        "TOO_MANY_UPLOADS" => StatusCode::TOO_MANY_REQUESTS,
+        "UPLOAD_INTERRUPTED" => StatusCode::BAD_REQUEST,
         "DOWNLOADS_DENIED" => StatusCode::FORBIDDEN,
+        "CONTROL_DISABLED" => StatusCode::FORBIDDEN,
         "DISK_FULL" => StatusCode::INSUFFICIENT_STORAGE,
         _ => StatusCode::BAD_REQUEST,
     };
-    let mut value = serde_json::json!({"error": code});
+    let mut value = serde_json::json!({"code": code});
     if let Some(offset) = offset {
         value["offset"] = serde_json::json!(offset);
     }
@@ -453,7 +579,10 @@ async fn create(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let manager = manager(extension);
+    let manager = match manager(extension) {
+        Ok(manager) => manager,
+        Err(code) => return result_error(code, None),
+    };
     let name = sanitize_file_name(&request.name);
     match manager
         .create(principal.device_id(), name, request.size)
@@ -486,7 +615,10 @@ async fn status(
     let Ok(id) = Uuid::parse_str(&id) else {
         return result_error("UPLOAD_NOT_FOUND", None);
     };
-    let manager = manager(extension);
+    let manager = match manager(extension) {
+        Ok(manager) => manager,
+        Err(code) => return result_error(code, None),
+    };
     let upload = match manager.get(id, principal.device_id()).await {
         Ok(upload) => upload,
         Err(code) => return result_error(code, None),
@@ -521,7 +653,10 @@ async fn put_chunk(
     let Ok(id) = Uuid::parse_str(&id) else {
         return result_error("UPLOAD_NOT_FOUND", None);
     };
-    let manager = manager(extension);
+    let manager = match manager(extension) {
+        Ok(manager) => manager,
+        Err(code) => return result_error(code, Some(query.offset)),
+    };
     let upload = match manager.get(id, principal.device_id()).await {
         Ok(upload) => upload,
         Err(code) => return result_error(code, None),
@@ -540,11 +675,16 @@ async fn put_chunk(
     }
     let mut stream = body.into_data_stream();
     let mut offset = current;
+    let mut request_bytes = 0_u64;
     while let Some(next) = stream.next().await {
         let chunk = match next {
             Ok(chunk) => chunk,
-            Err(_) => return result_error("DISK_FULL", Some(offset)),
+            Err(_) => return result_error("UPLOAD_INTERRUPTED", Some(offset)),
         };
+        request_bytes = request_bytes.saturating_add(chunk.len() as u64);
+        if request_bytes > CHUNK_BYTES as u64 {
+            return result_error("PAYLOAD_TOO_LARGE", Some(offset));
+        }
         let Some(service) = active_service.as_ref() else {
             return result_error("CONTROL_DISABLED", Some(offset));
         };
@@ -561,18 +701,6 @@ async fn put_chunk(
             Ok(next) => next,
             Err((code, actual)) => return result_error(code, Some(actual)),
         };
-        let Some(service) = active_service.as_ref() else {
-            return result_error("CONTROL_DISABLED", Some(offset));
-        };
-        let authorized = active_authority
-            .as_ref()
-            .zip(active_principal.as_ref())
-            .is_some_and(|(authority, principal)| {
-                authority.require_scope(principal, "screen.control").is_ok()
-            });
-        if !authorized || !service.control_enabled() {
-            return result_error("CONTROL_DISABLED", Some(offset));
-        }
     }
     (StatusCode::OK, Json(OffsetResponse { offset })).into_response()
 }
@@ -591,9 +719,13 @@ async fn complete(
     let Ok(id) = Uuid::parse_str(&id) else {
         return result_error("UPLOAD_NOT_FOUND", None);
     };
-    match manager(extension).complete(id, principal.device_id()).await {
+    let manager = match manager(extension) {
+        Ok(manager) => manager,
+        Err(code) => return result_error(code, None),
+    };
+    match manager.complete_detailed(id, principal.device_id()).await {
         Ok(file_name) => (StatusCode::OK, Json(CompleteResponse { file_name })).into_response(),
-        Err(code) => result_error(code, None),
+        Err((code, offset)) => result_error(code, offset),
     }
 }
 
@@ -611,7 +743,11 @@ async fn delete_upload(
     let Ok(id) = Uuid::parse_str(&id) else {
         return result_error("UPLOAD_NOT_FOUND", None);
     };
-    match manager(extension).remove(id, principal.device_id()).await {
+    let manager = match manager(extension) {
+        Ok(manager) => manager,
+        Err(code) => return result_error(code, None),
+    };
+    match manager.remove(id, principal.device_id()).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(code) => result_error(code, None),
     }
@@ -624,10 +760,15 @@ mod tests {
         body::{to_bytes, Body},
         extract::ConnectInfo,
         http::{Method, Request},
-        middleware,
     };
-    use std::{net::SocketAddr, sync::Arc, time::Duration};
+    use std::{
+        convert::Infallible,
+        net::SocketAddr,
+        sync::{Arc, Mutex as StdMutex},
+        time::Duration,
+    };
     use tempfile::tempdir;
+    use tokio::sync::oneshot;
     use tower::ServiceExt;
 
     fn service(enabled: bool) -> Arc<DesktopService> {
@@ -671,14 +812,8 @@ mod tests {
         desktop: Arc<DesktopService>,
         manager: Arc<UploadManager>,
     ) -> axum::Router {
-        routes()
+        crate::web::router::api_routes(crate::web::auth::IngressProvenance::PublicTunnel)
             .with_state(state(root))
-            .layer(middleware::from_fn(
-                super::super::auth::capability_middleware,
-            ))
-            .layer(Extension(
-                super::super::auth::RemoteRouteClass::RemoteDesktopFiles,
-            ))
             .layer(Extension(
                 super::super::auth::IngressProvenance::PublicTunnel,
             ))
@@ -735,15 +870,18 @@ mod tests {
         manager.complete(id, owner).await.expect("complete")
     }
 
-    #[test]
-    fn routes_include_all_file_methods() {
-        let _ = routes();
-        assert_eq!(CHUNK_BYTES, 4 * 1024 * 1024);
-    }
-
     #[tokio::test]
     async fn filename_reuses_attachment_sanitizer() {
         assert_eq!(sanitize_file_name("../../hello.txt"), "hello.txt");
+    }
+
+    #[tokio::test]
+    async fn error_responses_use_code_key() {
+        let value = body_json(result_error("TOO_MANY_UPLOADS", None)).await;
+        assert_eq!(value["code"], "TOO_MANY_UPLOADS");
+        assert!(value.get("error").is_none());
+        let interrupted = result_error("UPLOAD_INTERRUPTED", Some(3));
+        assert_eq!(interrupted.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -897,7 +1035,7 @@ mod tests {
             let value = body_json(response).await;
             assert!(
                 matches!(
-                    value["error"].as_str(),
+                    value["code"].as_str(),
                     Some("CONTROL_DISABLED" | "SCREEN_UNSUPPORTED")
                 ),
                 "{uri}: {value}"
@@ -985,6 +1123,130 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn complete_size_mismatch_includes_current_offset() {
+        let dir = tempdir().expect("tempdir");
+        let authority = Arc::new(super::super::auth::RemoteAccessAuthority::for_tests(
+            "files-test",
+        ));
+        let code = authority.issue_pairing_code().expect("pairing code");
+        let paired = authority
+            .pair_device(crate::web::devices::PairRequest {
+                code: code.code,
+                name: "test phone".into(),
+                platform: "test".into(),
+            })
+            .expect("pair");
+        let manager = UploadManager::new(dir.path());
+        let (id, upload) = manager
+            .create(&paired.device_id, "offset.txt".into(), 4)
+            .await
+            .expect("create");
+        let _guard = upload.io.lock().await;
+        append_chunk(&upload, 0, bytes::Bytes::from_static(b"abc"))
+            .await
+            .expect("append");
+        drop(_guard);
+        let app = production_app(dir.path(), authority, service(true), Arc::clone(&manager));
+        let response = request(
+            app,
+            Method::POST,
+            format!("/remote/desktop/files/{id}/complete"),
+            Some(paired.device_token),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let value = body_json(response).await;
+        assert_eq!(value["code"], "OFFSET_MISMATCH");
+        assert_eq!(value["offset"], 3);
+    }
+
+    #[tokio::test]
+    async fn complete_is_idempotent_for_ten_minutes_and_is_device_owned() {
+        let dir = tempdir().expect("tempdir");
+        let now = Arc::new(StdMutex::new(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        ));
+        let clock_now = Arc::clone(&now);
+        let manager = UploadManager::new_with_clock(
+            dir.path(),
+            Arc::new(move || *clock_now.lock().expect("clock")),
+        );
+        let authority = Arc::new(super::super::auth::RemoteAccessAuthority::for_tests(
+            "files-test",
+        ));
+        let code_a = authority.issue_pairing_code().expect("pairing code");
+        let paired_a = authority
+            .pair_device(crate::web::devices::PairRequest {
+                code: code_a.code,
+                name: "phone a".into(),
+                platform: "test".into(),
+            })
+            .expect("pair a");
+        let code_b = authority.issue_pairing_code().expect("pairing code");
+        let paired_b = authority
+            .pair_device(crate::web::devices::PairRequest {
+                code: code_b.code,
+                name: "phone b".into(),
+                platform: "test".into(),
+            })
+            .expect("pair b");
+        let (id, upload) = manager
+            .create(&paired_a.device_id, "retry.txt".into(), 3)
+            .await
+            .expect("create");
+        let _guard = upload.io.lock().await;
+        append_chunk(&upload, 0, bytes::Bytes::from_static(b"abc"))
+            .await
+            .expect("append");
+        drop(_guard);
+        let app = production_app(dir.path(), authority, service(true), Arc::clone(&manager));
+        let uri = format!("/remote/desktop/files/{id}/complete");
+        let first = request(
+            app.clone(),
+            Method::POST,
+            uri.clone(),
+            Some(paired_a.device_token.clone()),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let first_name = body_json(first).await["fileName"].clone();
+        let second = request(
+            app.clone(),
+            Method::POST,
+            uri.clone(),
+            Some(paired_a.device_token.clone()),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(body_json(second).await["fileName"], first_name);
+
+        let other_device = request(
+            app.clone(),
+            Method::POST,
+            uri.clone(),
+            Some(paired_b.device_token),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(other_device.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(other_device).await["code"], "UPLOAD_NOT_FOUND");
+
+        *now.lock().expect("clock") += COMPLETED_UPLOAD_MAX_AGE + Duration::from_secs(1);
+        let expired = request(
+            app,
+            Method::POST,
+            uri,
+            Some(paired_a.device_token),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(expired.status(), StatusCode::NOT_FOUND);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn symlink_parts_are_never_read_or_written() {
@@ -1032,11 +1294,6 @@ mod tests {
     #[tokio::test]
     async fn revoking_scope_during_put_stops_before_next_chunk() {
         let dir = tempdir().expect("tempdir");
-        let manager = UploadManager::new(dir.path());
-        let (_, upload) = manager
-            .create("device", "revoked.bin".into(), 2)
-            .await
-            .expect("create");
         let authority = Arc::new(super::super::auth::RemoteAccessAuthority::for_tests(
             "files-test",
         ));
@@ -1048,19 +1305,130 @@ mod tests {
                 platform: "test".into(),
             })
             .expect("pair");
-        let principal = authority
-            .verify_bearer(&paired.device_token)
-            .expect("principal");
-        let _guard = upload.io.lock().await;
-        append_chunk(&upload, 0, bytes::Bytes::from_static(b"a"))
+        let manager = UploadManager::new(dir.path());
+        let (id, upload) = manager
+            .create(&paired.device_id, "revoked.bin".into(), 2)
             .await
-            .expect("first chunk");
+            .expect("create");
+        let (first_tx, first_rx) = oneshot::channel();
+        let (continue_tx, continue_rx) = oneshot::channel();
+        let body = Body::from_stream(stream::unfold(
+            (0_u8, Some(first_tx), Some(continue_rx)),
+            |(state, mut first_tx, continue_rx)| async move {
+                match state {
+                    0 => {
+                        if let Some(tx) = first_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        Some((
+                            Ok::<_, Infallible>(bytes::Bytes::from_static(b"a")),
+                            (1, first_tx, continue_rx),
+                        ))
+                    }
+                    1 => {
+                        if let Some(rx) = continue_rx {
+                            let _ = rx.await;
+                        }
+                        Some((
+                            Ok::<_, Infallible>(bytes::Bytes::from_static(b"b")),
+                            (2, first_tx, None),
+                        ))
+                    }
+                    _ => None,
+                }
+            },
+        ));
+        let app = production_app(
+            dir.path(),
+            Arc::clone(&authority),
+            service(true),
+            Arc::clone(&manager),
+        );
+        let task = tokio::spawn(request(
+            app,
+            Method::PUT,
+            format!("/remote/desktop/files/{id}?offset=0"),
+            Some(paired.device_token.clone()),
+            body,
+        ));
+        first_rx.await.expect("first body segment polled");
         authority
             .set_device_scopes(&paired.device_id, vec![])
             .expect("revoke scope");
-        assert!(authority
-            .require_scope(&principal, "screen.control")
-            .is_err());
+        let _ = continue_tx.send(());
+        let response = task.await.expect("PUT response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(response).await["code"], "CONTROL_DISABLED");
+        assert_eq!(part_metadata(&upload.part).expect("part").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn disabling_control_during_put_stops_before_next_chunk() {
+        let dir = tempdir().expect("tempdir");
+        let authority = Arc::new(super::super::auth::RemoteAccessAuthority::for_tests(
+            "files-test",
+        ));
+        let service = service(true);
+        let code = authority.issue_pairing_code().expect("pairing code");
+        let paired = authority
+            .pair_device(crate::web::devices::PairRequest {
+                code: code.code,
+                name: "test phone".into(),
+                platform: "test".into(),
+            })
+            .expect("pair");
+        let manager = UploadManager::new(dir.path());
+        let (id, upload) = manager
+            .create(&paired.device_id, "disabled.bin".into(), 2)
+            .await
+            .expect("create");
+        let (first_tx, first_rx) = oneshot::channel();
+        let (continue_tx, continue_rx) = oneshot::channel();
+        let body = Body::from_stream(stream::unfold(
+            (0_u8, Some(first_tx), Some(continue_rx)),
+            |(state, mut first_tx, continue_rx)| async move {
+                match state {
+                    0 => {
+                        if let Some(tx) = first_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        Some((
+                            Ok::<_, Infallible>(bytes::Bytes::from_static(b"a")),
+                            (1, first_tx, continue_rx),
+                        ))
+                    }
+                    1 => {
+                        if let Some(rx) = continue_rx {
+                            let _ = rx.await;
+                        }
+                        Some((
+                            Ok::<_, Infallible>(bytes::Bytes::from_static(b"b")),
+                            (2, first_tx, None),
+                        ))
+                    }
+                    _ => None,
+                }
+            },
+        ));
+        let app = production_app(
+            dir.path(),
+            Arc::clone(&authority),
+            Arc::clone(&service),
+            Arc::clone(&manager),
+        );
+        let task = tokio::spawn(request(
+            app,
+            Method::PUT,
+            format!("/remote/desktop/files/{id}?offset=0"),
+            Some(paired.device_token),
+            body,
+        ));
+        first_rx.await.expect("first body segment polled");
+        service.set_settings(true, false).expect("disable control");
+        let _ = continue_tx.send(());
+        let response = task.await.expect("PUT response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(response).await["code"], "CONTROL_DISABLED");
         assert_eq!(part_metadata(&upload.part).expect("part").len(), 1);
     }
 
@@ -1088,20 +1456,18 @@ mod tests {
 
     #[tokio::test]
     async fn unsupported_platform_has_stable_error() {
-        if screen::supported() && !cfg!(feature = "standalone-server") {
-            return;
-        }
         let authority = Arc::new(super::super::auth::RemoteAccessAuthority::for_tests(
             "files-test",
         ));
         let principal = authority.verify_bearer("files-test").expect("principal");
-        let response = gate(
+        let response = gate_with_platform(
             Some(Extension(authority)),
             Some(Extension(principal)),
             &Some(Extension(service(true))),
+            false,
         )
         .expect_err("unsupported desktop must be rejected");
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(body_json(response).await["error"], "SCREEN_UNSUPPORTED");
+        assert_eq!(body_json(response).await["code"], "SCREEN_UNSUPPORTED");
     }
 }
