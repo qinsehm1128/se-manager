@@ -6,6 +6,10 @@ final class DesktopSessionUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    override func tearDown() async throws {
+        await MainActor.run { XCUIDevice.shared.orientation = .portrait }
+    }
+
     @MainActor
     private func launch() -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
@@ -15,6 +19,13 @@ final class DesktopSessionUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["desktop.toolbar.more"].waitForExistence(timeout: 15))
         return app
+    }
+
+    /// Only a phone on its side is too short for the page and its tools.
+    @MainActor
+    private func isTablet(_ app: XCUIApplication) -> Bool {
+        let frame = app.windows.firstMatch.frame
+        return min(frame.width, frame.height) >= 600
     }
 
     @MainActor
@@ -91,8 +102,9 @@ final class DesktopSessionUITests: XCTestCase {
     }
 
     @MainActor
-    func testRotationEntersAndLeavesFullscreenWithTheSameTools() {
+    func testRotationEntersAndLeavesFullscreenWithTheSameTools() throws {
         let app = launch()
+        try XCTSkipIf(isTablet(app), "a tablet keeps the page when it rotates")
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(app.buttons["desktop.fullscreen.ball"].waitForExistence(timeout: 10))
         XCTAssertNotNil(waitForReachable(app, "desktop.fullscreen.exitTop"))
@@ -128,13 +140,35 @@ final class DesktopSessionUITests: XCTestCase {
     }
 
     @MainActor
+    func testTabletKeepsThePageAndItsToolsWhenItRotates() throws {
+        let app = launch()
+        try XCTSkipUnless(isTablet(app), "a phone enters fullscreen instead")
+        capture("tablet-portrait")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        let rotated = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in window.frame.width > window.frame.height }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 10), .completed)
+        for id in ["desktop.control.control", "desktop.displayMenu", "desktop.toolbar.keyboard", "desktop.toolbar.paste",
+                   "desktop.toolbar.upload", "desktop.toolbar.screenshot", "desktop.toolbar.more", "desktop.trackpad.right"] {
+            XCTAssertNotNil(waitForReachable(app, id), id)
+        }
+        XCTAssertNil(reachable(app, "desktop.fullscreen.ball"))
+        capture("tablet-landscape")
+    }
+
+    @MainActor
     func testBackFromFullscreenReturnsToTheListOfMacs() {
         let app = launch()
-        XCUIDevice.shared.orientation = .landscapeLeft
+        if isTablet(app) {
+            tap(app, "desktop.toolbar.more")
+            tap(app, "desktop.more.fullscreen")
+        } else {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
         tap(app, "desktop.fullscreen.back")
         XCTAssertTrue(app.buttons["remote.pair-new-mac"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["desktop.fullscreen.ball"].exists)
-        XCUIDevice.shared.orientation = .portrait
     }
 }
 
