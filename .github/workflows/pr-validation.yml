@@ -321,14 +321,15 @@ jobs:
         run: bash scripts/test-plugins.sh
 
       # The catalog_50000 tests assert wall-clock limits, so they run alone
-      # instead of competing with the rest of the suite for the runner's cores.
+      # instead of competing with the rest of the suite for the runner's cores,
+      # and optimized because the limits describe the shipped build.
       - name: Cargo test
         working-directory: src-tauri
         env:
           SE_PLUGIN_TEST_ARTIFACTS: ${{ github.workspace }}/src-tauri/target/plugin-test-artifacts
         run: |
           cargo test --locked --no-fail-fast --features se-manager/mcp-test-fixture -- --skip catalog_50000
-          cargo test --locked -p se-agent-session --lib catalog_50000 -- --test-threads=1
+          cargo test --locked --release -p se-agent-session --lib catalog_50000 -- --test-threads=1
 
       - name: Cargo clippy
         working-directory: src-tauri
