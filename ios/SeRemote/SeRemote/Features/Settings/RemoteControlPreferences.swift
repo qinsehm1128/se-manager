@@ -40,6 +40,7 @@ final class RemoteControlPreferences {
     static let loupeEnabledKey = "se.desktop.loupeEnabled"
     static let showKeyboardOnOpenKey = "se.desktop.showKeyboardOnOpen"
     static let dictationButtonVisibleKey = "se.desktop.dictationButtonVisible"
+    nonisolated static let clipboardSyncKey = "se.desktop.clipboardSync"
 
     private let defaults: UserDefaults
 
@@ -54,6 +55,11 @@ final class RemoteControlPreferences {
         loupeEnabled = defaults.object(forKey: Self.loupeEnabledKey) as? Bool ?? true
         showKeyboardOnOpen = defaults.bool(forKey: Self.showKeyboardOnOpenKey)
         dictationButtonVisible = defaults.object(forKey: Self.dictationButtonVisibleKey) as? Bool ?? true
+        clipboardSync = Self.syncsClipboard(defaults)
+    }
+
+    static func syncsClipboard(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: clipboardSyncKey) as? Bool ?? true
     }
 
     var keyboardMode: KeyboardMode {
@@ -79,6 +85,9 @@ final class RemoteControlPreferences {
     }
     var dictationButtonVisible: Bool {
         didSet { defaults.set(dictationButtonVisible, forKey: Self.dictationButtonVisibleKey) }
+    }
+    var clipboardSync: Bool {
+        didSet { defaults.set(clipboardSync, forKey: Self.clipboardSyncKey) }
     }
 }
 

@@ -359,23 +359,18 @@ struct DesktopShotDeliveryEngine {
         guard socket.capabilities?.clipboardImage == true else {
             return .failed(code: "CLIPBOARD_NOT_NEGOTIATED", message: String(localized: "This Mac does not accept clipboard images."))
         }
-        let requestId = UUID().uuidString
-        guard socket.sendCopyImage(pngData: png.data, requestId: requestId) else {
+        switch await socket.copyImage(png.data) {
+        case .answered(let result) where result.ok:
+            return .copiedToMacClipboard(code: result.code)
+        case .answered(let result):
+            return .failed(code: result.code ?? "CLIPBOARD_FAILED", message: String(localized: "The Mac could not copy the image."))
+        case .refused:
             return .failed(code: "CLIPBOARD_REFUSED", message: String(localized: "The Mac refused the clipboard image."))
+        case .interrupted:
+            return .failed(code: "CLIPBOARD_INTERRUPTED", message: String(localized: "Desktop connection interrupted."))
+        case .timedOut:
+            return .failed(code: "CLIPBOARD_TIMEOUT", message: String(localized: "The Mac did not answer the clipboard request."))
         }
-        defer { socket.finishClipboardCopy(requestId: requestId) }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
-        while !Task.isCancelled, ContinuousClock.now < deadline {
-            guard session.phase == .connected, let request = socket.clipboardCopy(requestId: requestId) else {
-                return .failed(code: "CLIPBOARD_INTERRUPTED", message: String(localized: "Desktop connection interrupted."))
-            }
-            if let result = request.result {
-                if result.ok { return .copiedToMacClipboard(code: result.code) }
-                return .failed(code: result.code ?? "CLIPBOARD_FAILED", message: String(localized: "The Mac could not copy the image."))
-            }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return .failed(code: "CLIPBOARD_TIMEOUT", message: String(localized: "The Mac did not answer the clipboard request."))
     }
 
     // MARK: Row builders

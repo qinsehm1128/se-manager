@@ -237,7 +237,9 @@ final class DesktopSocket {
     private(set) var activeCodec: DesktopCodec = .jpeg
     private(set) var issue: DesktopIssue?
     private(set) var controlEnabled = false
-    private(set) var controlActive = false
+    private(set) var controlActive = false {
+        didSet { if oldValue != controlActive { updateClipboardWatch() } }
+    }
     /// Persisted user control intent across transient reconnects, `.inactive`, and tab switches.
     private(set) var controlPersistence = DesktopControlPersistencePolicy()
     var desiredControlActive: Bool { controlPersistence.desiredControlActive }
@@ -321,6 +323,10 @@ final class DesktopSocket {
     // 60 Hz pointer delivery: coalesced latest-value moves flush every 16.7ms.
     @ObservationIgnored private var pointerCoalescer = DesktopPointerCoalescer(interval: DesktopPointerCoalescer.frameInterval)
     @ObservationIgnored private var clipboardSync = DesktopClipboardSyncState()
+    @ObservationIgnored var clipboard = DesktopClipboardBridge()
+    @ObservationIgnored var syncsClipboard: @MainActor () -> Bool = { RemoteControlPreferences.syncsClipboard() }
+    @ObservationIgnored private var clipboardWatch: Task<Void, Never>?
+    @ObservationIgnored private var clipboardPullPending = false
     @ObservationIgnored private var heldKeys: [String: DesktopModifiers] = [:]
     @ObservationIgnored private var heldButtons: Set<String> = []
     @ObservationIgnored private var inputLease: Task<Void, Never>?
@@ -871,27 +877,98 @@ final class DesktopSocket {
 
     func clearClipboardNotice() { clipboardNotice = nil }
 
-    /// Phone -> host: writes the text into the host clipboard.
-    func sendClipboard(_ text: String) {
-        guard controlActive, controlEnabled, state == .streaming else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        clipboardSync.didPush(trimmed)
-        enqueue(DesktopClipboardRequest.set(trimmed))
+    private var canUseClipboard: Bool { controlActive && controlEnabled && state == .streaming }
+
+    /// Phone -> host: writes the text into the host clipboard, unchanged.
+    @discardableResult
+    func sendClipboard(_ text: String) -> Bool {
+        guard canUseClipboard, !text.isEmpty else { return false }
+        let message = DesktopClipboardRequest.set(text)
+        // The host limits both the text and the escaped frame around it.
+        guard text.utf8.count <= DesktopClipboardBridge.maxTextBytes,
+              let frame = try? WireJSON.data(from: message),
+              frame.count <= DesktopClipboardBridge.maxTextBytes + 16 * 1024 else {
+            HostLog.session.info("desktop clipboard not sent code=TOO_LARGE")
+            clipboardNotice = String(localized: "Clipboard is too large to send", table: "DesktopControl")
+            return false
+        }
+        clipboardSync.didPush(text)
+        emitInput(message)
         clipboardNotice = String(localized: "已发送剪贴板")
+        return true
     }
 
     /// Host -> phone: asks the host to reply with `clipboard_sync`.
     func requestClipboard() {
-        guard controlActive, controlEnabled, state == .streaming else { return }
-        enqueue(DesktopClipboardRequest.get)
+        guard canUseClipboard else { return }
+        clipboardPullPending = true
+        // An explicit request applies even text this phone has seen before.
+        clipboardSync.reset()
+        emitInput(DesktopClipboardRequest.get)
+    }
+
+    /// Runs with control rather than with a view, because the fullscreen cover
+    /// removes the session page and would end its tasks.
+    private func updateClipboardWatch() {
+        clipboardWatch?.cancel()
+        clipboardWatch = nil
+        guard controlActive else { return }
+        clipboardWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.syncPhoneClipboard()
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+    }
+
+    /// Sends what was copied on the phone since the last look.
+    func syncPhoneClipboard() async {
+        guard canUseClipboard, syncsClipboard(), let content = clipboard.takeChange() else { return }
+        clipboardSync.forgetLocalCopy()
+        await deliverClipboard(content)
+    }
+
+    /// Puts the phone clipboard on the Mac, then presses Command-V there.
+    func pastePhoneClipboard() async {
+        guard canUseClipboard else { return }
+        guard let content = clipboard.takeCurrent() else {
+            clipboardNotice = String(localized: "Phone clipboard is empty", table: "DesktopControl")
+            return
+        }
+        guard await deliverClipboard(content) else { return }
+        let command = DesktopModifiers(meta: true)
+        send(.key(code: "v", down: true, modifiers: command))
+        send(.key(code: "v", down: false, modifiers: command))
+    }
+
+    @discardableResult
+    private func deliverClipboard(_ content: DesktopClipboardBridge.Content) async -> Bool {
+        switch content {
+        case .text(let text):
+            return sendClipboard(text)
+        case .image(let image):
+            guard capabilities?.clipboardImage == true else {
+                clipboardNotice = String(localized: "This Mac does not accept clipboard images.")
+                return false
+            }
+            guard let png = await DesktopClipboardBridge.png(from: image) else {
+                clipboardNotice = String(localized: "Clipboard is too large to send", table: "DesktopControl")
+                return false
+            }
+            guard case .answered(let result) = await copyImage(png), result.ok else {
+                clipboardNotice = String(localized: "The Mac could not copy the image.")
+                return false
+            }
+            clipboardNotice = String(localized: "已发送剪贴板")
+            return true
+        }
     }
 
     /// Host `clipboard_sync` payload. Deduplicated against the last synced or
     /// pushed text; returns true when the pasteboard should change.
     func applyHostClipboard(_ text: String) -> Bool {
         guard clipboardSync.acceptHostText(text) else { return false }
-        UIPasteboard.general.string = text
+        clipboard.write(text)
         clipboardNotice = String(localized: "已同步剪贴板")
         return true
     }
@@ -1019,6 +1096,25 @@ final class DesktopSocket {
 
     func finishClipboardCopy(requestId: String) {
         if clipboardRequest?.id == requestId { clipboardRequest = nil }
+    }
+
+    enum ImageCopyOutcome: Equatable {
+        case refused, interrupted, timedOut
+        case answered(DesktopCapabilities.ActionResult)
+    }
+
+    /// Sends the PNG and waits for the host's own answer.
+    func copyImage(_ png: Data) async -> ImageCopyOutcome {
+        let requestId = UUID().uuidString
+        guard sendCopyImage(pngData: png, requestId: requestId) else { return .refused }
+        defer { finishClipboardCopy(requestId: requestId) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            guard let request = clipboardCopy(requestId: requestId) else { return .interrupted }
+            if let result = request.result { return .answered(result) }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return .timedOut
     }
 
     /// Sends a Wake-on-LAN magic packet through the host. Requires `wakeOnLAN`
@@ -1284,6 +1380,7 @@ final class DesktopSocket {
         frameWorker.setRecoveryAllowed(false)
         configureFrames(display: nil, newStream: true)
         clipboardSync.reset()
+        clipboardPullPending = false
         clipboardNotice = nil
         sendTask?.cancel()
         sendTask = nil
@@ -1976,7 +2073,8 @@ final class DesktopSocket {
         case "clipboard_sync":
             // Host -> phone text. The pasteboard write is deduplicated so an
             // echo of what this device just pushed never overwrites a newer copy.
-            if controlActive, let text = object["text"] as? String {
+            if controlActive, clipboardPullPending || syncsClipboard(), let text = object["text"] as? String {
+                clipboardPullPending = false
                 _ = applyHostClipboard(text)
             }
         case "error":
