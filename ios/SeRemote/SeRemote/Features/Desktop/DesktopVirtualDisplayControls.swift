@@ -59,23 +59,13 @@ struct DesktopVirtualDisplayControls: View {
                 .accessibilityIdentifier("desktop.virtualDisplay.\(mode.rawValue)")
             }
             Toggle(isOn: $moveWindows) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("把窗口移到虚拟屏")
-                        .font(SeNocturneType.font(13))
-                    Text("只在切换时移动可移动的普通窗口；释放时还原仍在原位的窗口。")
-                        .font(SeNocturneType.font(11))
-                        .foregroundStyle(palette.inkTertiary)
-                }
+                Text("把窗口移到虚拟屏").font(SeNocturneType.font(13))
             }
             .toggleStyle(.switch)
             .disabled(!enabled)
             .accessibilityIdentifier("desktop.virtualDisplay.moveWindows")
             if let state = socket.virtualDisplayState {
                 statusRow(state)
-            } else if socket.capabilities?.virtualDisplayModes.isEmpty != false {
-                Text("这台 Mac 未提供虚拟显示器。")
-                    .font(SeNocturneType.font(11))
-                    .foregroundStyle(palette.inkTertiary)
             }
         }
     }
