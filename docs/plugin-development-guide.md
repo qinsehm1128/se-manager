@@ -2,9 +2,9 @@
 
 | 元信息 | 当前值 |
 |---|---|
-| **文档版本** | **`v1.10.2`** |
+| **文档版本** | **`v1.11.0`** |
 | **适用宿主版本** | `Se Manager v0.19.5+`（插件 ABI `v1`） |
-| **能力目录修订** | `2026-12-26.workbench.v1`（Rust 注册表；渲染端回退目录为 `2026-12-15.canvas.v2`） |
+| **能力目录修订** | `2026-12-26.workbench.v2`（Rust 注册表；渲染端回退目录为 `2026-12-15.canvas.v2`） |
 | **最后更新** | `2026-12-26` |
 
 > **适用读者**：从零设计、编写、打包、测试并上线 Se Manager 插件的 AI Agent 与开发者。  
@@ -16,6 +16,7 @@
 
 | 文档版本 | 日期 | 对应宿主版本 | 变更摘要 |
 |---|---|---|---|
+| `v1.11.0` | 2026-12-26 | `v0.20.0` 之后的版本 | 能力目录登记 `se.remote.desktopFiles.receive`（`grant`）：已配对且有 `screen.control` 权限的设备经 `/remote/desktop/files` 把文件分块传到电脑的下载文件夹。目前只有网页路由，插件通过 `se.host.invoke` 调用会返回 `CAPABILITY_UNAVAILABLE`。目录修订 `2026-12-26.workbench.v2`（580 项登记 / 541 项可调用）。 |
 | `v1.10.2` | 2026-12-26 | `v0.20.0` | 插件对应用设置的修改（`se.settings.*`、`se.theme.set`、`se.lsp.configure` 等）会写入磁盘，重启后保留。远程设备调用 `se.process.*` 与 `se.lsp.*` 需 `terminal.input` 权限。 |
 | `v1.10.1` | 2026-12-26 | `v0.20.0` | Git 安装的地址规则：接受 `https://`、`ssh://` 与 `git@host:path`；地址含密码、令牌、查询串或片段时返回 `PLUGIN_INVALID_REQUEST`，私有仓库请用本机已配置的 Git 凭据。克隆限时 120 秒，磁盘占用（含 `.git`）上限 512 MiB。开发目录在文件静止 1 秒后才重载；重载期间用户改动的启用状态与配置会保留。 |
 | `v1.10.0` | 2026-12-26 | `v0.20.0` | 新增可调用能力：`se.git.blame`、`se.fs.writeChecked`（`per-call`，内容与 `expectedContent` 不符时返回 `FILE_CHANGED`）、`se.fs.readDataPage`、`se.fs.listArchiveEntries`、`se.fs.readArchiveEntry`、`se.process.list`、`se.process.end`（`per-call`）、`se.editor.quoteSelection`（`per-call`，只写入草稿）、`se.settings.terminalClipboard`、`se.settings.terminalBackground`（只返回是否已设置与不透明度）。文件类能力限已授权项目根目录。`se.fs.readPdfPreview` 已登记，但插件网关尚未接通，调用返回 `CAPABILITY_UNAVAILABLE`。`se.settings.set` 增加 `shellIntegration`、`tabBarPosition`、`vimMode`。新增事件主题 `terminal.longCommandFinished`、`terminal.notify`、`lsp.diagnostics`，事件命名空间增加 `lsp.*`。同步能力计数（579 项注册 / 540 项可调用）。 |
@@ -921,7 +922,7 @@ async function openContextMenu(e: React.MouseEvent, openDomFallback: () => void)
 
 ## 6. 全量非密钥宿主能力网关（`se.host`）与安全红线
 
-Se Manager 对插件奉行 **“除凭据与密钥外全部开放”** 的政策。单一权威注册表位于 `src-tauri/src/plugin_capability_registry.rs`（当前目录修订号 `CAPABILITY_CATALOG_REVISION = "2026-12-26.workbench.v1"`，共登记 **579** 条能力描述符，其中 **540** 条插件可调用：`519 OPEN` + `21 OPEN-REDACTED`；另有 `17 SECRET-EXCLUDED` 与 `22 INTERNAL` 永久拒绝）。Web / 离线回退只返回 `host-capability-router.ts` 中的 `RENDERER_GROUP_C_CATALOG` 子集，包含 §6.2.1 的终端画布能力。
+Se Manager 对插件奉行 **“除凭据与密钥外全部开放”** 的政策。单一权威注册表位于 `src-tauri/src/plugin_capability_registry.rs`（当前目录修订号 `CAPABILITY_CATALOG_REVISION = "2026-12-26.workbench.v2"`，共登记 **580** 条能力描述符，其中 **541** 条插件可调用：`520 OPEN` + `21 OPEN-REDACTED`；另有 `17 SECRET-EXCLUDED` 与 `22 INTERNAL` 永久拒绝）。Web / 离线回退只返回 `host-capability-router.ts` 中的 `RENDERER_GROUP_C_CATALOG` 子集，包含 §6.2.1 的终端画布能力。
 
 ### 6.1 三大核心 API：动态发现、调用与事件订阅
 
@@ -1064,7 +1065,7 @@ await window.se.host.invoke('se.workspace.layout.reset', { target: 'canvas' })
 
 | 暴露级别 | 是否对插件可见 | 运行时行为 |
 |---|---|---|
-| `OPEN` | 是（519 项） | 正常开放，按 `confirm` 门控执行 |
+| `OPEN` | 是（520 项） | 正常开放，按 `confirm` 门控执行 |
 | `OPEN-REDACTED` | 是（21 项） | 返回前强制经过 `redact_capability_value` 递归脱敏：所有匹配 `token`/`secret`/`password`/`apiKey`/`privateKey`/`passphrase`/`authorization`/`bearer`/`cookie`/`credential`/`askpass`/`pairingCode`/`claim` 的字段被剥离并替换为布尔标记（如 `hasApiKey`、`hasToken`、`hasPrivateKey`）；`headers` / `env` 映射仅保留 `hasHeaders`/`headerKeys` 与 `hasEnv`/`envKeys`；URL 查询参数中敏感键替换为 `[REDACTED]` |
 | `SECRET-EXCLUDED` | **否**（17 项登记 + 模式兜底） | **永久硬拦截**，无论是否传入确认令牌均 fail-closed 返回 **`CAPABILITY_SECRET_EXCLUDED`** |
 | `INTERNAL` | **否**（22 项） | 仅宿主内部 UI 通信使用，调用返回 **`CAPABILITY_FORBIDDEN`** |
