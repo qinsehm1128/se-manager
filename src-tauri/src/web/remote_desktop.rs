@@ -1630,7 +1630,15 @@ pub(crate) struct DirectDesktopBridge {
 /// an Axum WebSocket without TCP/WS framing.
 struct ChannelSink {
     tx: mpsc::Sender<Message>,
-    pending: Option<Pin<Box<dyn std::future::Future<Output = Result<mpsc::OwnedPermit<Message>, mpsc::error::SendError<()>>> + Send>>>,
+    pending: Option<
+        Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<mpsc::OwnedPermit<Message>, mpsc::error::SendError<()>>,
+                    > + Send,
+            >,
+        >,
+    >,
     permit: Option<mpsc::OwnedPermit<Message>>,
 }
 
@@ -1779,7 +1787,10 @@ async fn run_with_input(
     .await;
 }
 
-#[allow(clippy::too_many_arguments, reason = "mirrors run_with_input session dependencies across both WebSocket and in-process QUIC transports")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors run_with_input session dependencies across both WebSocket and in-process QUIC transports"
+)]
 async fn run_with_io<S, R, E>(
     mut sink: S,
     mut source: R,
@@ -1866,6 +1877,7 @@ async fn run_with_io<S, R, E>(
     let clipboard = clipboard_backend();
     let mut clipboard_active = false;
     let mut last_clipboard: Option<u64> = None;
+    let mut last_clipboard_change: Option<i64> = None;
     let mut clipboard_tick = tokio::time::interval(Duration::from_secs(1));
     clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     clipboard_tick.tick().await;
@@ -1996,6 +2008,7 @@ async fn run_with_io<S, R, E>(
                         }
                         clipboard_active = false;
                         last_clipboard = None;
+                        last_clipboard_change = None;
                         disconnect.cancel_pending();
                     }
                     host = updated;
@@ -2048,6 +2061,7 @@ async fn run_with_io<S, R, E>(
                         control_active = false;
                         clipboard_active = false;
                         last_clipboard = None;
+                        last_clipboard_change = None;
                     }
                     if enabled != last_control {
                         last_control = enabled;
@@ -2173,10 +2187,26 @@ async fn run_with_io<S, R, E>(
                     last_clipboard = None;
                     continue;
                 }
-                match clipboard.read_text() {
+                let change_count = match clipboard.change_count() {
+                    Ok(value) => value,
+                    Err(error) => {
+                        log::debug!(
+                            "operation=desktop_clipboard_change_count stable_code={}",
+                            error.code()
+                        );
+                        None
+                    }
+                };
+                if change_count.is_some() && change_count == last_clipboard_change {
+                    continue;
+                }
+                if change_count.is_some() {
+                    last_clipboard_change = change_count;
+                }
+                match clipboard.read_text_for_sync() {
                     Ok(text) if screen::clipboard_payload_within_limit(&text) => {
                         let fingerprint = screen::clipboard_fingerprint(&text);
-                        if last_clipboard != Some(fingerprint) {
+                        if change_count.is_some() || last_clipboard != Some(fingerprint) {
                             last_clipboard = Some(fingerprint);
                             log::debug!(
                                 "operation=desktop_clipboard_sync stable_code=OK"
@@ -2450,8 +2480,9 @@ async fn run_with_io<S, R, E>(
                             Ok(displays) if !displays.iter().any(|d|d.id==display) => Err("DISPLAY_NOT_FOUND"),
                             Ok(displays) => {
                                 drop_controller(&mut input,&mut control_active,&service,id);
-                                clipboard_active=false;
-                                last_clipboard=None;
+                            clipboard_active=false;
+                            last_clipboard=None;
+                            last_clipboard_change=None;
                                 stop_stream(&mut stream,&service,id,"OK");
                                 frame_fence.update(!visible || host_blocks_capture(host), true);
                                 record_desktop_loss_permille(0);
@@ -2599,6 +2630,7 @@ async fn run_with_io<S, R, E>(
                                     clipboard_active=true;
                                     // Suppress the echo the next poll would see.
                                     last_clipboard=Some(screen::clipboard_fingerprint(&text));
+                                    last_clipboard_change = clipboard.change_count().ok().flatten();
                                     log::info!(
                                         "operation=desktop_clipboard_set stable_code=OK"
                                     );
@@ -2619,6 +2651,7 @@ async fn run_with_io<S, R, E>(
                         match clipboard.read_text() {
                             Ok(text) if screen::clipboard_payload_within_limit(&text) => {
                                 last_clipboard=Some(screen::clipboard_fingerprint(&text));
+                                last_clipboard_change = clipboard.change_count().ok().flatten();
                                 log::info!(
                                     "operation=desktop_clipboard_get stable_code=OK"
                                 );
@@ -2702,7 +2735,7 @@ async fn run_with_io<S, R, E>(
                                 }
                             }
                         }
-                        let result=inject(msg,&stream,&mut input,&authority,p);
+                let result=inject(msg,&stream,&mut input,&authority,p,caps.input_v2);
                         if result.is_ok() && !control_active {
                             control_active=true;
                             clipboard_active=true;
@@ -2846,9 +2879,13 @@ fn inject(
     input: &mut Option<InputController>,
     authority: &Arc<RemoteAccessAuthority>,
     principal: &RemotePrincipal,
+    input_v2: bool,
 ) -> DesktopResult<()> {
     let display = &stream.as_ref().ok_or("INVALID_REQUEST")?.display;
     let controller = ensure_controller(input, authority, principal)?;
+    if input_v2 {
+        controller.enable_input_v2();
+    }
     let result = match msg {
         ClientMessage::Pointer { display: d, u, v } if &d == display => {
             controller.pointer_move(display, u, v)
@@ -2874,11 +2911,7 @@ fn inject(
             if coordinate.is_some() && button_display.is_none() {
                 return Err("INVALID_REQUEST");
             }
-            if coordinate.is_some() {
-                controller.button_v2(display, button, down, coordinate, modifiers)
-            } else {
-                controller.button(display, button, down)
-            }
+            controller.button_v2(display, button, down, coordinate, modifiers)
         }
         ClientMessage::Click {
             display: d,
@@ -2910,8 +2943,8 @@ fn inject(
             code,
             down,
             modifiers,
-            physical: _,
-        } => controller.key(display, &code, down, modifiers),
+            physical,
+        } => controller.key_with_physical(display, &code, down, modifiers, physical),
         ClientMessage::Modifiers { modifiers } => controller.set_modifiers(display, modifiers),
         ClientMessage::Text { text } => controller.text(display, &text),
         _ => return Err("INVALID_REQUEST"),

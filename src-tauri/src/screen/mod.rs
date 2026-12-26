@@ -177,6 +177,20 @@ pub fn clipboard_fingerprint(text: &str) -> u64 {
 pub trait Clipboard: Send + Sync {
     fn read_text(&self) -> Result<String, ScreenError>;
     fn write_text(&self, text: &str) -> Result<(), ScreenError>;
+
+    /// Returns the native pasteboard generation when the backend exposes one.
+    /// Test/in-process backends may return `None`, in which case the transport
+    /// falls back to its bounded text fingerprint.
+    fn change_count(&self) -> Result<Option<i64>, ScreenError> {
+        Ok(None)
+    }
+
+    /// Automatic host-to-device sync has stricter privacy rules than an
+    /// explicit clipboard_get request. The system backend rejects concealed or
+    /// transient pasteboard items here, while `read_text` remains unrestricted.
+    fn read_text_for_sync(&self) -> Result<String, ScreenError> {
+        self.read_text()
+    }
 }
 
 /// Real host clipboard. macOS uses the application pasteboard directly so text
@@ -231,6 +245,68 @@ impl Clipboard for SystemClipboard {
             Err(ScreenError::Unsupported)
         }
     }
+
+    fn change_count(&self) -> Result<Option<i64>, ScreenError> {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::NSPasteboard;
+            Ok(Some(NSPasteboard::generalPasteboard().changeCount() as i64))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(ScreenError::Unsupported)
+        }
+    }
+
+    fn read_text_for_sync(&self) -> Result<String, ScreenError> {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::NSPasteboard;
+            let pasteboard = NSPasteboard::generalPasteboard();
+            if pasteboard_contains_private_type(&pasteboard) {
+                return Err(ScreenError::InputFailed(
+                    "clipboard content is private".into(),
+                ));
+            }
+            read_text_from_pasteboard(&pasteboard)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(ScreenError::Unsupported)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pasteboard_contains_private_type(pasteboard: &objc2_app_kit::NSPasteboard) -> bool {
+    use objc2_foundation::NSString;
+    let Some(types) = pasteboard.types() else {
+        return false;
+    };
+    let concealed = NSString::from_str("org.nspasteboard.ConcealedType");
+    let transient = NSString::from_str("org.nspasteboard.TransientType");
+    (0..types.count()).any(|index| {
+        let value = types.objectAtIndex(index);
+        value.isEqualToString(&concealed) || value.isEqualToString(&transient)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn read_text_from_pasteboard(
+    pasteboard: &objc2_app_kit::NSPasteboard,
+) -> Result<String, ScreenError> {
+    use objc2_app_kit::NSPasteboardTypeString;
+    // SAFETY: NSPasteboardTypeString is an immutable framework constant.
+    let Some(text) = pasteboard.stringForType(unsafe { NSPasteboardTypeString }) else {
+        return Err(ScreenError::InputFailed(
+            "clipboard text unavailable".into(),
+        ));
+    };
+    let text = text.to_string();
+    if !clipboard_payload_within_limit(&text) {
+        return Err(ScreenError::InputFailed("clipboard text too large".into()));
+    }
+    Ok(text)
 }
 
 /// macOS reports `CGDisplayBounds` in points, already rotated to the current
@@ -568,6 +644,40 @@ mod tests {
     fn system_clipboard_is_explicitly_unsupported_off_macos() {
         assert!(SystemClipboard.read_text().is_err());
         assert!(SystemClipboard.write_text("text").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unique_pasteboard_change_count_and_private_types_are_isolated() {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        use objc2_foundation::NSString;
+
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        pasteboard.clearContents();
+        let value = NSString::from_str("private test");
+        let before = pasteboard.changeCount();
+        assert!(pasteboard.setString_forType(&value, unsafe { NSPasteboardTypeString }));
+        assert!(!pasteboard_contains_private_type(&pasteboard));
+        assert!(pasteboard.changeCount() >= before);
+        assert_eq!(
+            read_text_from_pasteboard(&pasteboard).unwrap(),
+            "private test"
+        );
+
+        for private_name in [
+            "org.nspasteboard.ConcealedType",
+            "org.nspasteboard.TransientType",
+        ] {
+            let private_type = NSString::from_str(private_name);
+            assert!(pasteboard.setString_forType(&value, &private_type));
+            assert!(pasteboard_contains_private_type(&pasteboard));
+            // The explicit read helper intentionally remains unrestricted; the
+            // automatic-sync path applies the privacy predicate before calling it.
+            assert_eq!(
+                read_text_from_pasteboard(&pasteboard).unwrap(),
+                "private test"
+            );
+        }
     }
 
     #[test]

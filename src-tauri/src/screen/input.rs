@@ -4,7 +4,7 @@
 //! No input (including Enigo's automatic key cleanup) is emitted after disarm.
 
 use super::{list_displays, supported, DisplayInfo, ScreenError};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,8 +13,189 @@ const QUEUE_CAPACITY: usize = 64;
 const MAX_TEXT_BYTES: usize = 4096;
 const MAX_NATIVE_EVENTS: usize = 120;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
+const INPUT_LEASE: Duration = Duration::from_secs(10);
+const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
+// V2 click coordinates are normalized display coordinates, so 1% is a small
+// native double-click tolerance without making every point on the display equal.
+const DOUBLE_CLICK_DISTANCE: f64 = 0.01;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+fn input_lease_expired(last_activity: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_activity) >= INPUT_LEASE
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReleaseKind {
+    Modifier,
+    Button,
+    Key,
+}
+
+fn release_order(
+    modifiers: Modifiers,
+    button_count: usize,
+    key_count: usize,
+    modifiers_only: bool,
+) -> Vec<ReleaseKind> {
+    let modifier_count = [
+        modifiers.ctrl,
+        modifiers.alt,
+        modifiers.shift,
+        modifiers.meta,
+    ]
+    .into_iter()
+    .filter(|held| *held)
+    .count();
+    let mut order = vec![ReleaseKind::Modifier; modifier_count];
+    if !modifiers_only {
+        order.extend(std::iter::repeat_n(ReleaseKind::Button, button_count));
+        order.extend(std::iter::repeat_n(ReleaseKind::Key, key_count));
+    }
+    order
+}
+
+#[derive(Default)]
+struct HeldState {
+    modifiers: Modifiers,
+    buttons: HashSet<MouseButton>,
+    keys: HashSet<String>,
+    temporary_modifiers: HashMap<String, Modifiers>,
+    last_click: Option<ClickState>,
+}
+
+#[derive(Clone, Copy)]
+struct ClickState {
+    button: MouseButton,
+    coordinate: Option<(f64, f64)>,
+    at: Instant,
+    count: u8,
+}
+
+impl HeldState {
+    fn merge(&self, modifiers: Modifiers) -> Modifiers {
+        Modifiers {
+            ctrl: modifiers.ctrl || self.modifiers.ctrl,
+            alt: modifiers.alt || self.modifiers.alt,
+            shift: modifiers.shift || self.modifiers.shift,
+            meta: modifiers.meta || self.modifiers.meta,
+        }
+    }
+
+    fn click_count(
+        &mut self,
+        button: MouseButton,
+        coordinate: Option<(f64, f64)>,
+        requested: u8,
+        at: Instant,
+    ) -> u8 {
+        let count = if requested > 1 {
+            requested
+        } else if let Some(previous) = self.last_click {
+            let same_position = match (previous.coordinate, coordinate) {
+                (Some((x, y)), Some((u, v))) => {
+                    (x - u).abs() <= DOUBLE_CLICK_DISTANCE && (y - v).abs() <= DOUBLE_CLICK_DISTANCE
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            if previous.button == button
+                && at.saturating_duration_since(previous.at) <= DOUBLE_CLICK_INTERVAL
+                && same_position
+            {
+                (previous.count % 3) + 1
+            } else {
+                1
+            }
+        } else {
+            1
+        };
+        self.last_click = Some(ClickState {
+            button,
+            coordinate,
+            at,
+            count,
+        });
+        count
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MouseEventSpec {
+    event_type: u32,
+    button: u32,
+    click_count: u8,
+    flags: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScrollEventSpec {
+    units: u32,
+    wheel1: i32,
+    wheel2: i32,
+    wheel3: i32,
+    flags: u64,
+}
+
+fn mouse_event_spec(
+    button: MouseButton,
+    down: bool,
+    click_count: u8,
+    modifiers: Modifiers,
+) -> MouseEventSpec {
+    MouseEventSpec {
+        event_type: match (button, down) {
+            (MouseButton::Left, true) => 1,
+            (MouseButton::Left, false) => 2,
+            (MouseButton::Right, true) => 3,
+            (MouseButton::Right, false) => 4,
+            (MouseButton::Middle, true) => 25,
+            (MouseButton::Middle, false) => 26,
+        },
+        button: match button {
+            MouseButton::Left => 0,
+            MouseButton::Right => 1,
+            MouseButton::Middle => 2,
+        },
+        click_count,
+        flags: modifier_flags(modifiers),
+    }
+}
+
+fn scroll_event_spec(dx: i32, dy: i32, pixel: bool, modifiers: Modifiers) -> ScrollEventSpec {
+    ScrollEventSpec {
+        units: if pixel { 0 } else { 1 },
+        wheel1: -dy,
+        wheel2: -dx,
+        wheel3: 0,
+        flags: modifier_flags(modifiers),
+    }
+}
+
+fn modifier_flags(modifiers: Modifiers) -> u64 {
+    (modifiers.ctrl as u64) << 18
+        | (modifiers.shift as u64) << 17
+        | (modifiers.alt as u64) << 19
+        | (modifiers.meta as u64) << 20
+}
+
+fn click_sequence(count: u8) -> Result<Vec<(bool, u8)>, ScreenError> {
+    if !(1..=3).contains(&count) {
+        return Err(failed("click count must be between 1 and 3"));
+    }
+    Ok((0..usize::from(count) * 2)
+        .map(|event| (event % 2 == 0, (event / 2 + 1) as u8))
+        .collect())
+}
+
+fn merge_modifiers(message: Modifiers, held: Modifiers) -> Modifiers {
+    Modifiers {
+        ctrl: message.ctrl || held.ctrl,
+        alt: message.alt || held.alt,
+        shift: message.shift || held.shift,
+        meta: message.meta || held.meta,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MouseButton {
     Left,
@@ -64,6 +245,7 @@ impl Limiter {
 #[derive(Default)]
 struct Gate {
     armed: bool,
+    revoking: bool,
     generation: u64,
     limiter: Limiter,
     queues: Vec<Weak<Queue>>,
@@ -71,7 +253,7 @@ struct Gate {
 
 impl Gate {
     fn check(&self, generation: u64) -> Result<(), ScreenError> {
-        if self.armed && self.generation == generation {
+        if self.armed && !self.revoking && self.generation == generation {
             Ok(())
         } else {
             Err(failed(
@@ -82,11 +264,23 @@ impl Gate {
 
     fn disarm(&mut self) {
         self.armed = false;
+        self.revoking = false;
         self.generation = self.generation.wrapping_add(1);
         for queue in self.queues.drain(..).filter_map(|q| q.upgrade()) {
             queue.stop();
         }
         // Do not reset the limiter: kill/rearm cannot bypass the global budget.
+    }
+
+    fn begin_revoke(&mut self) -> Vec<Arc<Queue>> {
+        self.revoking = true;
+        self.queues.drain(..).filter_map(|q| q.upgrade()).collect()
+    }
+
+    fn finish_revoke(&mut self) {
+        self.armed = false;
+        self.revoking = false;
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -103,7 +297,20 @@ fn revoke_generation(generation: u64, queue: &Queue) {
         .unwrap_or_else(|e| e.into_inner())
         .stopped;
     if gate.generation == generation && !stopped {
-        gate.disarm();
+        let queues = gate.begin_revoke();
+        drop(gate);
+        for other_queue in queues {
+            // The failing worker has already released its own held state on
+            // this stack. Waiting on this queue would wait for itself forever.
+            if !std::ptr::eq(other_queue.as_ref(), queue) {
+                other_queue.release(true, false);
+            }
+        }
+        queue.stop();
+        global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish_revoke();
     }
 }
 
@@ -121,12 +328,23 @@ fn audit(operation: &'static str, start: Instant, result: &Result<(), ScreenErro
 
 /// Synchronous revocation barrier. Once this returns, no old-generation native
 /// call can start. Queued work is discarded and waiting workers are awakened.
-/// Cleanup deliberately does not release keys/buttons through the OS: that too
-/// would be input after revocation. The host should tell the user to release any
-/// held physical modifiers/buttons when stopping a drag or held key.
+/// Cleanup releases only state owned by the controller while the gate is held,
+/// then invalidates the generation. Every revocation path releases only keys and
+/// buttons owned by this controller, including `kill_switch`; physical input
+/// held by the user is never touched.
 pub fn kill_switch() {
     let start = Instant::now();
-    global().lock().unwrap_or_else(|e| e.into_inner()).disarm();
+    let queues = {
+        let mut gate = global().lock().unwrap_or_else(|e| e.into_inner());
+        gate.begin_revoke()
+    };
+    for queue in queues {
+        queue.release(true, false);
+    }
+    global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .finish_revoke();
     audit("desktop_input_kill_switch", start, &Ok(()));
 }
 
@@ -201,10 +419,12 @@ enum Action {
     ButtonV2(MouseButton, bool, Option<(f64, f64)>, Modifiers),
     ClickV2(MouseButton, u8, Option<(f64, f64)>, Modifiers),
     ScrollV2(i32, i32, bool, Modifiers),
-    Key(String, bool, Modifiers),
+    Key(String, bool, Modifiers, bool),
     Modifiers {
-        pressed: Modifiers,
-        released: Modifiers,
+        target: Modifiers,
+    },
+    ReleaseHeld {
+        modifiers_only: bool,
     },
     Text(String),
     #[cfg(target_os = "macos")]
@@ -265,6 +485,7 @@ impl Request {
             Action::ScrollV2(..) => "desktop_input_scroll",
             Action::Key(..) => "desktop_input_key",
             Action::Modifiers { .. } => "desktop_input_modifiers",
+            Action::ReleaseHeld { .. } => "desktop_input_release",
             Action::Text(..) => "desktop_input_text",
             #[cfg(target_os = "macos")]
             Action::SystemKey(..) => "desktop_system_key",
@@ -278,15 +499,26 @@ impl Request {
 struct Pending {
     stopped: bool,
     requests: VecDeque<Request>,
+    release_requested: bool,
+    release_stop: bool,
+    release_modifiers_only: bool,
+    release_completed: bool,
+    worker_alive: bool,
 }
 
 #[derive(Default)]
 struct Queue {
     pending: Mutex<Pending>,
     wake: Condvar,
+    input_v2: std::sync::atomic::AtomicBool,
 }
 
 impl Queue {
+    fn set_input_v2(&self, enabled: bool) {
+        self.input_v2
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
     fn stop(&self) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.stopped = true;
@@ -294,10 +526,95 @@ impl Queue {
         self.wake.notify_all();
     }
 
+    /// Ask the native worker to release its owned state without passing through
+    /// access checks, the display lookup, or the rate limiter. `stop` makes the
+    /// release a synchronous revocation barrier; a flush keeps the controller
+    /// alive and only discards queued work.
+    fn release(&self, stop: bool, modifiers_only: bool) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if !pending.worker_alive {
+            if stop {
+                pending.stopped = true;
+                pending.requests.clear();
+            }
+            return;
+        }
+        if !pending.release_requested {
+            pending.release_modifiers_only = modifiers_only;
+        } else {
+            pending.release_modifiers_only &= modifiers_only;
+        }
+        pending.release_requested = true;
+        pending.release_stop |= stop;
+        pending.release_completed = false;
+        self.wake.notify_all();
+        while pending.worker_alive && !pending.release_completed {
+            pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+        }
+        if stop {
+            pending.stopped = true;
+            pending.requests.clear();
+            self.wake.notify_all();
+        }
+    }
+
+    fn next_interruptible(&self) -> QueueWait {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if pending.stopped {
+                return QueueWait::Stopped;
+            }
+            if pending.release_requested {
+                let request = (pending.release_stop, pending.release_modifiers_only);
+                pending.release_requested = false;
+                pending.release_stop = false;
+                pending.release_modifiers_only = false;
+                return QueueWait::Release(request.0, request.1);
+            }
+            if let Some(request) = pending.requests.pop_front() {
+                return QueueWait::Request(request);
+            }
+            pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn pending_release(&self) -> Option<(bool, bool)> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending
+            .release_requested
+            .then_some((pending.release_stop, pending.release_modifiers_only))
+    }
+
+    fn complete_release(&self, stop: bool) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.release_completed = true;
+        if stop {
+            pending.stopped = true;
+            pending.requests.clear();
+        }
+        self.wake.notify_all();
+    }
+
+    fn worker_started(&self) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.stopped {
+            return false;
+        }
+        pending.worker_alive = true;
+        true
+    }
+
+    fn worker_finished(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.worker_alive = false;
+        self.wake.notify_all();
+    }
+
     /// Drops queued requests while keeping the worker and controller token
     /// alive. Used when the live display changes: old-display input must not
     /// execute against the new stream, but control consent stays active.
     fn flush(&self) {
+        self.release(false, false);
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.requests.clear();
     }
@@ -361,6 +678,46 @@ impl Queue {
             pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
         }
     }
+
+    fn next_timeout(&self, timeout: Duration) -> QueueWait {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if pending.stopped {
+                return QueueWait::Stopped;
+            }
+            if pending.release_requested {
+                let request = (pending.release_stop, pending.release_modifiers_only);
+                pending.release_requested = false;
+                pending.release_stop = false;
+                pending.release_modifiers_only = false;
+                return QueueWait::Release(request.0, request.1);
+            }
+            if let Some(request) = pending.requests.pop_front() {
+                return QueueWait::Request(request);
+            }
+            let (next, result) = self
+                .wake
+                .wait_timeout(pending, timeout)
+                .unwrap_or_else(|e| e.into_inner());
+            pending = next;
+            if result.timed_out() {
+                return QueueWait::Timeout;
+            }
+        }
+    }
+}
+
+enum QueueWait {
+    Request(Request),
+    Release(bool, bool),
+    Timeout,
+    Stopped,
+}
+
+impl QueueWait {
+    fn from_queue(queue: &Queue, timeout: Duration) -> Self {
+        queue.next_timeout(timeout)
+    }
 }
 
 pub struct InputController {
@@ -372,7 +729,6 @@ pub struct InputController {
     worker: Option<JoinHandle<()>>,
     token: Arc<ControllerToken>,
     last_pointer: Mutex<Option<(String, f64, f64)>>,
-    held_modifiers: Mutex<Modifiers>,
 }
 
 impl InputController {
@@ -425,7 +781,6 @@ impl InputController {
                 worker: Some(worker),
                 token,
                 last_pointer: Mutex::new(None),
-                held_modifiers: Mutex::new(Modifiers::default()),
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -508,39 +863,38 @@ impl InputController {
         down: bool,
         modifiers: Modifiers,
     ) -> Result<(), ScreenError> {
+        self.key_with_physical(display, key, down, modifiers, false)
+    }
+
+    pub fn key_with_physical(
+        &self,
+        display: &str,
+        key: &str,
+        down: bool,
+        modifiers: Modifiers,
+        physical: bool,
+    ) -> Result<(), ScreenError> {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         native::parse_key(key)?;
         if key.len() > 32 || key.is_empty() {
             return Err(failed("unknown key"));
         }
-        self.enqueue(display, Action::Key(key.to_owned(), down, modifiers))
+        self.enqueue(
+            display,
+            Action::Key(key.to_owned(), down, modifiers, physical),
+        )
     }
 
     pub fn set_modifiers(&self, display: &str, modifiers: Modifiers) -> Result<(), ScreenError> {
-        let mut held = self
-            .held_modifiers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let pressed = Modifiers {
-            ctrl: modifiers.ctrl && !held.ctrl,
-            alt: modifiers.alt && !held.alt,
-            shift: modifiers.shift && !held.shift,
-            meta: modifiers.meta && !held.meta,
-        };
-        let released = Modifiers {
-            ctrl: held.ctrl && !modifiers.ctrl,
-            alt: held.alt && !modifiers.alt,
-            shift: held.shift && !modifiers.shift,
-            meta: held.meta && !modifiers.meta,
-        };
-        if pressed == Modifiers::default() && released == Modifiers::default() {
-            return Ok(());
-        }
-        let result = self.enqueue(display, Action::Modifiers { pressed, released });
-        if result.is_ok() {
-            *held = modifiers;
-        }
-        result
+        self.enqueue(display, Action::Modifiers { target: modifiers })
+    }
+
+    pub fn release_held(&self, display: &str, modifiers_only: bool) -> Result<(), ScreenError> {
+        self.enqueue(display, Action::ReleaseHeld { modifiers_only })
+    }
+
+    pub(crate) fn enable_input_v2(&self) {
+        self.queue.set_input_v2(true);
     }
 
     pub fn button_v2(
@@ -636,8 +990,7 @@ impl InputController {
     /// Synchronous, controller-local barrier: flush queued work without revoking
     /// other devices or the host's consent generation.
     pub fn invalidate(&self) {
-        let _gate = global().lock().unwrap_or_else(|e| e.into_inner());
-        self.queue.stop();
+        self.queue.release(true, false);
         self.token.invalidate();
     }
 
@@ -709,7 +1062,6 @@ impl InputController {
             worker: None,
             token: token.clone(),
             last_pointer: Mutex::new(None),
-            held_modifiers: Mutex::new(Modifiers::default()),
         };
         (controller, InputTestProbe { queue, token })
     }
@@ -840,7 +1192,7 @@ mod native {
 
     #[cfg(target_os = "macos")]
     mod macos_events {
-        use super::{failed, Modifiers, MouseButton};
+        use super::{failed, mouse_event_spec, scroll_event_spec, Modifiers, MouseButton};
         use crate::screen::ScreenError;
         use std::ffi::c_void;
 
@@ -853,12 +1205,13 @@ mod native {
                 y: f64,
                 button: u32,
             ) -> *const c_void;
-            fn CGEventCreateScrollWheelEvent(
+            fn CGEventCreateScrollWheelEvent2(
                 source: *const c_void,
                 units: u32,
                 wheel_count: u32,
                 dy: i32,
                 dx: i32,
+                dz: i32,
             ) -> *const c_void;
             fn CGEventSetFlags(event: *const c_void, flags: u64);
             fn CGEventSetIntegerValueField(event: *const c_void, field: u32, value: i64);
@@ -867,21 +1220,6 @@ mod native {
         #[link(name = "CoreFoundation", kind = "framework")]
         extern "C" {
             fn CFRelease(value: *const c_void);
-        }
-
-        fn flags(modifiers: Modifiers) -> u64 {
-            (modifiers.ctrl as u64) << 18
-                | (modifiers.shift as u64) << 17
-                | (modifiers.alt as u64) << 19
-                | (modifiers.meta as u64) << 20
-        }
-
-        fn button_code(button: MouseButton) -> u32 {
-            match button {
-                MouseButton::Left => 0,
-                MouseButton::Right => 1,
-                MouseButton::Middle => 2,
-            }
         }
 
         pub(super) fn mouse(
@@ -897,16 +1235,23 @@ mod native {
             unsafe {
                 let event = CGEventCreateMouseEvent(
                     std::ptr::null(),
-                    if down { 1 } else { 2 },
+                    mouse_event_spec(button, down, click_count, modifiers).event_type,
                     f64::from(x),
                     f64::from(y),
-                    button_code(button),
+                    mouse_event_spec(button, down, click_count, modifiers).button,
                 );
                 if event.is_null() {
                     return Err(failed("native desktop input failed"));
                 }
-                CGEventSetFlags(event, flags(modifiers));
-                CGEventSetIntegerValueField(event, 1, i64::from(click_count));
+                CGEventSetFlags(
+                    event,
+                    mouse_event_spec(button, down, click_count, modifiers).flags,
+                );
+                CGEventSetIntegerValueField(
+                    event,
+                    1,
+                    i64::from(mouse_event_spec(button, down, click_count, modifiers).click_count),
+                );
                 CGEventPost(0, event);
                 CFRelease(event);
             }
@@ -922,12 +1267,19 @@ mod native {
             // SAFETY: CoreGraphics owns the event until CFRelease; deltas are
             // bounded before reaching this helper.
             unsafe {
-                let event =
-                    CGEventCreateScrollWheelEvent(std::ptr::null(), u32::from(pixel), 2, dy, dx);
+                let spec = scroll_event_spec(dx, dy, pixel, modifiers);
+                let event = CGEventCreateScrollWheelEvent2(
+                    std::ptr::null(),
+                    spec.units,
+                    3,
+                    spec.wheel1,
+                    spec.wheel2,
+                    spec.wheel3,
+                );
                 if event.is_null() {
                     return Err(failed("native desktop input failed"));
                 }
-                CGEventSetFlags(event, flags(modifiers));
+                CGEventSetFlags(event, spec.flags);
                 CGEventPost(0, event);
                 CFRelease(event);
             }
@@ -1084,6 +1436,122 @@ mod native {
         }
     }
 
+    fn emit_with_temporary_modifiers(
+        enigo: &mut Enigo,
+        queue: &Queue,
+        snapshot: &Mutex<Vec<DisplayInfo>>,
+        generation: u64,
+        request: &Request,
+        held: &HeldState,
+        modifiers: Modifiers,
+        action: impl FnOnce(&mut Enigo) -> Result<(), ScreenError>,
+    ) -> Result<(), ScreenError> {
+        let temporary = Modifiers {
+            ctrl: modifiers.ctrl && !held.modifiers.ctrl,
+            alt: modifiers.alt && !held.modifiers.alt,
+            shift: modifiers.shift && !held.modifiers.shift,
+            meta: modifiers.meta && !held.modifiers.meta,
+        };
+        let keys = [
+            (temporary.ctrl, Key::Control),
+            (temporary.alt, Key::Alt),
+            (temporary.shift, Key::Shift),
+            (temporary.meta, Key::Meta),
+        ];
+        for (enabled, key) in keys {
+            if enabled {
+                emit(queue, snapshot, generation, request, 1, || {
+                    enigo
+                        .key(key, Direction::Press)
+                        .map_err(|_| failed("native desktop input failed"))
+                })?;
+            }
+        }
+        let result = action(enigo);
+        let mut release_error = None;
+        for (enabled, key) in keys.into_iter().rev() {
+            if enabled {
+                let release = emit(queue, snapshot, generation, request, 1, || {
+                    enigo
+                        .key(key, Direction::Release)
+                        .map_err(|_| failed("native desktop input failed"))
+                });
+                if let Err(error) = release {
+                    release_error.get_or_insert(error);
+                }
+            }
+        }
+        result.and_then(|()| release_error.map_or(Ok(()), Err))
+    }
+
+    /// Releases only keys/buttons tracked in `held`. This deliberately bypasses
+    /// Gate, access, display validation, and the event limiter: revocation must
+    /// finish cleanup before the gate is made invalid, even when permissions or
+    /// the display have already disappeared.
+    fn release_owned(
+        enigo: &mut Enigo,
+        held: &mut HeldState,
+        modifiers_only: bool,
+    ) -> Result<(), ScreenError> {
+        let mut first_error = None;
+        let temporary = held.temporary_modifiers.values().fold(
+            Modifiers::default(),
+            |mut merged, modifiers| {
+                merged.ctrl |= modifiers.ctrl;
+                merged.alt |= modifiers.alt;
+                merged.shift |= modifiers.shift;
+                merged.meta |= modifiers.meta;
+                merged
+            },
+        );
+        let modifiers = [
+            (held.modifiers.ctrl || temporary.ctrl, Key::Control),
+            (held.modifiers.alt || temporary.alt, Key::Alt),
+            (held.modifiers.shift || temporary.shift, Key::Shift),
+            (held.modifiers.meta || temporary.meta, Key::Meta),
+        ];
+        for (enabled, modifier) in modifiers.into_iter().rev() {
+            if enabled {
+                if enigo.key(modifier, Direction::Release).is_ok() {
+                    match modifier {
+                        Key::Control => held.modifiers.ctrl = false,
+                        Key::Alt => held.modifiers.alt = false,
+                        Key::Shift => held.modifiers.shift = false,
+                        Key::Meta => held.modifiers.meta = false,
+                        _ => {}
+                    }
+                } else if first_error.is_none() {
+                    first_error = Some(failed("native desktop input failed"));
+                }
+            }
+        }
+        held.modifiers = Modifiers::default();
+        held.temporary_modifiers.clear();
+        if !modifiers_only {
+            let buttons: Vec<_> = held.buttons.iter().copied().collect();
+            for value in buttons {
+                if enigo.button(button(value), Direction::Release).is_ok() {
+                    held.buttons.remove(&value);
+                } else if first_error.is_none() {
+                    first_error = Some(failed("native desktop input failed"));
+                }
+            }
+            let keys: Vec<_> = held.keys.iter().cloned().collect();
+            for value in keys {
+                match parse_key(&value) {
+                    Ok(key) if enigo.key(key, Direction::Release).is_ok() => {
+                        held.keys.remove(&value);
+                    }
+                    _ if first_error.is_none() => {
+                        first_error = Some(failed("native desktop input failed"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
     // Reserve a conservative upper bound per Enigo call, including Unicode's
     // two UTF-16 down/up pairs on Windows. Clicks are explicitly split instead
     // of using native click batching. The budget is shared by ALL controllers.
@@ -1132,6 +1600,9 @@ mod native {
             if pending.stopped {
                 return Err(failed("input worker stopped"));
             }
+            if pending.release_requested {
+                return Err(failed("desktop input release requested"));
+            }
             let _ = queue
                 .wake
                 .wait_timeout(pending, delay)
@@ -1145,6 +1616,7 @@ mod native {
         snapshot: &Mutex<Vec<DisplayInfo>>,
         generation: u64,
         request: &Request,
+        held: &mut HeldState,
     ) -> Result<(), ScreenError> {
         let mut send = |cost, call: &mut dyn FnMut(&mut Enigo) -> enigo::InputResult<()>| {
             emit(queue, snapshot, generation, request, cost, || {
@@ -1166,15 +1638,46 @@ mod native {
                 send(1, &mut |e| e.button(button(*value), direction(*down)))
             }
             Action::ButtonV2(value, down, coordinate, modifiers) => {
+                let merged = held.merge(*modifiers);
                 #[cfg(target_os = "macos")]
                 if let Some((u, v)) = coordinate {
                     let display = cached_display(snapshot, &request.display)?;
                     let (x, y) = coordinates(&display, *u, *v)?;
-                    return emit(queue, snapshot, generation, request, 1, || {
-                        macos_events::mouse(*value, *down, x, y, 1, *modifiers)
+                    let result = emit(queue, snapshot, generation, request, 1, || {
+                        macos_events::mouse(*value, *down, x, y, 1, merged)
                     });
+                    if result.is_ok() {
+                        if *down {
+                            held.buttons.insert(*value);
+                        } else {
+                            held.buttons.remove(value);
+                        }
+                    }
+                    return result;
                 }
-                send(1, &mut |e| e.button(button(*value), direction(*down)))
+                let result = emit_with_temporary_modifiers(
+                    enigo,
+                    queue,
+                    snapshot,
+                    generation,
+                    request,
+                    held,
+                    merged,
+                    |e| {
+                        emit(queue, snapshot, generation, request, 1, || {
+                            e.button(button(*value), direction(*down))
+                                .map_err(|_| failed("native desktop input failed"))
+                        })
+                    },
+                );
+                if result.is_ok() {
+                    if *down {
+                        held.buttons.insert(*value);
+                    } else {
+                        held.buttons.remove(value);
+                    }
+                }
+                result
             }
             Action::Click(value, count) => {
                 for down in click_directions(*count)? {
@@ -1183,21 +1686,37 @@ mod native {
                 Ok(())
             }
             Action::ClickV2(value, count, coordinate, modifiers) => {
+                let merged = held.merge(*modifiers);
+                let effective_count = held.click_count(*value, *coordinate, *count, request.start);
                 #[cfg(target_os = "macos")]
                 if let Some((u, v)) = coordinate {
                     let display = cached_display(snapshot, &request.display)?;
                     let (x, y) = coordinates(&display, *u, *v)?;
-                    for down in click_directions(*count)? {
+                    for (down, click_count) in click_sequence(effective_count)? {
                         emit(queue, snapshot, generation, request, 1, || {
-                            macos_events::mouse(*value, down, x, y, *count, *modifiers)
+                            macos_events::mouse(*value, down, x, y, click_count, merged)
                         })?;
                     }
                     return Ok(());
                 }
-                for down in click_directions(*count)? {
-                    send(1, &mut |e| e.button(button(*value), direction(down)))?;
-                }
-                Ok(())
+                emit_with_temporary_modifiers(
+                    enigo,
+                    queue,
+                    snapshot,
+                    generation,
+                    request,
+                    held,
+                    merged,
+                    |e| {
+                        for (down, _) in click_sequence(effective_count)? {
+                            emit(queue, snapshot, generation, request, 1, || {
+                                e.button(button(*value), direction(down))
+                                    .map_err(|_| failed("native desktop input failed"))
+                            })?;
+                        }
+                        Ok(())
+                    },
+                )
             }
             Action::Scroll(dx, dy) => {
                 if *dx != 0 {
@@ -1209,10 +1728,11 @@ mod native {
                 Ok(())
             }
             Action::ScrollV2(dx, dy, pixel, modifiers) => {
+                let merged = held.merge(*modifiers);
                 #[cfg(target_os = "macos")]
                 {
                     return emit(queue, snapshot, generation, request, 1, || {
-                        macos_events::scroll(*dx, *dy, *pixel, *modifiers)
+                        macos_events::scroll(*dx, *dy, *pixel, merged)
                     });
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -1226,33 +1746,82 @@ mod native {
                     Ok(())
                 }
             }
-            Action::Modifiers { pressed, released } => {
-                let modifiers = [
-                    (pressed.ctrl, released.ctrl, Key::Control),
-                    (pressed.alt, released.alt, Key::Alt),
-                    (pressed.shift, released.shift, Key::Shift),
-                    (pressed.meta, released.meta, Key::Meta),
+            Action::Modifiers { target } => {
+                let previous = held.modifiers;
+                let transitions = [
+                    (Key::Control, previous.ctrl, target.ctrl),
+                    (Key::Alt, previous.alt, target.alt),
+                    (Key::Shift, previous.shift, target.shift),
+                    (Key::Meta, previous.meta, target.meta),
                 ];
-                for (down, up, modifier) in modifiers {
-                    if down {
+                for (modifier, was_down, should_down) in transitions {
+                    if !was_down && should_down {
                         send(1, &mut |e| e.key(modifier, Direction::Press))?;
+                        match modifier {
+                            Key::Control => held.modifiers.ctrl = true,
+                            Key::Alt => held.modifiers.alt = true,
+                            Key::Shift => held.modifiers.shift = true,
+                            Key::Meta => held.modifiers.meta = true,
+                            _ => {}
+                        }
                     }
-                    if up {
+                }
+                for (modifier, was_down, should_down) in transitions.into_iter().rev() {
+                    if was_down && !should_down {
                         send(1, &mut |e| e.key(modifier, Direction::Release))?;
+                        match modifier {
+                            Key::Control => held.modifiers.ctrl = false,
+                            Key::Alt => held.modifiers.alt = false,
+                            Key::Shift => held.modifiers.shift = false,
+                            Key::Meta => held.modifiers.meta = false,
+                            _ => {}
+                        }
                     }
                 }
                 Ok(())
             }
-            Action::Key(value, down, modifiers) => {
+            Action::ReleaseHeld { modifiers_only } => {
+                let modifiers = held.modifiers;
+                let modifier_keys = [
+                    (modifiers.ctrl, Key::Control),
+                    (modifiers.alt, Key::Alt),
+                    (modifiers.shift, Key::Shift),
+                    (modifiers.meta, Key::Meta),
+                ];
+                for (enabled, modifier) in modifier_keys.into_iter().rev() {
+                    if enabled {
+                        send(1, &mut |e| e.key(modifier, Direction::Release))?;
+                    }
+                }
+                held.modifiers = Modifiers::default();
+                if !*modifiers_only {
+                    let buttons: Vec<_> = held.buttons.iter().copied().collect();
+                    for button_value in buttons {
+                        send(1, &mut |e| {
+                            e.button(button(button_value), Direction::Release)
+                        })?;
+                        held.buttons.remove(&button_value);
+                    }
+                    let keys: Vec<_> = held.keys.iter().cloned().collect();
+                    for value in keys {
+                        let key = parse_key(&value)?;
+                        send(1, &mut |e| e.key(key, Direction::Release))?;
+                        held.keys.remove(&value);
+                    }
+                }
+                Ok(())
+            }
+            Action::Key(value, down, modifiers, physical) => {
                 let key = parse_key(value)?;
                 // macOS: enigo resolves `Key::Unicode` through TIS/TSM keyboard
                 // layout APIs, which assert the main dispatch queue (SIGTRAP on
                 // macOS 27 from this worker thread). Never hand it a Unicode key.
+                let merged = held.merge(*modifiers);
                 #[cfg(target_os = "macos")]
                 let key = match macos_key_plan(
                     key,
-                    modifiers.shift,
-                    modifiers.ctrl || modifiers.alt || modifiers.meta,
+                    merged.shift,
+                    *physical || merged.ctrl || merged.alt || merged.meta,
                 ) {
                     MacKeyPlan::Key(key) => key,
                     MacKeyPlan::Text(c) => {
@@ -1267,25 +1836,56 @@ mod native {
                     }
                     MacKeyPlan::Unsupported => return Err(failed("unsupported shortcut key")),
                 };
-                let modifiers = [
-                    (modifiers.ctrl, Key::Control),
-                    (modifiers.alt, Key::Alt),
-                    (modifiers.shift, Key::Shift),
-                    (modifiers.meta, Key::Meta),
-                ];
-                for (enabled, modifier) in modifiers {
-                    if enabled && modifier != key {
-                        send(1, &mut |e| e.key(modifier, Direction::Press))?;
+                let temporary = if *down && !*physical {
+                    Modifiers {
+                        ctrl: modifiers.ctrl && !held.modifiers.ctrl,
+                        alt: modifiers.alt && !held.modifiers.alt,
+                        shift: modifiers.shift && !held.modifiers.shift,
+                        meta: modifiers.meta && !held.modifiers.meta,
                     }
+                } else if !*down && !*physical {
+                    held.temporary_modifiers
+                        .get(value)
+                        .copied()
+                        .unwrap_or(Modifiers::default())
+                } else {
+                    Modifiers::default()
+                };
+                let modifier_keys = [
+                    (temporary.ctrl, Key::Control),
+                    (temporary.alt, Key::Alt),
+                    (temporary.shift, Key::Shift),
+                    (temporary.meta, Key::Meta),
+                ];
+                if *down && !*physical {
+                    // Keep temporary modifiers held between the key edges. The
+                    // release edge emits the main key first, then releases only
+                    // these temporary modifiers (never the session-held ones).
+                    for (enabled, modifier) in modifier_keys {
+                        if enabled && modifier != key {
+                            send(1, &mut |e| e.key(modifier, Direction::Press))?;
+                        }
+                    }
+                    held.temporary_modifiers.insert(value.clone(), temporary);
                 }
                 send(
                     if matches!(key, Key::Unicode(_)) { 4 } else { 1 },
                     &mut |e| e.key(key, direction(*down)),
                 )?;
-                for (enabled, modifier) in modifiers.into_iter().rev() {
-                    if enabled && modifier != key {
-                        send(1, &mut |e| e.key(modifier, Direction::Release))?;
+                if *physical {
+                    if *down {
+                        held.keys.insert(value.clone());
+                    } else {
+                        held.keys.remove(value);
                     }
+                }
+                if !*down && !*physical {
+                    for (enabled, modifier) in modifier_keys.into_iter().rev() {
+                        if enabled && modifier != key {
+                            send(1, &mut |e| e.key(modifier, Direction::Release))?;
+                        }
+                    }
+                    held.temporary_modifiers.remove(value);
                 }
                 Ok(())
             }
@@ -1352,27 +1952,95 @@ mod native {
                 return;
             }
         };
-        if ready.send(Ok(())).is_err() {
-            queue.stop();
+        if !queue.worker_started() {
+            let _ = ready.send(Err(failed("desktop input worker stopped")));
             return;
         }
-        while let Some(mut request) = queue.next() {
-            let result = execute(&mut enigo, &queue, &snapshot, generation, &request);
+        if ready.send(Ok(())).is_err() {
+            queue.stop();
+            queue.worker_finished();
+            return;
+        }
+        let mut held = HeldState::default();
+        let mut last_activity = Instant::now();
+        loop {
+            let next = if queue.input_v2.load(std::sync::atomic::Ordering::Acquire)
+                && (!held.modifiers.eq(&Modifiers::default())
+                    || !held.buttons.is_empty()
+                    || !held.keys.is_empty()
+                    || !held.temporary_modifiers.is_empty())
+            {
+                QueueWait::from_queue(&queue, INPUT_LEASE.saturating_sub(last_activity.elapsed()))
+            } else {
+                queue.next_interruptible()
+            };
+            let mut request = match next {
+                QueueWait::Request(request) => request,
+                QueueWait::Release(stop, modifiers_only) => {
+                    let result = release_owned(&mut enigo, &mut held, modifiers_only);
+                    audit("desktop_input_release", Instant::now(), &result);
+                    queue.complete_release(stop);
+                    if stop {
+                        queue.worker_finished();
+                        return;
+                    }
+                    if result.is_err() {
+                        revoke_generation(generation, &queue);
+                        queue.worker_finished();
+                        return;
+                    }
+                    last_activity = Instant::now();
+                    continue;
+                }
+                QueueWait::Timeout => {
+                    let result = release_owned(&mut enigo, &mut held, false);
+                    audit("desktop_input_release", Instant::now(), &result);
+                    if result.is_err() {
+                        log::warn!("operation=desktop_input_release stable_code=INPUT_FAILED");
+                    }
+                    last_activity = Instant::now();
+                    continue;
+                }
+                QueueWait::Stopped => break,
+            };
+            last_activity = Instant::now();
+            let result = execute(
+                &mut enigo, &queue, &snapshot, generation, &request, &mut held,
+            );
             audit(request.operation(), request.start, &result);
             if let Some(reply) = request.reply.take() {
                 // Expected OS/focus denial is an action result, not a global
                 // kill switch. The next action still runs all admission checks.
                 let _ = reply.send(result);
             } else if result.is_err() {
+                let release_result = release_owned(&mut enigo, &mut held, false);
+                if let Some((stop, modifiers_only)) = queue.pending_release() {
+                    let pending_result = release_owned(&mut enigo, &mut held, modifiers_only);
+                    queue.complete_release(stop);
+                    if pending_result.is_err() {
+                        log::warn!("operation=desktop_input_release stable_code=INPUT_FAILED");
+                    }
+                    if stop {
+                        request.token.invalidate();
+                        queue.worker_finished();
+                        return;
+                    }
+                }
+                request.token.invalidate();
                 revoke_generation(generation, &queue);
+                if release_result.is_err() {
+                    log::warn!("operation=desktop_input_release stable_code=INPUT_FAILED");
+                }
+                queue.worker_finished();
                 return;
             }
         }
+        queue.worker_finished();
     }
 }
 
 #[cfg(test)]
-mod tests {
+mod v2_tests {
     use super::*;
 
     fn display() -> DisplayInfo {
@@ -1386,6 +2054,159 @@ mod tests {
             origin_y: 0,
             is_primary: true,
         }
+    }
+
+    #[test]
+    fn v2_mouse_event_specs_preserve_buttons_counts_and_modifiers() {
+        let modifiers = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            mouse_event_spec(MouseButton::Right, true, 1, modifiers),
+            MouseEventSpec {
+                event_type: 3,
+                button: 1,
+                click_count: 1,
+                flags: 1 << 19
+            }
+        );
+        assert_eq!(
+            mouse_event_spec(MouseButton::Right, false, 1, modifiers).event_type,
+            4
+        );
+        assert_eq!(
+            mouse_event_spec(MouseButton::Middle, true, 2, modifiers).button,
+            2
+        );
+    }
+
+    #[test]
+    fn v2_scroll_event_specs_use_event2_axes_units_and_direction() {
+        let spec = scroll_event_spec(
+            7,
+            30,
+            true,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(spec.units, 0);
+        assert_eq!((spec.wheel1, spec.wheel2, spec.wheel3), (-30, -7, 0));
+        assert_eq!(spec.flags, 1 << 17);
+        assert_eq!(
+            scroll_event_spec(7, 30, false, Modifiers::default()).units,
+            1
+        );
+    }
+
+    #[test]
+    fn v2_click_sequence_increments_click_count_per_press_release_pair() {
+        assert_eq!(
+            click_sequence(2).unwrap(),
+            vec![(true, 1), (false, 1), (true, 2), (false, 2)]
+        );
+    }
+
+    #[test]
+    fn v2_click_count_uses_button_time_and_distance() {
+        let start = Instant::now();
+        let mut held = HeldState::default();
+        assert_eq!(
+            held.click_count(MouseButton::Left, Some((0.5, 0.5)), 1, start),
+            1
+        );
+        assert_eq!(
+            held.click_count(
+                MouseButton::Left,
+                Some((0.505, 0.505)),
+                1,
+                start + Duration::from_millis(400)
+            ),
+            2
+        );
+        assert_eq!(
+            held.click_count(
+                MouseButton::Right,
+                Some((0.505, 0.505)),
+                1,
+                start + Duration::from_millis(450)
+            ),
+            1
+        );
+        assert_eq!(
+            held.click_count(
+                MouseButton::Left,
+                Some((0.505, 0.505)),
+                1,
+                start + Duration::from_millis(950)
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn v2_lease_clock_and_release_recorder_are_deterministic() {
+        let start = Instant::now();
+        assert!(!input_lease_expired(
+            start,
+            start + INPUT_LEASE - Duration::from_nanos(1)
+        ));
+        assert!(input_lease_expired(start, start + INPUT_LEASE));
+        assert_eq!(
+            release_order(
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                2,
+                1,
+                false
+            ),
+            vec![
+                ReleaseKind::Modifier,
+                ReleaseKind::Modifier,
+                ReleaseKind::Button,
+                ReleaseKind::Button,
+                ReleaseKind::Key
+            ]
+        );
+        assert_eq!(
+            release_order(
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                2,
+                1,
+                true
+            ),
+            vec![ReleaseKind::Modifier]
+        );
+    }
+
+    #[test]
+    fn v2_modifier_flags_are_union_of_message_and_held_state() {
+        let merged = merge_modifiers(
+            Modifiers {
+                alt: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(
+            merged,
+            Modifiers {
+                alt: true,
+                shift: true,
+                ..Modifiers::default()
+            }
+        );
     }
 
     // Regression: enigo's `Key::Unicode` path calls TIS/TSM off the main
@@ -1522,7 +2343,6 @@ mod tests {
             worker: None,
             token: Arc::new(ControllerToken::new(None)),
             last_pointer: Mutex::new(None),
-            held_modifiers: Mutex::new(Modifiers::default()),
         };
         for count in [0, 4, u8::MAX] {
             assert!(controller

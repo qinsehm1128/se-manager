@@ -354,6 +354,15 @@ async fn next_json(socket: &mut TestSocket) -> Value {
     }
 }
 
+async fn next_json_matching(socket: &mut TestSocket, predicate: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let value = next_json(socket).await;
+        if predicate(&value) {
+            return value;
+        }
+    }
+}
+
 async fn write_json(socket: &mut TestSocket, value: Value) {
     socket
         .send(WsMessage::Text(value.to_string().into()))
@@ -405,7 +414,9 @@ async fn v1_ws_caps_intersection_actions_and_connection_reset() {
 
     write_json(&mut socket, json!({"type":"desktop_unlock","requestId":ID,"lockRevision":1,"password":"sensitive-fixture"})).await;
     assert_eq!(
-        next_json(&mut socket).await,
+        next_json_matching(&mut socket, |value| value["type"]
+            == "desktop_action_result")
+        .await,
         json!({"type":"desktop_action_result","requestId":ID,
         "action":"desktop_unlock","ok":false,"code":"UNLOCK_OS_DENIED"})
     );
@@ -420,7 +431,7 @@ async fn v1_ws_caps_intersection_actions_and_connection_reset() {
     let mut new_connection = connect_stream(addr, &paired.device_token).await;
     write_json(&mut new_connection, visibility).await;
     assert_eq!(
-        next_json(&mut new_connection).await["code"],
+        next_json_matching(&mut new_connection, |value| value["code"].is_string()).await["code"],
         "INVALID_REQUEST"
     );
     server.abort();
@@ -737,6 +748,7 @@ async fn stream_start_negotiates_the_frozen_meta() {
 struct MockClipboard {
     text: Arc<std::sync::Mutex<String>>,
     writes: Arc<std::sync::atomic::AtomicUsize>,
+    change_count: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl MockClipboard {
@@ -744,11 +756,14 @@ impl MockClipboard {
         Self {
             text: Arc::new(std::sync::Mutex::new(text.to_owned())),
             writes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            change_count: Arc::new(std::sync::atomic::AtomicI64::new(1)),
         }
     }
 
     fn set(&self, text: &str) {
         *self.text.lock().unwrap() = text.to_owned();
+        self.change_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn text(&self) -> String {
@@ -770,6 +785,12 @@ impl screen::Clipboard for MockClipboard {
         self.writes
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
+    }
+
+    fn change_count(&self) -> Result<Option<i64>, screen::ScreenError> {
+        Ok(Some(
+            self.change_count.load(std::sync::atomic::Ordering::SeqCst),
+        ))
     }
 }
 
