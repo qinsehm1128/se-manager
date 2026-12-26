@@ -198,7 +198,14 @@ enum Action {
     Button(MouseButton, bool),
     Click(MouseButton, u8),
     Scroll(i32, i32),
+    ButtonV2(MouseButton, bool, Option<(f64, f64)>, Modifiers),
+    ClickV2(MouseButton, u8, Option<(f64, f64)>, Modifiers),
+    ScrollV2(i32, i32, bool, Modifiers),
     Key(String, bool, Modifiers),
+    Modifiers {
+        pressed: Modifiers,
+        released: Modifiers,
+    },
     Text(String),
     #[cfg(target_os = "macos")]
     SystemKey(super::macos_actions::SystemKey),
@@ -253,7 +260,11 @@ impl Request {
             Action::Button(..) => "desktop_input_button",
             Action::Click(..) => "desktop_input_click",
             Action::Scroll(..) => "desktop_input_scroll",
+            Action::ButtonV2(..) => "desktop_input_button",
+            Action::ClickV2(..) => "desktop_input_click",
+            Action::ScrollV2(..) => "desktop_input_scroll",
             Action::Key(..) => "desktop_input_key",
+            Action::Modifiers { .. } => "desktop_input_modifiers",
             Action::Text(..) => "desktop_input_text",
             #[cfg(target_os = "macos")]
             Action::SystemKey(..) => "desktop_system_key",
@@ -310,6 +321,26 @@ impl Queue {
                 }
             }
         }
+        if let Action::ScrollV2(dx, dy, pixel, modifiers) = request.action {
+            if let Some(last) = pending.requests.back_mut() {
+                if last.display == request.display {
+                    if let Action::ScrollV2(last_dx, last_dy, last_pixel, last_modifiers) =
+                        &mut last.action
+                    {
+                        if *last_pixel == pixel && *last_modifiers == modifiers {
+                            let next_dx = i64::from(*last_dx) + i64::from(dx);
+                            let next_dy = i64::from(*last_dy) + i64::from(dy);
+                            if next_dx.unsigned_abs() <= 4000 && next_dy.unsigned_abs() <= 4000 {
+                                *last_dx = next_dx as i32;
+                                *last_dy = next_dy as i32;
+                                self.wake.notify_one();
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if pending.requests.len() >= QUEUE_CAPACITY {
             return Err(failed("desktop input queue full"));
         }
@@ -340,6 +371,8 @@ pub struct InputController {
     generation: u64,
     worker: Option<JoinHandle<()>>,
     token: Arc<ControllerToken>,
+    last_pointer: Mutex<Option<(String, f64, f64)>>,
+    held_modifiers: Mutex<Modifiers>,
 }
 
 impl InputController {
@@ -391,6 +424,8 @@ impl InputController {
                 generation,
                 worker: Some(worker),
                 token,
+                last_pointer: Mutex::new(None),
+                held_modifiers: Mutex::new(Modifiers::default()),
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -435,7 +470,12 @@ impl InputController {
     pub fn pointer_move(&self, display: &str, u: f64, v: f64) -> Result<(), ScreenError> {
         let info = resolve_display(&self.snapshot, display)?;
         coordinates(&info, u, v)?;
-        self.enqueue(display, Action::Pointer(u, v))
+        let result = self.enqueue(display, Action::Pointer(u, v));
+        if result.is_ok() {
+            *self.last_pointer.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((display.to_owned(), u, v));
+        }
+        result
     }
 
     pub fn button(
@@ -474,6 +514,96 @@ impl InputController {
             return Err(failed("unknown key"));
         }
         self.enqueue(display, Action::Key(key.to_owned(), down, modifiers))
+    }
+
+    pub fn set_modifiers(&self, display: &str, modifiers: Modifiers) -> Result<(), ScreenError> {
+        let mut held = self
+            .held_modifiers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pressed = Modifiers {
+            ctrl: modifiers.ctrl && !held.ctrl,
+            alt: modifiers.alt && !held.alt,
+            shift: modifiers.shift && !held.shift,
+            meta: modifiers.meta && !held.meta,
+        };
+        let released = Modifiers {
+            ctrl: held.ctrl && !modifiers.ctrl,
+            alt: held.alt && !modifiers.alt,
+            shift: held.shift && !modifiers.shift,
+            meta: held.meta && !modifiers.meta,
+        };
+        if pressed == Modifiers::default() && released == Modifiers::default() {
+            return Ok(());
+        }
+        let result = self.enqueue(display, Action::Modifiers { pressed, released });
+        if result.is_ok() {
+            *held = modifiers;
+        }
+        result
+    }
+
+    pub fn button_v2(
+        &self,
+        display: &str,
+        button: MouseButton,
+        down: bool,
+        coordinate: Option<(f64, f64)>,
+        modifiers: Modifiers,
+    ) -> Result<(), ScreenError> {
+        let coordinate = self.recent_pointer(display, coordinate)?;
+        self.enqueue(
+            display,
+            Action::ButtonV2(button, down, coordinate, modifiers),
+        )
+    }
+
+    pub fn click_v2(
+        &self,
+        display: &str,
+        button: MouseButton,
+        count: u8,
+        coordinate: Option<(f64, f64)>,
+        modifiers: Modifiers,
+    ) -> Result<(), ScreenError> {
+        let _ = click_directions(count)?;
+        let coordinate = self.recent_pointer(display, coordinate)?;
+        self.enqueue(
+            display,
+            Action::ClickV2(button, count, coordinate, modifiers),
+        )
+    }
+
+    pub fn scroll_v2(
+        &self,
+        display: &str,
+        dx: i32,
+        dy: i32,
+        pixel: bool,
+        modifiers: Modifiers,
+    ) -> Result<(), ScreenError> {
+        if dx.unsigned_abs() > 4000 || dy.unsigned_abs() > 4000 {
+            return Err(failed("scroll delta out of range"));
+        }
+        self.enqueue(display, Action::ScrollV2(dx, dy, pixel, modifiers))
+    }
+
+    fn recent_pointer(
+        &self,
+        display: &str,
+        coordinate: Option<(f64, f64)>,
+    ) -> Result<Option<(f64, f64)>, ScreenError> {
+        let coordinate = coordinate.or_else(|| {
+            self.last_pointer.lock().ok().and_then(|last| {
+                last.as_ref()
+                    .filter(|(id, _, _)| id == display)
+                    .map(|(_, u, v)| (*u, *v))
+            })
+        });
+        if let Some((u, v)) = coordinate {
+            coordinates(&resolve_display(&self.snapshot, display)?, u, v)?;
+        }
+        Ok(coordinate)
     }
 
     #[cfg(target_os = "macos")]
@@ -578,6 +708,8 @@ impl InputController {
             generation: 0,
             worker: None,
             token: token.clone(),
+            last_pointer: Mutex::new(None),
+            held_modifiers: Mutex::new(Modifiers::default()),
         };
         (controller, InputTestProbe { queue, token })
     }
@@ -705,6 +837,103 @@ fn map_coordinates(
 mod native {
     use super::*;
     use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+
+    #[cfg(target_os = "macos")]
+    mod macos_events {
+        use super::{failed, Modifiers, MouseButton};
+        use crate::screen::ScreenError;
+        use std::ffi::c_void;
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGEventCreateMouseEvent(
+                source: *const c_void,
+                event_type: u32,
+                x: f64,
+                y: f64,
+                button: u32,
+            ) -> *const c_void;
+            fn CGEventCreateScrollWheelEvent(
+                source: *const c_void,
+                units: u32,
+                wheel_count: u32,
+                dy: i32,
+                dx: i32,
+            ) -> *const c_void;
+            fn CGEventSetFlags(event: *const c_void, flags: u64);
+            fn CGEventSetIntegerValueField(event: *const c_void, field: u32, value: i64);
+            fn CGEventPost(tap: u32, event: *const c_void);
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFRelease(value: *const c_void);
+        }
+
+        fn flags(modifiers: Modifiers) -> u64 {
+            (modifiers.ctrl as u64) << 18
+                | (modifiers.shift as u64) << 17
+                | (modifiers.alt as u64) << 19
+                | (modifiers.meta as u64) << 20
+        }
+
+        fn button_code(button: MouseButton) -> u32 {
+            match button {
+                MouseButton::Left => 0,
+                MouseButton::Right => 1,
+                MouseButton::Middle => 2,
+            }
+        }
+
+        pub(super) fn mouse(
+            button: MouseButton,
+            down: bool,
+            x: i32,
+            y: i32,
+            click_count: u8,
+            modifiers: Modifiers,
+        ) -> Result<(), ScreenError> {
+            // SAFETY: CoreGraphics owns the event until CFRelease; all arguments
+            // are plain validated coordinates and enum-derived constants.
+            unsafe {
+                let event = CGEventCreateMouseEvent(
+                    std::ptr::null(),
+                    if down { 1 } else { 2 },
+                    f64::from(x),
+                    f64::from(y),
+                    button_code(button),
+                );
+                if event.is_null() {
+                    return Err(failed("native desktop input failed"));
+                }
+                CGEventSetFlags(event, flags(modifiers));
+                CGEventSetIntegerValueField(event, 1, i64::from(click_count));
+                CGEventPost(0, event);
+                CFRelease(event);
+            }
+            Ok(())
+        }
+
+        pub(super) fn scroll(
+            dx: i32,
+            dy: i32,
+            pixel: bool,
+            modifiers: Modifiers,
+        ) -> Result<(), ScreenError> {
+            // SAFETY: CoreGraphics owns the event until CFRelease; deltas are
+            // bounded before reaching this helper.
+            unsafe {
+                let event =
+                    CGEventCreateScrollWheelEvent(std::ptr::null(), u32::from(pixel), 2, dy, dx);
+                if event.is_null() {
+                    return Err(failed("native desktop input failed"));
+                }
+                CGEventSetFlags(event, flags(modifiers));
+                CGEventPost(0, event);
+                CFRelease(event);
+            }
+            Ok(())
+        }
+    }
 
     pub(super) fn parse_key(value: &str) -> Result<Key, ScreenError> {
         let key = match value {
@@ -936,7 +1165,35 @@ mod native {
             Action::Button(value, down) => {
                 send(1, &mut |e| e.button(button(*value), direction(*down)))
             }
+            Action::ButtonV2(value, down, coordinate, modifiers) => {
+                #[cfg(target_os = "macos")]
+                if let Some((u, v)) = coordinate {
+                    let display = cached_display(snapshot, &request.display)?;
+                    let (x, y) = coordinates(&display, *u, *v)?;
+                    return emit(queue, snapshot, generation, request, 1, || {
+                        macos_events::mouse(*value, *down, x, y, 1, *modifiers)
+                    });
+                }
+                send(1, &mut |e| e.button(button(*value), direction(*down)))
+            }
             Action::Click(value, count) => {
+                for down in click_directions(*count)? {
+                    send(1, &mut |e| e.button(button(*value), direction(down)))?;
+                }
+                Ok(())
+            }
+            Action::ClickV2(value, count, coordinate, modifiers) => {
+                #[cfg(target_os = "macos")]
+                if let Some((u, v)) = coordinate {
+                    let display = cached_display(snapshot, &request.display)?;
+                    let (x, y) = coordinates(&display, *u, *v)?;
+                    for down in click_directions(*count)? {
+                        emit(queue, snapshot, generation, request, 1, || {
+                            macos_events::mouse(*value, down, x, y, *count, *modifiers)
+                        })?;
+                    }
+                    return Ok(());
+                }
                 for down in click_directions(*count)? {
                     send(1, &mut |e| e.button(button(*value), direction(down)))?;
                 }
@@ -948,6 +1205,41 @@ mod native {
                 }
                 if *dy != 0 {
                     send(1, &mut |e| e.scroll(*dy, Axis::Vertical))?;
+                }
+                Ok(())
+            }
+            Action::ScrollV2(dx, dy, pixel, modifiers) => {
+                #[cfg(target_os = "macos")]
+                {
+                    return emit(queue, snapshot, generation, request, 1, || {
+                        macos_events::scroll(*dx, *dy, *pixel, *modifiers)
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if *dx != 0 {
+                        send(1, &mut |e| e.scroll(*dx, Axis::Horizontal))?;
+                    }
+                    if *dy != 0 {
+                        send(1, &mut |e| e.scroll(*dy, Axis::Vertical))?;
+                    }
+                    Ok(())
+                }
+            }
+            Action::Modifiers { pressed, released } => {
+                let modifiers = [
+                    (pressed.ctrl, released.ctrl, Key::Control),
+                    (pressed.alt, released.alt, Key::Alt),
+                    (pressed.shift, released.shift, Key::Shift),
+                    (pressed.meta, released.meta, Key::Meta),
+                ];
+                for (down, up, modifier) in modifiers {
+                    if down {
+                        send(1, &mut |e| e.key(modifier, Direction::Press))?;
+                    }
+                    if up {
+                        send(1, &mut |e| e.key(modifier, Direction::Release))?;
+                    }
                 }
                 Ok(())
             }
@@ -1229,6 +1521,8 @@ mod tests {
             generation: 0,
             worker: None,
             token: Arc::new(ControllerToken::new(None)),
+            last_pointer: Mutex::new(None),
+            held_modifiers: Mutex::new(Modifiers::default()),
         };
         for count in [0, 4, u8::MAX] {
             assert!(controller

@@ -179,26 +179,28 @@ pub trait Clipboard: Send + Sync {
     fn write_text(&self, text: &str) -> Result<(), ScreenError>;
 }
 
-/// Real host clipboard. macOS shells out to `pbpaste`/`pbcopy` because both are
-/// TCC-free, available on every supported macOS version, and cannot leave a
-/// dangling NSPasteboard owner. No other platform is supported today.
+/// Real host clipboard. macOS uses the application pasteboard directly so text
+/// remains UTF-8 regardless of the GUI process locale. No other platform is
+/// supported today.
 pub struct SystemClipboard;
 
 impl Clipboard for SystemClipboard {
     fn read_text(&self) -> Result<String, ScreenError> {
         #[cfg(target_os = "macos")]
         {
-            let output = std::process::Command::new("pbpaste")
-                .output()
-                .map_err(|error| ScreenError::InputFailed(format!("clipboard read: {error}")))?;
-            if !output.status.success() {
-                return Err(ScreenError::InputFailed("clipboard read failed".into()));
-            }
-            if output.stdout.len() > MAX_CLIPBOARD_BYTES {
+            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+            let pasteboard = NSPasteboard::generalPasteboard();
+            // SAFETY: NSPasteboardTypeString is an immutable framework constant.
+            let Some(text) = pasteboard.stringForType(unsafe { NSPasteboardTypeString }) else {
+                return Err(ScreenError::InputFailed(
+                    "clipboard text unavailable".into(),
+                ));
+            };
+            let text = text.to_string();
+            if !clipboard_payload_within_limit(&text) {
                 return Err(ScreenError::InputFailed("clipboard text too large".into()));
             }
-            String::from_utf8(output.stdout)
-                .map_err(|_| ScreenError::InputFailed("clipboard text is not utf-8".into()))
+            Ok(text)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -209,26 +211,19 @@ impl Clipboard for SystemClipboard {
     fn write_text(&self, text: &str) -> Result<(), ScreenError> {
         #[cfg(target_os = "macos")]
         {
-            use std::io::Write;
             if !clipboard_payload_within_limit(text) {
                 return Err(ScreenError::InputFailed("clipboard text too large".into()));
             }
-            let mut child = std::process::Command::new("pbcopy")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|error| ScreenError::InputFailed(format!("clipboard write: {error}")))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(text.as_bytes()).map_err(|error| {
-                    ScreenError::InputFailed(format!("clipboard write: {error}"))
-                })?;
+            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+            let pasteboard = NSPasteboard::generalPasteboard();
+            pasteboard.clearContents();
+            let value = objc2_foundation::NSString::from_str(text);
+            // SAFETY: NSPasteboardTypeString is an immutable framework constant.
+            if pasteboard.setString_forType(&value, unsafe { NSPasteboardTypeString }) {
+                Ok(())
+            } else {
+                Err(ScreenError::InputFailed("clipboard write failed".into()))
             }
-            let status = child
-                .wait()
-                .map_err(|error| ScreenError::InputFailed(format!("clipboard write: {error}")))?;
-            if !status.success() {
-                return Err(ScreenError::InputFailed("clipboard write failed".into()));
-            }
-            Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {

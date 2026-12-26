@@ -34,6 +34,10 @@ pub(crate) struct Capabilities {
     /// the *relayed* path instead of the reliable stream. Off by default so
     /// existing clients keep `relayed_video_uses_the_reliable_stream`.
     pub relay_video_datagram: bool,
+    /// V2 pointer, modifier and pixel-scroll input messages. This is offered
+    /// only by a macOS host with active screen control consent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub input_v2: bool,
 }
 
 impl Capabilities {
@@ -76,6 +80,7 @@ impl Capabilities {
                 Vec::new()
             },
             relay_video_datagram: datagrams && self.relay_video_datagram && offered.relay_video_datagram,
+            input_v2: self.input_v2 && offered.input_v2,
         }
     }
 

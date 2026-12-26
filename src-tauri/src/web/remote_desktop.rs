@@ -567,21 +567,44 @@ enum ClientMessage {
     Button {
         button: MouseButton,
         down: bool,
+        #[serde(default)]
+        display: Option<String>,
+        #[serde(default)]
+        u: Option<f64>,
+        #[serde(default)]
+        v: Option<f64>,
+        #[serde(default)]
+        modifiers: Modifiers,
     },
     Click {
         display: String,
         button: MouseButton,
         count: u8,
+        #[serde(default)]
+        u: Option<f64>,
+        #[serde(default)]
+        v: Option<f64>,
+        #[serde(default)]
+        modifiers: Modifiers,
     },
     Scroll {
         display: String,
         dx: i32,
         dy: i32,
+        #[serde(default)]
+        unit: Option<ScrollUnit>,
+        #[serde(default)]
+        modifiers: Modifiers,
     },
     Key {
         code: String,
         down: bool,
         #[serde(default)]
+        modifiers: Modifiers,
+        #[serde(default)]
+        physical: bool,
+    },
+    Modifiers {
         modifiers: Modifiers,
     },
     Text {
@@ -651,6 +674,13 @@ fn discard_password<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
 enum ServerMessage {
     ClipboardSync { text: String },
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ScrollUnit {
+    Wheel,
+    Pixel,
+}
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthPayload {
@@ -682,7 +712,34 @@ impl ClientMessage {
                 | Self::Text { .. }
                 | Self::ClipboardSet { .. }
                 | Self::ClipboardGet
+                | Self::Modifiers { .. }
         )
+    }
+
+    fn requires_input_v2(&self) -> bool {
+        match self {
+            Self::Button {
+                display,
+                u,
+                v,
+                modifiers,
+                ..
+            } => {
+                display.is_some()
+                    || u.is_some()
+                    || v.is_some()
+                    || *modifiers != Modifiers::default()
+            }
+            Self::Click {
+                u, v, modifiers, ..
+            } => u.is_some() || v.is_some() || *modifiers != Modifiers::default(),
+            Self::Scroll {
+                unit, modifiers, ..
+            } => unit.is_some() || *modifiers != Modifiers::default(),
+            Self::Key { physical, .. } => *physical,
+            Self::Modifiers { .. } => true,
+            _ => false,
+        }
     }
 }
 
@@ -1234,6 +1291,7 @@ fn offered_caps(
         visibility_pause: true,
         // `unlock` is never offered; the intersection forces it false anyway.
         unlock: false,
+        input_v2: control,
         // GF(2^8) dual-redundancy FEC V2 and relay-path video datagrams are
         // offered to every client; the intersection only keeps them when the
         // client also declares them, so legacy clients are unaffected.
@@ -2138,8 +2196,8 @@ async fn run_with_io<S, R, E>(
                             "desktop_clipboard_read_failed stable_code={}",
                             error.code()
                         );
-                        // Stop polling until the client explicitly re-enables.
-                        clipboard_active = false;
+                        // A transient pasteboard failure must not permanently
+                        // disable automatic synchronization.
                     }
                 }
             }
@@ -2186,6 +2244,10 @@ async fn run_with_io<S, R, E>(
                     continue;
                 }
                 if !negotiated && msg.versioned_action() {
+                    if !send_error(&tx, "INVALID_REQUEST") { break; }
+                    continue;
+                }
+                if msg.requires_input_v2() && (!negotiated || !caps.input_v2) {
                     if !send_error(&tx, "INVALID_REQUEST") { break; }
                     continue;
                 }
@@ -2791,20 +2853,66 @@ fn inject(
         ClientMessage::Pointer { display: d, u, v } if &d == display => {
             controller.pointer_move(display, u, v)
         }
-        ClientMessage::Button { button, down } => controller.button(display, button, down),
+        ClientMessage::Button {
+            button,
+            down,
+            display: button_display,
+            u,
+            v,
+            modifiers,
+        } => {
+            if button_display
+                .as_deref()
+                .is_some_and(|value| value != display)
+            {
+                return Err("INVALID_REQUEST");
+            }
+            let coordinate = u.zip(v);
+            if u.is_some() != v.is_some() {
+                return Err("INVALID_REQUEST");
+            }
+            if coordinate.is_some() && button_display.is_none() {
+                return Err("INVALID_REQUEST");
+            }
+            if coordinate.is_some() {
+                controller.button_v2(display, button, down, coordinate, modifiers)
+            } else {
+                controller.button(display, button, down)
+            }
+        }
         ClientMessage::Click {
             display: d,
             button,
             count,
-        } if &d == display => controller.click(display, &button, count),
-        ClientMessage::Scroll { display: d, dx, dy } if &d == display => {
-            controller.scroll(display, dx, dy)
+            u,
+            v,
+            modifiers,
+        } if &d == display => {
+            if u.is_some() != v.is_some() {
+                return Err("INVALID_REQUEST");
+            }
+            controller.click_v2(display, button, count, u.zip(v), modifiers)
+        }
+        ClientMessage::Scroll {
+            display: d,
+            dx,
+            dy,
+            unit,
+            modifiers,
+        } if &d == display => {
+            if unit.is_some() || modifiers != Modifiers::default() {
+                controller.scroll_v2(display, dx, dy, unit == Some(ScrollUnit::Pixel), modifiers)
+            } else {
+                controller.scroll(display, dx, dy)
+            }
         }
         ClientMessage::Key {
             code,
             down,
             modifiers,
+            physical: _,
         } => controller.key(display, &code, down, modifiers),
+        ClientMessage::Modifiers { modifiers } => controller.set_modifiers(display, modifiers),
         ClientMessage::Text { text } => controller.text(display, &text),
         _ => return Err("INVALID_REQUEST"),
     };
