@@ -64,8 +64,9 @@ function clearPendingPlanTimer(): void {
   }
 }
 
+/** The backend can still settle these plans, including a failed one it retries. */
 function isUnfinishedPlan(plan: PendingUpdatePlan | null): boolean {
-  return plan?.status === 'prepared' || plan?.status === 'reconciling'
+  return plan?.status === 'prepared' || plan?.status === 'reconciling' || plan?.status === 'failed'
 }
 
 function getPeriodicDelayMs(): number {
@@ -90,6 +91,11 @@ export interface UpdaterStoreState {
    * fetched yet. Lets the UI say "preparing" rather than "0%".
    */
   isPreparingDownload: boolean
+  /**
+   * An install is running, or it finished and the app is about to exit. Stays
+   * true after success because this window remains open during exit cleanup.
+   */
+  isInstalling: boolean
   error: string | null
   lastChecked: Date | null
   autoUpdateEnabled: boolean
@@ -137,7 +143,7 @@ async function installDownloadedUpdate(
   const { downloaded } = get()
   if (!downloaded) return
 
-  set({ error: null })
+  set({ error: null, isInstalling: true })
 
   try {
     const result = force
@@ -145,6 +151,7 @@ async function installDownloadedUpdate(
       : await tauriInstallAndRestart()
     if (!result.success) {
       set({
+        isInstalling: false,
         error:
           result.error ??
           runtimeT('shell', 'updates.errors.installFailed', 'Failed to install update')
@@ -155,7 +162,7 @@ async function installDownloadedUpdate(
       err instanceof Error
         ? err.message
         : runtimeT('shell', 'updates.errors.installFailed', 'Failed to install update')
-    set({ error: errorMessage })
+    set({ error: errorMessage, isInstalling: false })
   }
 }
 
@@ -173,6 +180,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   isChecking: false,
   isDownloading: false,
   isPreparingDownload: false,
+  isInstalling: false,
   error: null,
   lastChecked: null,
   autoUpdateEnabled: true,
@@ -195,6 +203,13 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     try {
       const activeTerminals = hasActiveTerminalSessions()
       set({ hasActiveTerminals: activeTerminals })
+
+      // The saved-plan warning offers "check again", so re-read the plan first:
+      // the backend may have settled it since it was shown.
+      if (get().pendingUpdatePlan) {
+        const plan = await loadPendingUpdatePlan()
+        if (plan.success) set({ pendingUpdatePlan: plan.data })
+      }
 
       const updateInfo = await tauriCheckForUpdates(updateChannel)
       const checkedAt = new Date()

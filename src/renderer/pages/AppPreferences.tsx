@@ -832,7 +832,7 @@ function UpdatesSettingsSection(): React.JSX.Element {
   const setAutoUpdateEnabled = useUpdaterStore((state) => state.setAutoUpdateEnabled)
   const setUpdateChannel = useUpdaterStore((state) => state.setUpdateChannel)
 
-  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false)
+  const isInstallingUpdate = useUpdaterStore((state) => state.isInstalling)
   const pendingUpdate = presentPendingUpdate(pendingUpdatePlan, translateUpdateCopy)
   // The two ways to install are shown from the moment an update is found, not
   // only once it is downloaded: the choice is the point of the section. Both
@@ -858,12 +858,7 @@ function UpdatesSettingsSection(): React.JSX.Element {
     })
     if (!confirmed) return
 
-    setIsInstallingUpdate(true)
-    try {
-      await installAndRestart()
-    } finally {
-      setIsInstallingUpdate(false)
-    }
+    await installAndRestart()
   }
 
   const handleForceInstallAndRestart = async (): Promise<void> => {
@@ -901,12 +896,7 @@ function UpdatesSettingsSection(): React.JSX.Element {
     })
     if (!confirmed) return
 
-    setIsInstallingUpdate(true)
-    try {
-      await forceInstallAndRestart()
-    } finally {
-      setIsInstallingUpdate(false)
-    }
+    await forceInstallAndRestart()
   }
 
   const formatLastChecked = (date: Date | null): string => {
