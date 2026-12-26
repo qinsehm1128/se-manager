@@ -1878,6 +1878,17 @@ pub struct PtyManager {
     launch_evidence: Arc<parking_lot::Mutex<HashMap<String, (String, Vec<String>)>>>,
 }
 
+/// Opens one PTY at a time: concurrent `openpty` calls on macOS can fail with a
+/// meaningless errno, for example when several terminals are restored at once.
+#[cfg(not(target_os = "windows"))]
+fn open_pty(size: PtySize) -> Result<portable_pty::PtyPair, String> {
+    static OPENING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _opening = OPENING.lock();
+    portable_pty::native_pty_system()
+        .openpty(size)
+        .map_err(|e| format!("Failed to open PTY: {e}"))
+}
+
 impl PtyManager {
     /// Create a new PtyManager
     pub fn new(
@@ -2710,9 +2721,8 @@ impl PtyManager {
         // On non-Windows, use portable-pty as before
         #[cfg(not(target_os = "windows"))]
         {
-            use portable_pty::{native_pty_system, CommandBuilder};
+            use portable_pty::CommandBuilder;
 
-            let pty_system = native_pty_system();
             let pty_size = PtySize {
                 rows,
                 cols,
@@ -2720,9 +2730,7 @@ impl PtyManager {
                 pixel_height: 0,
             };
 
-            let pty_pair = pty_system
-                .openpty(pty_size)
-                .map_err(|e| format!("Failed to open PTY: {}", e))?;
+            let pty_pair = open_pty(pty_size)?;
 
             let integration =
                 crate::shell_integration::prepare(&shell_path, options.program.is_none(), &mut env)
