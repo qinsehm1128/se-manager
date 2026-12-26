@@ -23,22 +23,22 @@ pub mod cli_session_api;
 pub mod config;
 pub mod conversation_api;
 pub mod conversation_lifecycle_api;
-#[path = "../db_browser.rs"]
-pub mod db_browser;
 pub mod desktop_files_api;
 pub mod devices;
 pub mod devices_api;
+pub mod editor_workspaces_api;
 #[path = "../document_preview.rs"]
 pub mod document_preview;
-pub mod editor_workspaces_api;
 #[path = "../file_preview.rs"]
 pub mod file_preview;
-pub mod fs_api;
-#[path = "../lsp.rs"]
-pub mod lsp;
-pub mod memory_index_api;
+#[path = "../db_browser.rs"]
+pub mod db_browser;
 #[path = "../procs.rs"]
 pub mod procs;
+#[path = "../lsp.rs"]
+pub mod lsp;
+pub mod fs_api;
+pub mod memory_index_api;
 // Rust 1.95 diagnoses three legacy callback adapters inside this pre-existing
 // module. TASK-004 cannot rewrite that non-owned file, so keep the allowance
 // scoped to `git_api` rather than weakening the crate-wide lint gate.
