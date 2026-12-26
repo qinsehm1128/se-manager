@@ -2646,7 +2646,7 @@ mod tests {
             .get_mut("enabled")
             .unwrap()
             .default = ConfigValue::Boolean(true);
-        let path = root.path().join("upgrade.dylib");
+        let path = root.path().join(format!("upgrade.{}", loader::extension()));
         loader::register_fixture(&path, updated, fixture_api());
         host.reload(ReloadRequest {
             id: "test.upgrade".into(),
@@ -2785,7 +2785,9 @@ mod tests {
         let mut changed = manifest("test.same-schema", &[], &[]);
         changed.version = "2.0.0".into();
         changed.contributes.commands.clear();
-        let path = root.path().join("same_schema.dylib");
+        let path = root
+            .path()
+            .join(format!("same_schema.{}", loader::extension()));
         loader::register_fixture(&path, changed, fixture_api());
         host.reload(ReloadRequest {
             id: "test.same-schema".into(),

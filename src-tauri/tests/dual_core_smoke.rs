@@ -84,6 +84,11 @@ async fn packaged_binary_runs_both_cores_and_second_process_adopts() {
     // cargo builds `se-terminal-core` beside `se-manager`, as the bundle ships
     // them: the launcher must run the lean executable, the ACP Core the app's.
     let command_of = |pid: u32| {
+        // Linux `ps` reports a name cut to 15 characters, without its path.
+        if cfg!(target_os = "linux") {
+            let executable = std::fs::read_link(format!("/proc/{pid}/exe")).expect("core exe");
+            return executable.to_string_lossy().into_owned();
+        }
         let output = std::process::Command::new("ps")
             .args(["-o", "comm=", "-p", &pid.to_string()])
             .output()

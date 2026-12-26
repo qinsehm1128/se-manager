@@ -512,8 +512,11 @@ mod tests {
     #[test]
     fn chooses_only_current_platform_and_rejects_ambiguous_artifacts() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("plugin.so"), b"wrong platform").unwrap();
-        fs::write(root.path().join("plugin.dll"), b"wrong platform").unwrap();
+        for other in ["so", "dll", "dylib"] {
+            if other != crate::loader::extension() {
+                fs::write(root.path().join(format!("plugin.{other}")), b"wrong").unwrap();
+            }
+        }
         let current = root
             .path()
             .join(format!("first.{}", crate::loader::extension()));
@@ -606,7 +609,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first, directory_fingerprint(root.path()).unwrap());
-        fs::write(&artifact, b"two").unwrap();
+        // Another length: Linux can give two quick writes the same mtime.
+        fs::write(&artifact, b"three").unwrap();
         assert_ne!(first, directory_fingerprint(root.path()).unwrap());
     }
 }

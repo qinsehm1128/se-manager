@@ -512,8 +512,22 @@ fn export_macro_rejects_abort_profile_in_downstream_crate() {
         .parent()
         .unwrap()
         .to_path_buf();
-    let library = std::fs::read_dir(&deps)
-        .unwrap()
+    // Newer Cargo gives each build unit its own `<package>/<hash>/out` directory
+    // instead of one shared `deps`.
+    let mut folders = vec![deps.clone()];
+    if deps.ends_with("out") {
+        let units = deps.ancestors().nth(2).unwrap();
+        folders.extend(
+            std::fs::read_dir(units)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|unit| unit.path().join("out")),
+        );
+    }
+    let library = folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten()
         .filter_map(Result::ok)
         .filter(|entry| {
             let name = entry.file_name();
