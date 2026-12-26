@@ -1127,6 +1127,12 @@ fn route_client_output_frame(slot: &mut StreamSlot, frame: OutputFrame) -> Frame
             Err(error) => overrun_route(slot, error, None, 0),
         };
     };
+    if !resync.parked.is_empty() {
+        // The new subscription has started, so its live output follows. The
+        // reply tells which of these frames the replay already covers.
+        resync.parked.push(frame);
+        return FrameRoute::Done;
+    }
     if !resync.starts_new_subscription(&frame) {
         // Live output past the reply's latest seq is the new subscription's,
         // so its replay was missed: watch again.
@@ -1276,10 +1282,21 @@ fn apply_resync_reply(
         resync.dropped = None;
     }
     resync.reply = Some((gap, latest_seq));
-    if resync.parked.is_empty() {
+    let mut parked = std::mem::take(&mut resync.parked);
+    // The overrun subscription may still have sent a frame while it was being
+    // replaced; live output is new only past the replay, and only once.
+    let mut live_seq = latest_seq;
+    parked.retain(|frame| {
+        if frame.kind != OutputKind::Live {
+            return true;
+        }
+        let unseen = frame.seq > live_seq;
+        live_seq = live_seq.max(frame.seq);
+        unseen
+    });
+    if parked.is_empty() {
         return FrameRoute::Done;
     }
-    let parked = std::mem::take(&mut resync.parked);
     finish_resync(slot, parked)
 }
 
@@ -2875,6 +2892,50 @@ mod tests {
         assert_eq!(rx.recv().await.map(|frame| frame.data), Some(b"d".to_vec()));
     }
 
+    /// Output printed right after the re-watch snapshot reaches the client
+    /// behind the replay but can beat the reply. It was taken for the overrun
+    /// subscription's and dropped, which lost it without a trace.
+    #[tokio::test]
+    async fn live_frames_behind_a_parked_replay_survive_until_the_reply() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut streams = one_slot(tx, 7);
+        let slot = streams.get_mut("t1").expect("slot");
+        start_resync(
+            slot,
+            "t1".to_string(),
+            Some((OutputKind::Live, 9)),
+            0,
+            "test",
+            9,
+        );
+        for frame in [
+            test_frame(OutputKind::Replay, 10, b"replay"),
+            // A straggler of the overrun subscription, already in the replay.
+            test_frame(OutputKind::Live, 10, b"old"),
+            test_frame(OutputKind::Live, 11, b"tail"),
+        ] {
+            assert!(matches!(
+                deliver_client_output_frame(&mut streams, frame),
+                FrameRoute::Done
+            ));
+        }
+        let slot = streams.get_mut("t1").expect("slot kept");
+        assert!(matches!(
+            apply_resync_reply(slot, 7, false, 10),
+            FrameRoute::Done
+        ));
+        assert_eq!(slot.last_seq, 11);
+        assert_eq!(
+            rx.recv().await.map(|frame| frame.data),
+            Some(b"replay".to_vec())
+        );
+        assert_eq!(
+            rx.recv().await.map(|frame| frame.data),
+            Some(b"tail".to_vec())
+        );
+        assert!(rx.try_recv().is_err(), "a replayed frame came twice");
+    }
+
     #[tokio::test]
     async fn evicted_resync_cursor_resets_the_screen_before_the_replay() {
         let (tx, mut rx) = mpsc::channel(4);
@@ -3149,10 +3210,13 @@ mod tests {
         );
     }
 
+    /// Input written before the shell is up is echoed by the tty alone, so its
+    /// first prompt then shares a line with the first row.
     #[cfg(unix)]
     fn row_numbers(output: &str) -> Vec<usize> {
         output
             .split("\r\n")
+            .map(|line| line.strip_prefix("$ ").unwrap_or(line))
             .filter_map(|line| line.strip_prefix("row")?.parse().ok())
             .collect()
     }
