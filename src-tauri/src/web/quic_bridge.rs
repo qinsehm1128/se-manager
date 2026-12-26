@@ -623,8 +623,8 @@ fn desktop_video_route(
 }
 
 /// Clean `stats` windows (~500 ms each) a relayed link must show before it is
-/// promoted from the reliable stream to datagrams: ~3 s of proof.
-const RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS: u32 = 6;
+/// promoted from the reliable stream to datagrams: ~10 s of proof.
+const RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS: u32 = 20;
 /// A clean window: loss at or below 0.5%, queue under 80 ms and no reliable
 /// stream backlog congestion.
 const RELAY_DATAGRAM_CLEAN_LOSS_PERMILLE: u32 = 5;
@@ -638,6 +638,18 @@ const RELAY_DATAGRAM_DOWNGRADE_LOSS_WINDOWS: u32 = 3;
 /// Windows to wait after a fallback before datagrams may be promoted again
 /// (~10 s), so a flapping link cannot ping-pong the route.
 const RELAY_DATAGRAM_COOLDOWN_WINDOWS: u32 = 20;
+/// Cooldown after each successive fallback: 10 s twice, then 30 s, 2 min and
+/// 5 min, so a link that keeps losing datagrams settles on the reliable stream.
+const RELAY_DATAGRAM_COOLDOWN_STEPS: [u32; 5] = [
+    RELAY_DATAGRAM_COOLDOWN_WINDOWS,
+    RELAY_DATAGRAM_COOLDOWN_WINDOWS,
+    60,
+    240,
+    600,
+];
+/// Windows datagrams must survive (~5 min) before earlier fallbacks are
+/// forgotten and the cooldown starts from its first step again.
+const RELAY_DATAGRAM_STABLE_WINDOWS: u32 = 600;
 
 /// Transport relayed delta frames currently take.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -678,6 +690,10 @@ struct RelayDatagramGate {
     clean_windows: u32,
     loss_windows: u32,
     cooldown_windows: u32,
+    /// Fallbacks since datagrams last proved stable; selects the cooldown.
+    fallbacks: usize,
+    /// Windows spent on datagrams since the last promotion.
+    datagram_windows: u32,
 }
 
 impl RelayDatagramGate {
@@ -715,6 +731,7 @@ impl RelayDatagramGate {
                 self.route = RelayDeltaRoute::Datagram;
                 self.clean_windows = 0;
                 self.loss_windows = 0;
+                self.datagram_windows = 0;
                 Some(RelayRouteSwitch {
                     route: self.route,
                     reason: "clean_windows",
@@ -732,6 +749,10 @@ impl RelayDatagramGate {
                 } else {
                     self.loss_windows = 0;
                 }
+                self.datagram_windows = self.datagram_windows.saturating_add(1);
+                if self.datagram_windows >= RELAY_DATAGRAM_STABLE_WINDOWS {
+                    self.fallbacks = 0;
+                }
                 None
             }
         }
@@ -741,7 +762,9 @@ impl RelayDatagramGate {
         self.route = RelayDeltaRoute::Reliable;
         self.clean_windows = 0;
         self.loss_windows = 0;
-        self.cooldown_windows = RELAY_DATAGRAM_COOLDOWN_WINDOWS;
+        let step = self.fallbacks.min(RELAY_DATAGRAM_COOLDOWN_STEPS.len() - 1);
+        self.cooldown_windows = RELAY_DATAGRAM_COOLDOWN_STEPS[step];
+        self.fallbacks = self.fallbacks.saturating_add(1);
         RelayRouteSwitch {
             route: self.route,
             reason,
@@ -5213,6 +5236,44 @@ mod tests {
         assert!(
             gate.use_datagrams(),
             "promotes again after cooldown + clean run"
+        );
+    }
+
+    /// Clean windows needed until the gate promotes, bounded for the test.
+    fn windows_until_promotion(gate: &mut RelayDatagramGate) -> u32 {
+        for window in 1..=2_000 {
+            if gate.observe(0, None, false).is_some() {
+                return window;
+            }
+        }
+        panic!("the gate never promoted");
+    }
+
+    /// A link that keeps losing datagrams is retried less and less often, and
+    /// a long stable run on datagrams clears that history.
+    #[test]
+    fn relay_datagram_gate_backs_off_longer_after_each_fallback() {
+        let mut gate = RelayDatagramGate::default();
+        assert_eq!(
+            windows_until_promotion(&mut gate),
+            RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS
+        );
+        for cooldown in [20, 20, 60, 240, 600, 600] {
+            assert!(gate.observe(21, None, false).is_some(), "loss falls back");
+            assert_eq!(
+                windows_until_promotion(&mut gate),
+                cooldown + RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS
+            );
+        }
+
+        for _ in 0..RELAY_DATAGRAM_STABLE_WINDOWS {
+            assert!(gate.observe(0, None, false).is_none());
+        }
+        assert!(gate.observe(21, None, false).is_some());
+        assert_eq!(
+            windows_until_promotion(&mut gate),
+            RELAY_DATAGRAM_COOLDOWN_WINDOWS + RELAY_DATAGRAM_PROMOTE_CLEAN_WINDOWS,
+            "a stable run restarts the cooldown from its first step"
         );
     }
 

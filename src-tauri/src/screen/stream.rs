@@ -109,6 +109,14 @@ pub struct AbrController {
     /// Last timestamp a host queue drop stepped the bitrate down, used to
     /// coalesce burst drops inside a single tick or cooldown window.
     last_drop_backoff: Option<Instant>,
+    /// Consecutive congested reports; FPS yields only from the second one.
+    congested_reports: u32,
+    /// Times the link congested again after a ramp; slows the next ramp.
+    relapses: usize,
+    /// Whether the bitrate has ramped since the last back-off.
+    ramped_since_backoff: bool,
+    /// Reports since the last back-off, used to forget old relapses.
+    calm_reports: u32,
 }
 
 /// Overuse: trend above this many ms (per 4 frames) is congestion.
@@ -122,8 +130,12 @@ const DELAY_TREND_NORMAL_MS: i32 = 6;
 const DELAY_QUEUE_NORMAL_MS: u32 = 80;
 /// Excellent link queue threshold for accelerated low-bitrate recovery.
 const DELAY_QUEUE_EXCELLENT_MS: u32 = 40;
-/// Reports to hold after a back-off before the ramp may start.
-const DELAY_HOLD_REPORTS: u32 = 1;
+/// Reports to hold after a back-off before the ramp may start, by relapse
+/// count: a first back-off recovers fast, a link that congests after every
+/// ramp waits 3 s and probes in quarter steps.
+const DELAY_HOLD_REPORTS: [u32; 3] = [1, 3, 6];
+/// Reports without a back-off (~30 s) after which relapses are forgotten.
+const DELAY_CALM_REPORTS: u32 = 60;
 /// Consecutive normal reports before each ramp step.
 const DELAY_RAMP_NORMAL_REPORTS: u32 = 2;
 /// Bitrate ceiling below which an excellent link uses accelerated recovery.
@@ -187,6 +199,10 @@ impl AbrController {
             last_trend_ms: None,
             delay_mode: false,
             last_drop_backoff: None,
+            congested_reports: 0,
+            relapses: 0,
+            ramped_since_backoff: false,
+            calm_reports: 0,
         }
     }
 
@@ -244,6 +260,10 @@ impl AbrController {
         self.hold_reports = 0;
         self.normal_reports = 0;
         self.last_drop_backoff = None;
+        self.congested_reports = 0;
+        self.relapses = 0;
+        self.ramped_since_backoff = false;
+        self.calm_reports = 0;
     }
 
     fn near_bitrate_floor(&self) -> bool {
@@ -364,6 +384,12 @@ impl AbrController {
         self.delay_mode = true;
         let queue_ms = stats.queue_ms;
         let trend_ms = stats.trend_ms;
+        // The last cut is already working while the queue shrinks; cutting on
+        // every report until it is empty would drive the bitrate to the floor.
+        let draining = queue_ms
+            .zip(self.last_queue_ms)
+            .is_some_and(|(queue, last)| u64::from(queue) * 10 <= u64::from(last) * 9)
+            && trend_ms.is_none_or(|trend| trend <= DELAY_TREND_NORMAL_MS);
         self.last_queue_ms = queue_ms;
         self.last_trend_ms = trend_ms;
         let severe = queue_ms.is_some_and(|queue| queue > DELAY_QUEUE_SEVERE_MS);
@@ -372,13 +398,28 @@ impl AbrController {
         // Fallback: heavy loss always costs bitrate, delay signals or not.
         let loss_backstop = loss > 100;
 
+        self.calm_reports = self.calm_reports.saturating_add(1);
+        if self.calm_reports >= DELAY_CALM_REPORTS {
+            self.relapses = 0;
+        }
+        self.congested_reports = if severe || overuse || loss_backstop {
+            self.congested_reports.saturating_add(1)
+        } else {
+            0
+        };
+        let fps_may_yield = self.congested_reports >= 2;
+
+        if severe && draining && !loss_backstop {
+            self.normal_reports = 0;
+            return;
+        }
         if severe {
             self.effective_bitrate_kbps = ((self.effective_bitrate_kbps as u64 * 78) / 100)
                 .max(u64::from(codec::MIN_BITRATE_KBPS))
                 as u32;
             // Frame-rate-first: a single overload spike lowers bitrate only;
             // FPS steps only near the floor or under heavy loss.
-            if self.should_step_fps_down(loss, loss > 100) {
+            if fps_may_yield && self.should_step_fps_down(loss, loss > 100) {
                 self.step_fps_down();
             }
             self.reset_after_backoff();
@@ -387,14 +428,14 @@ impl AbrController {
         if overuse || loss_backstop {
             self.overuse_reports = self.overuse_reports.saturating_add(1);
             self.normal_reports = 0;
-            if self.overuse_reports >= 2 || loss_backstop {
+            if (self.overuse_reports >= 2 && !draining) || loss_backstop {
                 self.effective_bitrate_kbps = ((self.effective_bitrate_kbps as u64 * 85) / 100)
                     .max(u64::from(codec::MIN_BITRATE_KBPS))
                     as u32;
                 // Frame-rate-first: keep the frame rate while the bitrate and
                 // per-frame budget can still carry a smooth stream; FPS only
                 // yields near the floor or under sustained congestion + loss.
-                if self.should_step_fps_down(loss, self.overuse_reports >= 2) {
+                if fps_may_yield && self.should_step_fps_down(loss, self.overuse_reports >= 2) {
                     self.step_fps_down();
                 }
                 self.reset_after_backoff();
@@ -431,7 +472,8 @@ impl AbrController {
             ((u64::from(current) * 18) / 100).max(300) as u32
         } else {
             ((u64::from(current) * 12) / 100).max(200) as u32
-        };
+        } >> self.relapse_step();
+        self.ramped_since_backoff = true;
         self.effective_bitrate_kbps = current
             .saturating_add(increment)
             .min(self.target_bitrate_kbps);
@@ -442,12 +484,22 @@ impl AbrController {
         }
     }
 
+    fn relapse_step(&self) -> usize {
+        self.relapses.min(DELAY_HOLD_REPORTS.len() - 1)
+    }
+
     /// After a back-off: hold for the configured number of reports and require
-    /// a fresh run of normal reports before ramping.
+    /// a fresh run of normal reports before ramping. A back-off that follows a
+    /// ramp is a relapse and makes the next recovery more cautious.
     fn reset_after_backoff(&mut self) {
+        if self.ramped_since_backoff && self.calm_reports < DELAY_CALM_REPORTS {
+            self.relapses = self.relapses.saturating_add(1);
+        }
+        self.ramped_since_backoff = false;
+        self.calm_reports = 0;
         self.overuse_reports = 0;
         self.normal_reports = 0;
-        self.hold_reports = DELAY_HOLD_REPORTS;
+        self.hold_reports = DELAY_HOLD_REPORTS[self.relapse_step()];
     }
 
     /// The host could not push a frame (transport or internal queue full).
@@ -4373,6 +4425,61 @@ mod tests {
             abr.on_stats(delay_report(10, 0));
         }
         assert_eq!(abr.effective_bitrate_kbps(), 4_000, "capped at the target");
+    }
+
+    #[test]
+    fn delay_abr_does_not_cut_again_while_the_queue_drains() {
+        let mut abr = AbrController::new(4_000, 60, 15);
+        abr.on_stats(delay_report(900, 0));
+        assert_eq!(abr.effective_bitrate_kbps(), 3_120);
+        for queue_ms in [750, 600, 480, 360, 240, 190] {
+            abr.on_stats(delay_report(queue_ms, -10));
+            assert_eq!(abr.effective_bitrate_kbps(), 3_120, "queue {queue_ms} ms");
+        }
+        // The queue stopped shrinking: congestion persists, cut again.
+        abr.on_stats(delay_report(190, 0));
+        assert!(abr.effective_bitrate_kbps() < 3_120);
+    }
+
+    #[test]
+    fn delay_abr_single_severe_report_never_lowers_fps() {
+        let mut abr = AbrController::new_with_initial_bitrate(4_000, 600, 60, 15);
+        abr.on_stats(delay_report(550, 0));
+        assert_eq!(abr.effective_bitrate_kbps(), codec::MIN_BITRATE_KBPS);
+        assert_eq!(abr.effective_fps(), 60, "one report is not confirmed");
+        abr.on_stats(delay_report(550, 0));
+        assert_eq!(abr.effective_fps(), 45);
+    }
+
+    /// Drives the controller over a bottleneck of `capacity_kbps`: the queue
+    /// grows by the excess sent in each 500 ms report and drains by the spare.
+    fn bottleneck_run(capacity_kbps: f64, reports: usize) -> Vec<(u32, u32)> {
+        let mut abr = AbrController::new_with_initial_bitrate(5_000, 1_500, 60, 6);
+        let (mut queue_ms, mut samples) = (0.0_f64, Vec::new());
+        for _ in 0..reports {
+            let excess = f64::from(abr.effective_bitrate_kbps()) / capacity_kbps - 1.0;
+            let next = (queue_ms + excess * 500.0).max(0.0);
+            // 60 fps: 30 frames per report, trend is per 4 frames.
+            let trend = ((next - queue_ms) / 7.5) as i32;
+            queue_ms = next;
+            abr.on_stats(delay_report(queue_ms as u32, trend));
+            samples.push((abr.effective_bitrate_kbps(), abr.effective_fps()));
+        }
+        samples
+    }
+
+    #[test]
+    fn delay_abr_settles_near_a_bottleneck_instead_of_swinging() {
+        for capacity in [1_500.0, 2_500.0, 3_500.0] {
+            let run = bottleneck_run(capacity, 240);
+            let settled = &run[60..];
+            let low = settled.iter().map(|sample| sample.0).min().unwrap();
+            let high = settled.iter().map(|sample| sample.0).max().unwrap();
+            println!("capacity={capacity} low={low} high={high}");
+            assert!(f64::from(low) >= capacity * 0.5, "{capacity}: low {low}");
+            assert!(f64::from(high) <= capacity * 1.5, "{capacity}: high {high}");
+            assert!(run.iter().all(|sample| sample.1 == 60), "{capacity}: fps");
+        }
     }
 
     #[test]
