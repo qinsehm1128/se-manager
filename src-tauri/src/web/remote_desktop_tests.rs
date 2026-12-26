@@ -425,7 +425,11 @@ async fn v1_ws_caps_intersection_actions_and_connection_reset() {
         json!({"type":"copy_image_to_clipboard","requestId":ID,"pngBase64":"nope"}),
     )
     .await;
-    assert_eq!(next_json(&mut socket).await["code"], "INVALID_REQUEST");
+    // `path_stats` repeats every second and may arrive before the reply.
+    assert_eq!(
+        next_json_matching(&mut socket, |value| value["code"].is_string()).await["code"],
+        "INVALID_REQUEST"
+    );
     socket.close(None).await.unwrap();
 
     let mut new_connection = connect_stream(addr, &paired.device_token).await;
