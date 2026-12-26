@@ -52,6 +52,7 @@ struct TerminalWorkbenchMountTests {
         let session: WorkspaceSession
         let model: TerminalWorkbenchModel
         let active: Bool
+        @State var settings = AppSettings()
 
         var body: some View {
             TerminalWorkbenchScreen(
@@ -61,6 +62,7 @@ struct TerminalWorkbenchMountTests {
                 onBack: {},
                 onExternalAction: { _ in }
             )
+            .environment(settings)
         }
     }
 
@@ -134,6 +136,7 @@ struct TerminalWorkbenchMountTests {
         let session: WorkspaceSession
         let model: TerminalWorkbenchModel
         @Binding var inspectorOpen: Bool
+        @State var settings = AppSettings()
 
         var body: some View {
             NavigationStack {
@@ -160,6 +163,7 @@ struct TerminalWorkbenchMountTests {
                         max: ShellPresentation.inspectorMaxWidth
                     )
             }
+            .environment(settings)
         }
     }
 
