@@ -234,4 +234,47 @@ struct DesktopUploadTests {
         #expect(!FileManager.default.fileExists(atPath: second.url.path))
         #expect(queue.fraction == 1)
     }
+
+    @Test func picksAreSentInTheOrderChosenAndAFailedOneStaysListed() async throws {
+        let host = FakeFileHost()
+        let queue = DesktopUploadQueue { try await host.handle($0) }
+        let (slow, _) = try makeSource(bytes: 20)
+        let (fast, _) = try makeSource(bytes: 30)
+        queue.prepare(name: "a") { try await Task.sleep(for: .milliseconds(40)); return slow }
+        queue.prepare(name: "b") { throw DesktopUploadError.unreadable }
+        queue.prepare(name: "c") { fast }
+        #expect(queue.preparing == 3)
+        while queue.preparing > 0 || queue.isActive { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(queue.items.map(\.size).filter { $0 > 0 }.last == 30)
+        #expect(queue.items.contains { $0.name == "b" && $0.state == .failed(.unreadable) })
+        #expect(await host.created == 2)
+    }
+
+    @Test func leavingTheHostStopsEverythingAndLaterFilesStillWork() async throws {
+        let host = FakeFileHost()
+        await host.setOffline(true)
+        let queue = DesktopUploadQueue { try await host.handle($0) }
+        let (first, _) = try makeSource(bytes: 50)
+        let (second, _) = try makeSource(bytes: 60)
+        let (late, _) = try makeSource(bytes: 70)
+        queue.add(first)
+        queue.add(second)
+        queue.prepare(name: "late") { try? await Task.sleep(for: .milliseconds(30)); return late }
+        while await host.requests.isEmpty { await Task.yield() }
+        queue.cancelAll()
+        #expect(queue.items.isEmpty)
+        let copies = [first, second, late].map(\.url.path)
+        for _ in 0 ..< 200 where copies.contains(where: FileManager.default.fileExists) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!copies.contains(where: FileManager.default.fileExists))
+        #expect(queue.items.isEmpty)
+
+        await host.setOffline(false)
+        let (next, data) = try makeSource(bytes: 80)
+        queue.add(next)
+        while queue.isActive { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(queue.items.map(\.state) == [.done])
+        #expect(await host.saved == data)
+    }
 }

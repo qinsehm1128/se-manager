@@ -337,6 +337,11 @@ final class DesktopUploadQueue {
     }
 
     private(set) var items: [Item] = []
+    /// Picked items still being copied out of the photo library.
+    private(set) var preparing = 0
+    @ObservationIgnored private var preparation: Task<Void, Never>?
+    /// Picks still loading when everything was cancelled belong to an older batch.
+    @ObservationIgnored private var batch = 0
     @ObservationIgnored private var entries: [UUID: Entry] = [:]
     @ObservationIgnored private var running: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private let exchange: DesktopUploadTransfer.Exchange
@@ -363,6 +368,32 @@ final class DesktopUploadQueue {
         entries[item.id] = Entry(source: source, transfer: DesktopUploadTransfer(source: source, exchange: exchange))
         items.append(item)
         startNext()
+    }
+
+    /// Loads one pick after another, in the order they were chosen.
+    func prepare(name: String, _ load: @escaping @MainActor () async throws -> DesktopUploadSource) {
+        preparing += 1
+        let previous = preparation
+        let batch = batch
+        preparation = Task {
+            await previous?.value
+            defer { preparing -= 1 }
+            guard batch == self.batch else { return }
+            do {
+                let source = try await load()
+                if batch == self.batch { add(source) } else { source.release() }
+            } catch {
+                if batch == self.batch { addUnreadable(name: name) }
+            }
+        }
+    }
+
+    /// The user left this host: stop everything and free the files. The same
+    /// session may start again later, so new files are still accepted.
+    func cancelAll() {
+        batch += 1
+        preparation?.cancel()
+        for item in items { remove(item.id) }
     }
 
     /// A pick that could not be opened still shows up, so it is never lost silently.
@@ -401,18 +432,19 @@ final class DesktopUploadQueue {
         let id = next.id
         update(id) { $0.state = .sending }
         HostLog.session.info("desktop upload started bytes=\(next.size, privacy: .public)")
-        running = (id, Task { [weak self] in
+        // Holds the queue until this file ends, so its copy is always released.
+        running = (id, Task {
             var failure: DesktopUploadError?
             do {
-                _ = try await entry.transfer.run { [weak self] sent in
-                    self?.update(id) { $0.sent = sent }
+                _ = try await entry.transfer.run { sent in
+                    self.update(id) { $0.sent = sent }
                 }
             } catch let error as DesktopUploadError {
                 failure = error
             } catch {
                 failure = .connection
             }
-            self?.finish(id, failure: failure)
+            finish(id, failure: failure)
         })
     }
 

@@ -36,13 +36,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se uses the camera to scan the desktop remote-access QR code."
+            "value" : "Se uses the camera to scan the desktop remote-access QR code and to take photos you send."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se 使用相机扫描桌面远程访问二维码。"
+            "value" : "Se 使用相机扫描桌面远程访问二维码，以及拍摄要发送的照片。"
           }
         }
       }

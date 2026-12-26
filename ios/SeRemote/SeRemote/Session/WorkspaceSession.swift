@@ -52,6 +52,9 @@ final class WorkspaceSession {
     let acp = AcpSocket()
     let terminalSocket = TerminalSocket()
     let desktopSocket = DesktopSocket()
+    @ObservationIgnored private(set) lazy var desktopUploads = DesktopUploadQueue { [http] request in
+        try await http.desktopFile(request)
+    }
     let chat = ChatStore()
     let conversations = ConversationStore()
     let projects = ProjectStore()
@@ -1541,6 +1544,7 @@ final class WorkspaceSession {
         bootstrapRefreshTask = nil
         acp.stop()
         terminalSocket.stop()
+        desktopUploads.cancelAll()
         disconnectRemoteControl()
         telemetry.setTransport(.offline)
         telemetry.setRoute(.unknown)
