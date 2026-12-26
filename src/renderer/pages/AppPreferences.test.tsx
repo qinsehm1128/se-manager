@@ -94,6 +94,7 @@ const { updaterFixture, updaterActions, isAurUpdateMode, hasActiveTerminalSessio
       pendingUpdatePlan: null as PendingUpdatePlan | null,
       isDownloading: false,
       isPreparingDownload: false,
+      isInstalling: false,
       downloadProgress: 0
     },
     updaterActions: {
@@ -754,6 +755,7 @@ describe('AppPreferences update component diff and forced install', () => {
     updaterFixture.pendingUpdatePlan = null
     updaterFixture.isDownloading = false
     updaterFixture.isPreparingDownload = false
+    updaterFixture.isInstalling = false
     updaterFixture.downloadProgress = 0
     updaterFixture.componentPolicy = policyWith({
       renderer: 'restart',
@@ -943,6 +945,20 @@ describe('AppPreferences update component diff and forced install', () => {
         'Download first, then pick how to install. Nothing restarts until you choose.'
       )
     ).not.toBeInTheDocument()
+  })
+
+  it('keeps both install choices disabled while an installed update waits for the restart', () => {
+    updaterFixture.isInstalling = true
+    try {
+      renderPage()
+
+      expect(
+        inSection('updates').getByRole('button', { name: 'Safe Install & Restart' })
+      ).toBeDisabled()
+      expect(inSection('updates').getByRole('button', { name: 'Force Update' })).toBeDisabled()
+    } finally {
+      updaterFixture.isInstalling = false
+    }
   })
 
   it('says the download is being prepared instead of showing 0% before it starts', () => {

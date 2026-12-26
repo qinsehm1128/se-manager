@@ -23,6 +23,7 @@ pub mod cli_session_api;
 pub mod config;
 pub mod conversation_api;
 pub mod conversation_lifecycle_api;
+pub mod desktop_files_api;
 pub mod devices;
 pub mod devices_api;
 pub mod editor_workspaces_api;
@@ -615,14 +616,7 @@ pub async fn serve_router(
     // Parallel QUIC `se-wire/1` bus. A QUIC bind failure must never take down
     // the HTTP/WS server, so it is logged and the descriptor routes degrade to
     // `TRANSPORT_UNAVAILABLE` instead.
-    let mut quic_shutdown_rx = shutdown_rx.clone();
-    let quic_shutdown = async move {
-        while !*quic_shutdown_rx.borrow() {
-            if quic_shutdown_rx.changed().await.is_err() {
-                break;
-            }
-        }
-    };
+    let quic_shutdown = shutdown_requested(shutdown_rx.clone());
     let cert_dir = cfg.service_account_state_dir().join("remote-quic");
     let app = match quic_bridge::start_quic_server(
         bind_addr,
@@ -641,13 +635,10 @@ pub async fn serve_router(
             app
         }
     };
-    let mut http_shutdown_rx = shutdown_rx;
-    let shutdown = async move {
-        while !*http_shutdown_rx.borrow() {
-            if http_shutdown_rx.changed().await.is_err() {
-                break;
-            }
-        }
+    let shutdown = shutdown_requested(shutdown_rx.clone());
+    let drain_expired = async move {
+        shutdown_requested(shutdown_rx).await;
+        tokio::time::sleep(HTTP_DRAIN_GRACE).await;
     };
 
     let handle = tokio::spawn(async move {
@@ -661,21 +652,44 @@ pub async fn serve_router(
         // Patch D: `into_make_service_with_connect_info::<SocketAddr>()` so
         // the fs WRITE routes can extract `ConnectInfo<SocketAddr>` for the
         // localhost-only guard. Read routes and `/ws` are unaffected.
-        let serve_result = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(shutdown)
-        .await
-        .inspect_err(|e| error!("ACP web server error: {}", e));
-
-        match serve_result {
-            Ok(()) => info!("ACP web server stopped"),
-            Err(e) => error!("ACP web server stopped with error: {}", e),
+        let serving = async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown)
+            .await
+        };
+        tokio::select! {
+            serve_result = serving => match serve_result {
+                Ok(()) => info!("ACP web server stopped"),
+                Err(e) => error!("ACP web server stopped with error: {}", e),
+            },
+            () = drain_expired => warn!(
+                stable_code = "HTTP_DRAIN_TIMEOUT",
+                grace_ms = HTTP_DRAIN_GRACE.as_millis() as u64,
+                "ACP web server stopped with requests still open"
+            ),
         }
     });
 
     Ok((addr, handle))
+}
+
+/// How long requests already in flight may finish once shutdown begins.
+///
+/// Axum's graceful shutdown waits for every open request with no limit, so one
+/// client that stalls mid-request held quit and restart until the host's own
+/// 30 second deadline.
+const HTTP_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Resolves once the shared shutdown flag is set or its sender is gone.
+async fn shutdown_requested(mut signal: tokio::sync::watch::Receiver<bool>) {
+    while !*signal.borrow() {
+        if signal.changed().await.is_err() {
+            break;
+        }
+    }
 }
 
 /// Per-connection socket options for the web listener.
@@ -1275,6 +1289,82 @@ mod tests {
             .expect("durable shared-live history")
             .iter()
             .any(|event| event.payload["ordinal"] == 2));
+    }
+
+    /// Quit and restart wait for the listener task, so a client that never
+    /// finishes its request must not be able to hold it open. A request that
+    /// does finish within the grace period is still answered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unfinished_request_does_not_hold_listener_shutdown() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let relay = Arc::new(WsRelaySink::new());
+        let relay_sink: Arc<dyn EventSink> = relay.clone();
+        let acp = Arc::new(AcpManager::new(vec![relay_sink]));
+        let pty = test_pty_manager();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (addr, handle) = serve_router(
+            crate::core::AcpWebHostHandle::in_process(acp, Arc::clone(&relay)),
+            Arc::clone(&pty),
+            crate::core::TerminalServiceHandle::in_process(Arc::clone(&pty)),
+            pty.terminal_events(),
+            pty.cwd_tracker(),
+            pty.git_tracker(),
+            pty.exit_code_tracker(),
+            relay,
+            Arc::new(ProjectRegistry::new()),
+            None,
+            None,
+            server_config(temp.path()),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Arc::new(RemoteAccessAuthority::for_tests("stalled-request-token")),
+            WebHostServices::default(),
+        )
+        .await
+        .expect("router starts");
+
+        let mut stalled = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("client connects");
+        let mut finishing = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("second client connects");
+        for client in [&mut stalled, &mut finishing] {
+            client
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n")
+                .await
+                .expect("partial request is sent");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        shutdown_tx.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        finishing
+            .write_all(b"\r\n")
+            .await
+            .expect("request is completed during the grace period");
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), finishing.read_to_end(&mut response))
+            .await
+            .expect("in-flight request is answered before the grace period ends")
+            .expect("response is readable");
+        assert!(response.starts_with(b"HTTP/1.1 200"));
+
+        tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("listener stops while the client is still connected")
+            .expect("serve task joins");
+        drop(stalled);
     }
 
     #[tokio::test]

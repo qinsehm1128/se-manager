@@ -34,6 +34,11 @@ final class DesktopDictationController {
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     @ObservationIgnored private var audioEngine = AVAudioEngine()
     @ObservationIgnored private let speechAuth = DesktopSpeechAuthorizer()
+    @ObservationIgnored private var tapInstalled = false
+    @ObservationIgnored private var sessionConfigured = false
+    /// Advances on every start and cancel, so a permission reply or recognizer
+    /// callback from an earlier attempt cannot touch the current one.
+    @ObservationIgnored private var attempt = 0
 
     /// Whether on-device recognition exists for the current locale at all.
     var isSupported: Bool {
@@ -43,42 +48,64 @@ final class DesktopDictationController {
 
     func start() async {
         guard phase != .listening, phase != .requestingPermission else { return }
+        attempt += 1
+        let current = attempt
         lastSendCode = nil
         transcript = ""
         phase = .requestingPermission
         // Separate prompts: microphone first, then speech. Each is its own
         // system dialog so a denial names the right setting to fix.
         let microphone = await AVAudioApplication.requestRecordPermission()
+        guard attempt == current else { return }
         guard microphone else {
             phase = .denied(microphone: false, speech: speechAuth.current == .authorized)
             return
         }
         let speech = await speechAuth.request()
+        guard attempt == current else { return }
         guard speech else {
             phase = .denied(microphone: true, speech: false)
             return
         }
-        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable,
+              recognizer.supportsOnDeviceRecognition else {
             phase = .unavailable(String(localized: "On-device speech recognition is unavailable for this language."))
             return
         }
         self.recognizer = recognizer
         do {
-            try startListening(recognizer: recognizer)
+            try startListening(recognizer: recognizer, attempt: current)
             phase = .listening
         } catch {
+            HostLog.ui.error("operation=desktop_dictation_start stable_code=CAPTURE_FAILED")
+            endCapture()
             phase = .unavailable(String(localized: "Could not start the microphone."))
         }
     }
 
     func stop() {
-        task?.finish()
-        task = nil
-        if audioEngine.isRunning { audioEngine.stop() }
-        audioEngine.inputNode.removeTap(onBus: 0)
-        level = nil
+        endCapture()
         if phase == .listening {
             phase = transcript.isEmpty ? .idle : .reviewing
+        }
+    }
+
+    private func endCapture() {
+        task?.finish()
+        task = nil
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        if audioEngine.isRunning { audioEngine.stop() }
+        level = nil
+        guard sessionConfigured else { return }
+        sessionConfigured = false
+        do {
+            // Hand the session back to desktop audio playback.
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        } catch {
+            HostLog.ui.error("operation=desktop_dictation_stop stable_code=SESSION_RESTORE_FAILED")
         }
     }
 
@@ -100,6 +127,7 @@ final class DesktopDictationController {
     }
 
     func cancel() {
+        attempt += 1
         stop()
         transcript = ""
         phase = .idle
@@ -107,7 +135,15 @@ final class DesktopDictationController {
 
     func dismissError() { phase = .idle }
 
-    private func startListening(recognizer: SFSpeechRecognizer) throws {
+    private func startListening(recognizer: SFSpeechRecognizer, attempt: Int) throws {
+        // Desktop audio leaves the session in `.playback`, which has no input
+        // route; installing a tap then raises an Objective-C exception. The
+        // engine is rebuilt so its input node reads the new route's format.
+        let session = AVAudioSession.sharedInstance()
+        sessionConfigured = true
+        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
+        try session.setActive(true)
+        audioEngine = AVAudioEngine()
         guard let input = inputNode else { throw DesktopDictationError.noInput }
         let format = input.outputFormat(forBus: 0)
         let request = SFSpeechAudioBufferRecognitionRequest()
@@ -115,23 +151,46 @@ final class DesktopDictationController {
         request.requiresOnDeviceRecognition = true
         request.taskHint = .dictation
         if #available(iOS 16, *) { request.addsPunctuation = true }
-        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            let text = result?.bestTranscription.formattedString
-            let finished = result?.isFinal == true || error != nil
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let text { self.transcript = text }
-                if finished { self.stop() }
-            }
-        }
+        task = recognizer.recognitionTask(with: request, resultHandler: Self.recognitionHandler { [weak self] text, finished in
+            guard let self, self.attempt == attempt else { return }
+            if let text { self.transcript = text }
+            if finished { self.stop() }
+        })
         // One tap feeds both the recognizer and the level meter.
-        input.installTap(onBus: 0, bufferSize: 1_024, format: format) { [weak self] buffer, _ in
-            request.append(buffer)
-            let rms = Self.rootMeanSquare(buffer)
-            Task { @MainActor [weak self] in self?.level = rms }
-        }
+        input.installTap(onBus: 0, bufferSize: 1_024, format: format, block: Self.tapHandler(request: request) { [weak self] level in
+            guard let self, self.attempt == attempt, self.tapInstalled else { return }
+            self.level = level
+        })
+        tapInstalled = true
         audioEngine.prepare()
         try audioEngine.start()
+    }
+
+    // Speech and AVFAudio call these blocks on their own queues. A closure
+    // written inside a main-actor method inherits that isolation and traps on
+    // the first call, so both are built in a nonisolated context.
+
+    nonisolated static func recognitionHandler(
+        onUpdate: @escaping @MainActor @Sendable (String?, Bool) -> Void
+    ) -> @Sendable (SFSpeechRecognitionResult?, (any Error)?) -> Void {
+        { result, error in
+            let text = result?.bestTranscription.formattedString
+            let finished = result?.isFinal == true || error != nil
+            Task { @MainActor in onUpdate(text, finished) }
+        }
+    }
+
+    nonisolated static func tapHandler(
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onLevel: @escaping @MainActor @Sendable (Float?) -> Void
+    ) -> @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void {
+        // Only the tap appends to the request once recognition has started.
+        nonisolated(unsafe) let request = request
+        return { buffer, _ in
+            request.append(buffer)
+            let level = rootMeanSquare(buffer)
+            Task { @MainActor in onLevel(level) }
+        }
     }
 
     private var inputNode: AVAudioInputNode? {
@@ -151,7 +210,7 @@ final class DesktopDictationController {
 nonisolated enum DesktopDictationError: Error { case noInput }
 
 /// Speech permission as an async value so the two prompts stay sequential.
-private final class DesktopSpeechAuthorizer: @unchecked Sendable {
+nonisolated private final class DesktopSpeechAuthorizer: @unchecked Sendable {
     private let lock = NSLock()
     private var status: SFSpeechRecognizerAuthorizationStatus = .notDetermined
 
@@ -163,7 +222,7 @@ private final class DesktopSpeechAuthorizer: @unchecked Sendable {
 
     func request() async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            SFSpeechRecognizer.requestAuthorization { [weak self] granted in
+            SFSpeechRecognizer.requestAuthorization { @Sendable [weak self] granted in
                 self?.lock.withLock { self?.status = granted }
                 continuation.resume(returning: granted == .authorized)
             }

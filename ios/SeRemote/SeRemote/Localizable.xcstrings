@@ -941,12 +941,12 @@
         }
       }
     },
-    "Add host with pairing link" : {
+    "Approve" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用配对链接添加主机"
+            "value" : "批准"
           }
         }
       }
@@ -2527,12 +2527,12 @@
         }
       }
     },
-    "Continue →" : {
+    "Auto-connect to last host" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "继续 →"
+            "value" : "启动时自动连接上次主机"
           }
         }
       }
@@ -2973,12 +2973,12 @@
         }
       }
     },
-    "Credentials" : {
+    "Disconnect host" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "凭据"
+            "value" : "断开连接"
           }
         }
       }
@@ -4490,16 +4490,6 @@
         }
       }
     },
-    "Git and files are read-only" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Git 与文件只读"
-          }
-        }
-      }
-    },
     "Git and Files are read-only. View changes and browse files without modifying your desktop." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -5661,16 +5651,6 @@
     "Main keyboard" : {
 
     },
-    "Main navigation" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主导航"
-          }
-        }
-      }
-    },
     "Manage host" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6808,16 +6788,6 @@
         }
       }
     },
-    "Notifies only when you need to act" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只在需要你处理时提醒"
-          }
-        }
-      }
-    },
     "Off" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7278,16 +7248,6 @@
         }
       }
     },
-    "Open SeRemote on the Mac, then scan the QR code or paste the access link." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Mac 上打开 SeRemote，扫描二维码或粘贴访问链接。"
-          }
-        }
-      }
-    },
     "Open SeRemote on your desktop, then scan its QR code or copy its access URL." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -7662,16 +7622,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "配对新主机"
-          }
-        }
-      }
-    },
-    "Pair a new host and it appears here" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "配对新主机后出现在这里"
           }
         }
       }
@@ -8681,16 +8631,6 @@
         }
       }
     },
-    "Recent projects" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "最近项目"
-          }
-        }
-      }
-    },
     "Recent runs" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9663,16 +9603,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按计划"
-          }
-        }
-      }
-    },
-    "Scheduled" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "定时任务"
           }
         }
       }
@@ -10945,16 +10875,6 @@
         }
       }
     },
-    "Stored in this device keychain, never uploaded" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存在本机钥匙串，不上传"
-          }
-        }
-      }
-    },
     "Stored only in this iPhone's keychain behind Face ID. Never uploaded to Se; deleted when you unpair or forget it." : {
       "localizations" : {
         "zh-Hans" : {
@@ -11374,16 +11294,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "终端按键"
-          }
-        }
-      }
-    },
-    "Terminal menu" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "终端菜单"
           }
         }
       }

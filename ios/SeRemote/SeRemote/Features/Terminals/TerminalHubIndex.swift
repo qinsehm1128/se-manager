@@ -69,7 +69,7 @@ nonisolated struct TerminalHubIndex: Equatable, Sendable {
         var title: String {
             switch self {
             case .all: hubText("All")
-            case .needsYou: "Needs You"
+            case .needsYou: String(localized: "Needs you")
             case .running: hubText("Running")
             case .agent: hubText("Agent")
             case .idle: hubText("Not started")

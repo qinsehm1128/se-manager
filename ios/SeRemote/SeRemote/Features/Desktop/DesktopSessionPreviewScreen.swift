@@ -11,7 +11,9 @@ import UIKit
 ///     xcrun simctl launch booted <bundle> -SeSessionPreview -SeSessionState viewing
 ///
 /// `-SeSessionState` is one of `viewing` (no control), `controlling` (control
-/// on, feed streaming) or `connecting` (no frames yet).
+/// on, feed streaming) or `connecting` (no frames yet). Opening the page starts
+/// control, so `viewing` also needs `-se.desktop.startInControl NO`.
+/// `-SeSessionRotation landscape,portrait` turns the device in steps.
 struct DesktopSessionPreviewScreen: View {
     @State private var session: WorkspaceSession
     @State private var settings: AppSettings
@@ -39,6 +41,15 @@ struct DesktopSessionPreviewScreen: View {
         _navigation = State(initialValue: navigation)
     }
 
+    private static func rotate() async {
+        let steps = UserDefaults.standard.string(forKey: "SeSessionRotation")?.split(separator: ",") ?? []
+        for step in steps {
+            try? await Task.sleep(for: .seconds(3))
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            scene?.requestGeometryUpdate(.iOS(interfaceOrientations: step == "landscape" ? .landscapeRight : .portrait))
+        }
+    }
+
     static var isRequested: Bool {
         ProcessInfo.processInfo.arguments.contains("-SeSessionPreview")
     }
@@ -61,7 +72,10 @@ struct DesktopSessionPreviewScreen: View {
         .seThemeMode(.night)
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
-        .task { await DesktopSessionPreviewSeed.apply(scenario, to: session) }
+        .task {
+            await DesktopSessionPreviewSeed.apply(scenario, to: session)
+            await Self.rotate()
+        }
     }
 }
 

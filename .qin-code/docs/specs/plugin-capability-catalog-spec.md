@@ -29,11 +29,11 @@ artifact: {"work_id":null,"created_by_session":"session_lizard_1794024668506_6ff
 
 ### 统计
 
-当前目录修订 `2026-12-26.workbench.v1`（桌面 Rust 注册表）；渲染端回退目录仍报告画布契约修订 `2026-12-15.canvas.v2`，未安装空间适配器时为 `2026-12-15.canvas.v1`。下表按 `src-tauri/src/plugin_capability_registry.rs` 的规范 op 统计，不重复计算别名。共 540 项可调用；Group A / B / C 分别登记 263 / 161 / 155 项。
+当前目录修订 `2026-12-26.workbench.v2`（桌面 Rust 注册表）；渲染端回退目录仍报告画布契约修订 `2026-12-15.canvas.v2`，未安装空间适配器时为 `2026-12-15.canvas.v1`。下表按 `src-tauri/src/plugin_capability_registry.rs` 的规范 op 统计，不重复计算别名。共 541 项可调用；Group A / B / C 分别登记 264 / 161 / 155 项。
 
 | 来源 | 总数 | OPEN | OPEN-REDACTED | SECRET-EXCLUDED | INTERNAL |
 |---|---|---|---|---|---|
-| Rust 注册表（含 renderer 与事件） | 579 | 519 | 21 | 17 | 22 |
+| Rust 注册表（含 renderer 与事件） | 580 | 520 | 21 | 17 | 22 |
 | 其中：渲染端回退目录 `RENDERER_GROUP_C_CATALOG` | 62 | 61 | 1 | 0 | 0 |
 
 Tauri 命令覆盖单独核对：`check_catalog.py` 对 `generate_handler!` 去重后统计到 422 条命令，未分类 0 条。命令、规范 op 与分域表行不是一一对应关系，不相加。
@@ -1037,6 +1037,7 @@ bridge 的独立 token 不是外部 MCP bearer，也不是插件授权令牌。H
 | se.remote.desktop.webSetSettings | PUT /remote-desktop/settings; PUT /api/remote-desktop/settings — web/router.rs | W | profile | grant | OPEN | LocalOperator only; partial camelCase boolean update; same persistence as Tauri. |
 | se.remote.desktop.webEmergencyStop | POST /remote-desktop/stop; POST /api/remote-desktop/stop — web/router.rs | W | profile | none | OPEN | LocalOperator safety stop, returns `{ok:true}`. Closes viewers/controllers and disables control. |
 | se.remote.attachments.stage | POST /remote/attachments/stage — web/router.rs; web/remote_attachments_api.rs; remote_attachments.rs | W | profile | none | OPEN | RemoteAttachment; scope `terminal.input` (the returned path is typed into a terminal). Supports both strict raster image uploads (`image/png`, `image/jpeg`, ≤8 MiB, magic-byte check + header-only dimension cap 4096x4096) and generic file uploads (any valid non-raster MIME up to 25 MiB with optional percent-encoded `X-Attachment-Filename` header, basename sanitized against traversal/control chars). Stages under the app-owned temp dir `se-remote-attachments/` with unix 0700 dir / 0600 file; TTL 24h (swept per stage + at server startup), at most 50 files. Returns `{success:true,data:{path,bytes,width,height,mime,fileName?}}` (`width=0, height=0` for non-images) with an absolute path; failures use `{success:false,error,code}` (`EMPTY_BODY`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`, `CONTENT_TYPE_MISMATCH`, `INVALID_IMAGE`, `IMAGE_DIMENSIONS_TOO_LARGE`, `STAGE_FAILED`). File contents are never logged. |
+| se.remote.desktopFiles.receive | POST/GET/PUT/DELETE `/remote/desktop/files` (`web/desktop_files_api.rs`) | W | profile | grant | OPEN | paired `screen.control` only; creates resumable upload, streams raw PUT chunks into Downloads, completes with collision-safe filename and retries the same completion for 10 minutes; stable errors include `CONTROL_DISABLED`, `SCREEN_UNSUPPORTED`, `PAYLOAD_TOO_LARGE`, `TOO_MANY_UPLOADS`, `OFFSET_MISMATCH`, `UPLOAD_INTERRUPTED`, `UPLOAD_NOT_FOUND`, `DOWNLOADS_DENIED`, `DISK_FULL`; never returns paths or logs names |
 
 | se.remote.desktop.negotiate | WS `desktop_capabilities` / `desktop_capabilities_ok` — web/desktop_caps.rs | R | session | n/a | INTERNAL | Per-socket intersection; unknown fields/array values ignored, unlock false; not authority. No changes to QUIC auth_ok. |
 | se.remote.desktop.setVisibility | WS `set_visibility` — web/remote_desktop.rs | W | session | n/a | INTERNAL | Session visibility plumbing; suspends producer and resumes with keyframe without replacing session. |

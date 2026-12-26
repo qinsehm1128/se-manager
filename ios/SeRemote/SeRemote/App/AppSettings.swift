@@ -67,6 +67,7 @@ final class AppSettings {
     private static let notificationsKey = "se.app.notifications"
     private static let hapticsKey = "se.app.haptics"
     private static let networkTelemetryKey = "se.app.networkTelemetry"
+    private static let autoReconnectKey = "se.app.autoReconnectLastHost"
 
     /// Pre-rename keys. Read-only: the first launch after the rename falls back
     /// to them so a chosen language and appearance survive. Never written again
@@ -75,6 +76,10 @@ final class AppSettings {
     private static let legacyAppearanceKey = "termul.app.appearance"
 
     private let defaults: UserDefaults
+
+    var autoReconnectLastHost: Bool {
+        didSet { defaults.set(autoReconnectLastHost, forKey: Self.autoReconnectKey) }
+    }
 
     var language: AppLanguage {
         didSet { defaults.set(language.rawValue, forKey: Self.languageKey) }
@@ -104,6 +109,7 @@ final class AppSettings {
     /// touching the real app domain.
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        autoReconnectLastHost = defaults.object(forKey: Self.autoReconnectKey) as? Bool ?? true
         language = AppLanguage(rawValue: Self.stored(defaults, Self.languageKey, legacy: Self.legacyLanguageKey) ?? "") ?? .system
         // No stored value means the user never chose: follow the phone.
         // An explicit Day/Night choice from an older build still wins.

@@ -1,6 +1,6 @@
 [package]
 name = "se-manager"
-version = "0.20.0"
+version = "0.21.0"
 description = "Project-first workspace for terminals, ACP coding agents, spatial layouts, native plugins, and remote pairing"
 authors = ["qinsehm1128", "gnoviawan (original author)", "mannnrachman (Tauri port)"]
 edition = "2021"
@@ -146,6 +146,7 @@ tokio-util = "0.7"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 tower = "0.5"
 bytes = "1"
+dirs = "6"
 hex = "0.4"
 parking_lot = "0.12"
 futures = "0.3"
@@ -318,7 +319,7 @@ ssh2 = { version = "0.9", features = ["vendored-openssl"] }
 # (`core/app_host.rs`); already in the tree via wry.
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSPasteboard", "NSPasteboardItem"] }
 # H.264 remote-desktop encoding (`screen/h264.rs`). The framework bindings are
 # MIT/Apache-2.0; the VideoToolbox calls themselves are declared locally because
 # no `objc2-video-toolbox` release is available in this build environment.

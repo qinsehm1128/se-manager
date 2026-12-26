@@ -32,6 +32,7 @@ vi.mock('../tauri-update-plan-api', async (importOriginal) => ({
 }))
 
 import { check } from '@tauri-apps/plugin-updater'
+import { restartApp } from '../app-restart'
 import {
   _resetUpdaterStateForTesting,
   checkForUpdates,
@@ -99,5 +100,56 @@ describe('installAndRestart force option', () => {
     expect(components.terminalCore).toEqual({ buildId: 'terminal-next', action: 'restart' })
     expect(components.acpCore).toEqual({ buildId: 'acp-next', action: 'restart' })
     expect(components.pluginCore).toEqual({ buildId: 'plugin-next', action: 'restart' })
+  })
+})
+
+describe('installAndRestart after the package is already installed', () => {
+  function installCalls(): number {
+    return mockInvoke.mock.calls.filter(([command]) => command === 'updater_install').length
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    _resetUpdaterStateForTesting()
+    mockSavePlan.mockResolvedValue({ success: true, data: undefined })
+    vi.mocked(restartApp).mockResolvedValue(undefined)
+  })
+
+  it('only asks for the restart again and leaves the saved plan alone', async () => {
+    await downloadDeclaredUpdate()
+
+    expect(await installAndRestart()).toEqual({ success: true, data: undefined })
+    // The old window is still open while the host finishes its exit cleanup.
+    expect(await installAndRestart()).toEqual({ success: true, data: undefined })
+
+    expect(installCalls()).toBe(1)
+    expect(restartApp).toHaveBeenCalledTimes(2)
+    expect(mockSavePlan).toHaveBeenCalledTimes(1)
+    expect(savedPlan().status).toBe('prepared')
+  })
+
+  it('runs one install for overlapping requests', async () => {
+    await downloadDeclaredUpdate()
+
+    const results = await Promise.all([installAndRestart(), installAndRestart()])
+
+    expect(results).toEqual([
+      { success: true, data: undefined },
+      { success: true, data: undefined }
+    ])
+    expect(installCalls()).toBe(1)
+    expect(mockSavePlan).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the plan prepared when only the restart fails', async () => {
+    await downloadDeclaredUpdate()
+    vi.mocked(restartApp).mockRejectedValueOnce(new Error('relaunch failed'))
+
+    expect(await installAndRestart()).toMatchObject({ success: false, error: 'relaunch failed' })
+    expect(await installAndRestart()).toEqual({ success: true, data: undefined })
+
+    expect(installCalls()).toBe(1)
+    expect(mockSavePlan).toHaveBeenCalledTimes(1)
+    expect(savedPlan().status).toBe('prepared')
   })
 })

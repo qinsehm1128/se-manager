@@ -46,6 +46,16 @@ use crate::{
 };
 
 const VIDEO_QUEUE: usize = 4;
+/// Slots video never takes, so a congested link delays control messages and
+/// heartbeats instead of ending the session.
+const CONTROL_RESERVE: usize = 32;
+const HEARTBEAT: Duration = Duration::from_secs(10);
+/// Unanswered heartbeats after which the client counts as lost (~50 s).
+const MAX_UNANSWERED_HEARTBEATS: u32 = 4;
+/// Time an older session gets to answer once its device opens a new one.
+const SUPERSEDED_PROBE: Duration = Duration::from_secs(5);
+/// Picture repair the transport asks for on the client's behalf.
+pub(crate) const RECOVER_REQUEST: &str = r#"{"type":"recover","fromSeq":0}"#;
 static NEXT_VIEWER: AtomicU64 = AtomicU64::new(1);
 
 /// Live desktop loss rate in permille (0..=1000), updated from client `stats`
@@ -567,21 +577,44 @@ enum ClientMessage {
     Button {
         button: MouseButton,
         down: bool,
+        #[serde(default)]
+        display: Option<String>,
+        #[serde(default)]
+        u: Option<f64>,
+        #[serde(default)]
+        v: Option<f64>,
+        #[serde(default)]
+        modifiers: Modifiers,
     },
     Click {
         display: String,
         button: MouseButton,
         count: u8,
+        #[serde(default)]
+        u: Option<f64>,
+        #[serde(default)]
+        v: Option<f64>,
+        #[serde(default)]
+        modifiers: Modifiers,
     },
     Scroll {
         display: String,
         dx: i32,
         dy: i32,
+        #[serde(default)]
+        unit: Option<ScrollUnit>,
+        #[serde(default)]
+        modifiers: Modifiers,
     },
     Key {
         code: String,
         down: bool,
         #[serde(default)]
+        modifiers: Modifiers,
+        #[serde(default)]
+        physical: bool,
+    },
+    Modifiers {
         modifiers: Modifiers,
     },
     Text {
@@ -651,6 +684,13 @@ fn discard_password<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
 enum ServerMessage {
     ClipboardSync { text: String },
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ScrollUnit {
+    Wheel,
+    Pixel,
+}
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthPayload {
@@ -682,7 +722,34 @@ impl ClientMessage {
                 | Self::Text { .. }
                 | Self::ClipboardSet { .. }
                 | Self::ClipboardGet
+                | Self::Modifiers { .. }
         )
+    }
+
+    fn requires_input_v2(&self) -> bool {
+        match self {
+            Self::Button {
+                display,
+                u,
+                v,
+                modifiers,
+                ..
+            } => {
+                display.is_some()
+                    || u.is_some()
+                    || v.is_some()
+                    || *modifiers != Modifiers::default()
+            }
+            Self::Click {
+                u, v, modifiers, ..
+            } => u.is_some() || v.is_some() || *modifiers != Modifiers::default(),
+            Self::Scroll {
+                unit, modifiers, ..
+            } => unit.is_some() || *modifiers != Modifiers::default(),
+            Self::Key { physical, .. } => *physical,
+            Self::Modifiers { .. } => true,
+            _ => false,
+        }
     }
 }
 
@@ -1234,6 +1301,7 @@ fn offered_caps(
         visibility_pause: true,
         // `unlock` is never offered; the intersection forces it false anyway.
         unlock: false,
+        input_v2: control,
         // GF(2^8) dual-redundancy FEC V2 and relay-path video datagrams are
         // offered to every client; the intersection only keeps them when the
         // client also declares them, so legacy clients are unaffected.
@@ -1368,10 +1436,24 @@ impl FrameFence {
     }
 }
 
+/// Whether the queue is below the share video may use.
+fn has_video_room(tx: &mpsc::Sender<Outbound>) -> bool {
+    tx.max_capacity() - tx.capacity() < VIDEO_QUEUE
+}
+
 fn send_json(tx: &mpsc::Sender<Outbound>, value: Value) -> bool {
     tx.try_send(Outbound::Plain(Message::Text(value.to_string().into())))
         .is_ok()
 }
+/// A full queue already proves traffic is pending; only a closed one ends the
+/// session.
+fn send_heartbeat(tx: &mpsc::Sender<Outbound>) -> bool {
+    !matches!(
+        tx.try_send(Outbound::Plain(Message::Ping(vec![].into()))),
+        Err(mpsc::error::TrySendError::Closed(_))
+    )
+}
+
 fn send_error(tx: &mpsc::Sender<Outbound>, code: &'static str) -> bool {
     send_json(tx, error_body(code, None, true))
 }
@@ -1447,6 +1529,10 @@ fn send_frame(
     epoch: u64,
     recover: impl FnOnce(bool),
 ) -> bool {
+    if !tx.is_closed() && !has_video_room(tx) {
+        recover(dropped_packet_is_repair(&bytes));
+        return true;
+    }
     match tx.try_send(Outbound::Video {
         message: Message::Binary(bytes.into()),
         epoch,
@@ -1551,6 +1637,92 @@ fn rebind_controller(input: &mut Option<InputController>) {
     }
 }
 
+/// Follows the host clipboard while a device controls this Mac.
+#[derive(Default)]
+struct ClipboardFollow {
+    active: bool,
+    text: Option<u64>,
+    change: Option<i64>,
+}
+
+impl ClipboardFollow {
+    /// Starts from what is on the clipboard now. Taking control must not
+    /// replace the device's own clipboard with something copied here earlier.
+    fn begin(&mut self, clipboard: &dyn screen::Clipboard) {
+        if self.active {
+            return;
+        }
+        self.active = true;
+        self.change = clipboard.change_count().ok().flatten();
+        if self.change.is_none() {
+            self.text = clipboard
+                .read_text_for_sync()
+                .ok()
+                .map(|text| screen::clipboard_fingerprint(&text));
+        }
+    }
+
+    /// The device already has `text`, so the next poll must not echo it.
+    fn known(&mut self, text: &str, change: Option<i64>) {
+        self.active = true;
+        self.text = Some(screen::clipboard_fingerprint(text));
+        self.change = change;
+    }
+
+    fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Text copied on this Mac since the last look.
+    fn poll(&mut self, clipboard: &dyn screen::Clipboard) -> Option<String> {
+        if !self.active {
+            return None;
+        }
+        let change = match clipboard.change_count() {
+            Ok(change) => change,
+            Err(error) => {
+                // This platform has no clipboard to follow.
+                log::info!(
+                    "operation=desktop_clipboard_sync stable_code={}",
+                    error.code()
+                );
+                self.stop();
+                return None;
+            }
+        };
+        if change.is_some() {
+            if change == self.change {
+                return None;
+            }
+            self.change = change;
+        }
+        match clipboard.read_text_for_sync() {
+            Ok(text) if screen::clipboard_payload_within_limit(&text) => {
+                let fingerprint = screen::clipboard_fingerprint(&text);
+                if change.is_none() && self.text == Some(fingerprint) {
+                    return None;
+                }
+                self.text = Some(fingerprint);
+                log::debug!("operation=desktop_clipboard_sync stable_code=OK");
+                Some(text)
+            }
+            Ok(_) => {
+                // Oversized host clipboard: never forward it.
+                log::debug!("operation=desktop_clipboard_sync stable_code=TOO_LARGE");
+                None
+            }
+            Err(error) => {
+                // One unreadable copy must not end synchronization.
+                log::warn!(
+                    "operation=desktop_clipboard_sync stable_code={}",
+                    error.code()
+                );
+                None
+            }
+        }
+    }
+}
+
 fn send_clipboard_sync(tx: &mpsc::Sender<Outbound>, text: &str) -> bool {
     match serde_json::to_value(ServerMessage::ClipboardSync {
         text: text.to_owned(),
@@ -1572,7 +1744,15 @@ pub(crate) struct DirectDesktopBridge {
 /// an Axum WebSocket without TCP/WS framing.
 struct ChannelSink {
     tx: mpsc::Sender<Message>,
-    pending: Option<Pin<Box<dyn std::future::Future<Output = Result<mpsc::OwnedPermit<Message>, mpsc::error::SendError<()>>> + Send>>>,
+    pending: Option<
+        Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<mpsc::OwnedPermit<Message>, mpsc::error::SendError<()>>,
+                    > + Send,
+            >,
+        >,
+    >,
     permit: Option<mpsc::OwnedPermit<Message>>,
 }
 
@@ -1721,7 +1901,10 @@ async fn run_with_input(
     .await;
 }
 
-#[allow(clippy::too_many_arguments, reason = "mirrors run_with_input session dependencies across both WebSocket and in-process QUIC transports")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors run_with_input session dependencies across both WebSocket and in-process QUIC transports"
+)]
 async fn run_with_io<S, R, E>(
     mut sink: S,
     mut source: R,
@@ -1752,7 +1935,8 @@ async fn run_with_io<S, R, E>(
     }
     let mut stops = service.subscribe_stop();
     let mut devices = authority.subscribe_devices();
-    let (tx, mut rx) = mpsc::channel(VIDEO_QUEUE);
+    let mut sessions = service.subscribe_sessions();
+    let (tx, mut rx) = mpsc::channel(VIDEO_QUEUE + CONTROL_RESERVE);
     let (close_tx, mut close_rx) = oneshot::channel::<DesktopClose>();
     let frame_fence = Arc::new(FrameFence::default());
     let writer_fence = Arc::clone(&frame_fence);
@@ -1803,11 +1987,15 @@ async fn run_with_io<S, R, E>(
     let mut last_control = service.control_enabled();
     let mut pump = tokio::time::interval(Duration::from_millis(15));
     pump.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+    let mut heartbeat = tokio::time::interval(HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
+    let mut unanswered_heartbeats = 0u32;
+    let mut last_inbound = tokio::time::Instant::now();
+    let mut hidden_since: Option<tokio::time::Instant> = None;
+    let mut end_reason = "transport_ended";
     let clipboard = clipboard_backend();
-    let mut clipboard_active = false;
-    let mut last_clipboard: Option<u64> = None;
+    let mut clipboard_follow = ClipboardFollow::default();
     let mut clipboard_tick = tokio::time::interval(Duration::from_secs(1));
     clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     clipboard_tick.tick().await;
@@ -1840,12 +2028,15 @@ async fn run_with_io<S, R, E>(
     {
         disconnect.cancel_pending();
     }
+    if let Some(p) = &principal {
+        service.announce_session(id, p.device_id());
+    }
     loop {
         let media_notify = stream.as_ref().map(|live| live.receiver.ready_notify());
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => { close = cancellation_close(&authority,principal.as_ref(),control_active); break; }
-            _ = stops.recv() => { close = DesktopClose::failure(AccessFailure::new(if service.view_enabled(){"DESKTOP_STOPPED"}else{"DESKTOP_DISABLED"},"screen.view")); break; }
+            _ = cancel.cancelled() => { end_reason = "cancelled"; close = cancellation_close(&authority,principal.as_ref(),control_active); break; }
+            _ = stops.recv() => { end_reason = "host_stopped"; close = DesktopClose::failure(AccessFailure::new(if service.view_enabled(){"DESKTOP_STOPPED"}else{"DESKTOP_DISABLED"},"screen.view")); break; }
             _ = &mut auth_deadline, if principal.is_none() => { close = DesktopClose::failure(AccessFailure::new("UNAUTHORIZED","screen.view")); break; }
             _ = async {
                 if let Some(notify) = &media_notify {
@@ -1909,8 +2100,20 @@ async fn run_with_io<S, R, E>(
                     if stop_session { break; }
                 }
             }
-            _ = heartbeat.tick() => {
-                if tx.try_send(Outbound::Plain(Message::Ping(vec![].into()))).is_err() { break; }
+            started = sessions.recv() => {
+                let superseded = match started {
+                    Ok((other, device)) => other != id
+                        && principal.as_ref().is_some_and(|p| p.device_id() == device),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                // A live session answers and stays; one left behind by a
+                // network switch or a suspended app ends within the window.
+                if superseded {
+                    if !send_heartbeat(&tx) { break; }
+                    unanswered_heartbeats = MAX_UNANSWERED_HEARTBEATS;
+                    heartbeat.reset_after(SUPERSEDED_PROBE);
+                }
             }
             changed = devices.changed() => {
                 if changed.is_err() { break; }
@@ -1936,8 +2139,7 @@ async fn run_with_io<S, R, E>(
                         if was_active && negotiated {
                             let _ = send_json(&tx, json!({"type":"control_state","enabled":service.control_enabled(),"active":false}));
                         }
-                        clipboard_active = false;
-                        last_clipboard = None;
+                        clipboard_follow.stop();
                         disconnect.cancel_pending();
                     }
                     host = updated;
@@ -1988,19 +2190,18 @@ async fn run_with_io<S, R, E>(
                     if !enabled {
                         input = None;
                         control_active = false;
-                        clipboard_active = false;
-                        last_clipboard = None;
+                        clipboard_follow.stop();
                     }
                     if enabled != last_control {
                         last_control = enabled;
                         if !send_json(&tx,json!({"type":"control_state","enabled":enabled,"active":input.is_some()})) {break}
                     }
-                    if caps.host_state && host_revision_sent != Some(host.revision) && tx.capacity() > 0 {
+                    if caps.host_state && host_revision_sent != Some(host.revision) && has_video_room(&tx) {
                         let mut event = serde_json::to_value(host).expect("host state serializes");
                         event["type"] = json!("host_state");
                         if send_json(&tx,event) { host_revision_sent = Some(host.revision); }
                     }
-                    if caps.path_stats && now >= next_path && tx.capacity() > 0 {
+                    if caps.path_stats && now >= next_path && has_video_room(&tx) {
                         next_path = now + Duration::from_secs(1);
                         let mut stats = carrier.as_ref().and_then(DesktopCarrierContext::path_observation)
                             .map(|sample| serde_json::to_value(sample).expect("path observation serializes"))
@@ -2021,7 +2222,7 @@ async fn run_with_io<S, R, E>(
                     if !service.view_enabled() { close=DesktopClose::failure(AccessFailure::new("DESKTOP_DISABLED","screen.view")); break; }
                     if !visible || host_blocks_capture(host) || restore.is_some() { continue; }
                     // Skip sampling under pressure; no cursor backlog can consume the video queue.
-                    if caps.reliable_cursor() && now >= next_cursor && tx.capacity() == VIDEO_QUEUE {
+                    if caps.reliable_cursor() && now >= next_cursor && tx.capacity() == tx.max_capacity() {
                         next_cursor = now + Duration::from_millis(screen::cursor::RELIABLE_INTERVAL_MS as u64);
                         if let Some(sample) = screen::cursor::sample(&live.display) {
                             live.cursor_seq = live.cursor_seq.wrapping_add(1);
@@ -2053,7 +2254,7 @@ async fn run_with_io<S, R, E>(
                         let (epoch, status) = live.session.audio_status();
                         if matches!(status, AudioStatus::Active | AudioStatus::Unavailable)
                             && audio_notice != Some((epoch, status))
-                            && tx.capacity() > 0
+                            && has_video_room(&tx)
                         {
                             let enabled = status == AudioStatus::Active;
                             let code = (!enabled).then_some("AUDIO_UNAVAILABLE");
@@ -2103,47 +2304,22 @@ async fn run_with_io<S, R, E>(
                 }
             }
             _ = clipboard_tick.tick() => {
-                if !clipboard_active || host_state::snapshot().blocks_frames() { continue; }
-                let Some(p) = &principal else {
-                    clipboard_active = false;
-                    continue;
-                };
+                if !clipboard_follow.active || host_state::snapshot().blocks_frames() { continue; }
                 if !service.control_enabled()
-                    || authority.require_scope(p, "screen.control").is_err()
+                    || !principal.as_ref().is_some_and(|p| authority.require_scope(p, "screen.control").is_ok())
                 {
-                    clipboard_active = false;
-                    last_clipboard = None;
+                    clipboard_follow.stop();
                     continue;
                 }
-                match clipboard.read_text() {
-                    Ok(text) if screen::clipboard_payload_within_limit(&text) => {
-                        let fingerprint = screen::clipboard_fingerprint(&text);
-                        if last_clipboard != Some(fingerprint) {
-                            last_clipboard = Some(fingerprint);
-                            log::debug!(
-                                "operation=desktop_clipboard_sync stable_code=OK"
-                            );
-                            if !send_clipboard_sync(&tx, &text) { break; }
-                        }
-                    }
-                    Ok(_) => {
-                        // Oversized host clipboard: never forward it.
-                        log::debug!(
-                            "desktop_clipboard_skipped stable_code=TOO_LARGE",
-
-                        );
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "desktop_clipboard_read_failed stable_code={}",
-                            error.code()
-                        );
-                        // Stop polling until the client explicitly re-enables.
-                        clipboard_active = false;
-                    }
+                if let Some(text) = clipboard_follow.poll(&*clipboard) {
+                    if !send_clipboard_sync(&tx, &text) { break; }
                 }
             }
             message = source.next() => {
+                if matches!(message, Some(Ok(_))) {
+                    unanswered_heartbeats = 0;
+                    last_inbound = tokio::time::Instant::now();
+                }
                 let text = match message {
                     Some(Ok(Message::Text(text))) => text,
                     Some(Ok(Message::Binary(bytes))) => match decode_binary_json_frame(&bytes) {
@@ -2156,8 +2332,8 @@ async fn run_with_io<S, R, E>(
                     },
                     Some(Ok(Message::Ping(bytes))) => { if tx.try_send(Outbound::Plain(Message::Pong(bytes))).is_err(){break} continue },
                     Some(Ok(Message::Pong(_))) => continue,
-                    Some(Ok(Message::Close(_))) => break,
-                    None | Some(Err(_)) => { unexpected_disconnect = true; break; }
+                    Some(Ok(Message::Close(_))) => { end_reason = "client_closed"; break; }
+                    None | Some(Err(_)) => { end_reason = "read_failed"; unexpected_disconnect = true; break; }
                 };
                 if text.len() > screen::MAX_CLIPBOARD_BYTES + 16 * 1024 && !(negotiated && caps.clipboard_image) {
                     // Match the legacy transport ceiling: it terminated the
@@ -2177,6 +2353,7 @@ async fn run_with_io<S, R, E>(
                             Ok(p) => {
                                 ticket.bind_device(p.device_id());
                                 if authority.require_scope(&p, "screen.control").is_ok() { disconnect.cancel_pending(); }
+                                service.announce_session(id, p.device_id());
                                 principal=Some(p);
                             }
                             Err(e) => { close=DesktopClose::failure(AccessFailure::new(e.code(),"screen.view")); break; }
@@ -2186,6 +2363,10 @@ async fn run_with_io<S, R, E>(
                     continue;
                 }
                 if !negotiated && msg.versioned_action() {
+                    if !send_error(&tx, "INVALID_REQUEST") { break; }
+                    continue;
+                }
+                if msg.requires_input_v2() && (!negotiated || !caps.input_v2) {
                     if !send_error(&tx, "INVALID_REQUEST") { break; }
                     continue;
                 }
@@ -2239,6 +2420,8 @@ async fn run_with_io<S, R, E>(
                         if !caps.visibility_pause { Err("INVALID_REQUEST") }
                         else {
                             visible = requested;
+                            hidden_since = (!visible)
+                                .then(|| hidden_since.unwrap_or_else(tokio::time::Instant::now));
                             let woke = if visible && service.is_native() {
                                 tokio::task::spawn_blocking(|| {
                                     host_state::wake_display_if_needed("visibility_resume")
@@ -2388,8 +2571,7 @@ async fn run_with_io<S, R, E>(
                             Ok(displays) if !displays.iter().any(|d|d.id==display) => Err("DISPLAY_NOT_FOUND"),
                             Ok(displays) => {
                                 drop_controller(&mut input,&mut control_active,&service,id);
-                                clipboard_active=false;
-                                last_clipboard=None;
+                                clipboard_follow.stop();
                                 stop_stream(&mut stream,&service,id,"OK");
                                 frame_fence.update(!visible || host_blocks_capture(host), true);
                                 record_desktop_loss_permille(0);
@@ -2534,9 +2716,7 @@ async fn run_with_io<S, R, E>(
                         } else {
                             match clipboard.write_text(&text) {
                                 Ok(()) => {
-                                    clipboard_active=true;
-                                    // Suppress the echo the next poll would see.
-                                    last_clipboard=Some(screen::clipboard_fingerprint(&text));
+                                    clipboard_follow.known(&text, clipboard.change_count().ok().flatten());
                                     log::info!(
                                         "operation=desktop_clipboard_set stable_code=OK"
                                     );
@@ -2553,10 +2733,12 @@ async fn run_with_io<S, R, E>(
                         }
                     }
                     ClientMessage::ClipboardGet => {
-                        clipboard_active=true;
+                        clipboard_follow.begin(&*clipboard);
+                        // Counted before reading: a copy in between is sent again, not lost.
+                        let change = clipboard.change_count().ok().flatten();
                         match clipboard.read_text() {
                             Ok(text) if screen::clipboard_payload_within_limit(&text) => {
-                                last_clipboard=Some(screen::clipboard_fingerprint(&text));
+                                clipboard_follow.known(&text, change);
                                 log::info!(
                                     "operation=desktop_clipboard_get stable_code=OK"
                                 );
@@ -2575,7 +2757,6 @@ async fn run_with_io<S, R, E>(
                                     "desktop_clipboard_get stable_code={}",
                                     error.code()
                                 );
-                                clipboard_active=false;
                                 Err(error.code())
                             }
                         }
@@ -2619,7 +2800,7 @@ async fn run_with_io<S, R, E>(
                             }
                         }
                     }
-                    ClientMessage::Stop => { close=DesktopClose::stopped(); break; }
+                    ClientMessage::Stop => { end_reason = "client_stopped"; close=DesktopClose::stopped(); break; }
                     msg => {
                         if stream.is_some()
                             && service.is_native()
@@ -2640,10 +2821,10 @@ async fn run_with_io<S, R, E>(
                                 }
                             }
                         }
-                        let result=inject(msg,&stream,&mut input,&authority,p);
+                        let result=inject(msg,&stream,&mut input,&authority,p,caps.input_v2);
                         if result.is_ok() && !control_active {
                             control_active=true;
-                            clipboard_active=true;
+                            clipboard_follow.begin(&*clipboard);
                             service.controller_active(id);
                             lock_proof = service.disconnect_lock_proof();
                             disconnect.controller_connected(id,p.device_id());
@@ -2657,8 +2838,27 @@ async fn run_with_io<S, R, E>(
                 };
                 if let Err(e)=result {if !send_access_error(&tx,AccessFailure::new(e,if is_input{"screen.control"}else{"screen.view"})){break}}
             }
+            // Last on purpose: anything already received is handled first and
+            // counts as an answer, even after the loop was busy for a while.
+            _ = heartbeat.tick() => {
+                if unanswered_heartbeats >= MAX_UNANSWERED_HEARTBEATS {
+                    end_reason = "client_lost";
+                    unexpected_disconnect = true;
+                    close.code = 1001;
+                    close.reason = "client lost";
+                    break;
+                }
+                unanswered_heartbeats += 1;
+                if !send_heartbeat(&tx) { break; }
+            }
         }
     }
+    log::info!(
+        "operation=desktop_session_end reason={end_reason} close_code={} hidden_ms={} idle_ms={}",
+        close.code,
+        hidden_since.map_or(0, |since| since.elapsed().as_millis()),
+        last_inbound.elapsed().as_millis()
+    );
     // Lease lifecycle: this viewer's virtual display ends with its session.
     frame_fence.update(true, false);
     let _ = tokio::task::spawn_blocking(move || drop(owner)).await;
@@ -2784,27 +2984,77 @@ fn inject(
     input: &mut Option<InputController>,
     authority: &Arc<RemoteAccessAuthority>,
     principal: &RemotePrincipal,
+    input_v2: bool,
 ) -> DesktopResult<()> {
     let display = &stream.as_ref().ok_or("INVALID_REQUEST")?.display;
     let controller = ensure_controller(input, authority, principal)?;
+    if input_v2 {
+        controller.enable_input_v2();
+    }
     let result = match msg {
         ClientMessage::Pointer { display: d, u, v } if &d == display => {
             controller.pointer_move(display, u, v)
         }
-        ClientMessage::Button { button, down } => controller.button(display, button, down),
+        ClientMessage::Button {
+            button,
+            down,
+            display: button_display,
+            u,
+            v,
+            modifiers,
+        } => {
+            if button_display
+                .as_deref()
+                .is_some_and(|value| value != display)
+            {
+                return Err("INVALID_REQUEST");
+            }
+            let coordinate = u.zip(v);
+            if u.is_some() != v.is_some() {
+                return Err("INVALID_REQUEST");
+            }
+            if coordinate.is_some() && button_display.is_none() {
+                return Err("INVALID_REQUEST");
+            }
+            if input_v2 {
+                controller.button_v2(display, button, down, coordinate, modifiers)
+            } else {
+                controller.button(display, button, down)
+            }
+        }
         ClientMessage::Click {
             display: d,
             button,
             count,
-        } if &d == display => controller.click(display, &button, count),
-        ClientMessage::Scroll { display: d, dx, dy } if &d == display => {
-            controller.scroll(display, dx, dy)
+            u,
+            v,
+            modifiers,
+        } if &d == display => {
+            if u.is_some() != v.is_some() {
+                return Err("INVALID_REQUEST");
+            }
+            if input_v2 {
+                controller.click_v2(display, button, count, u.zip(v), modifiers)
+            } else {
+                controller.click(display, &button, count)
+            }
+        }
+        ClientMessage::Scroll {
+            display: d,
+            dx,
+            dy,
+            unit,
+            modifiers,
+        } if &d == display => {
+            controller.scroll_v2(display, dx, dy, unit == Some(ScrollUnit::Pixel), modifiers)
         }
         ClientMessage::Key {
             code,
             down,
             modifiers,
-        } => controller.key(display, &code, down, modifiers),
+            physical,
+        } => controller.key(display, &code, down, modifiers, physical),
+        ClientMessage::Modifiers { modifiers } => controller.set_modifiers(display, modifiers),
         ClientMessage::Text { text } => controller.text(display, &text),
         _ => return Err("INVALID_REQUEST"),
     };
@@ -2876,6 +3126,10 @@ fn decode_binary_json_frame(bytes: &[u8]) -> Result<String, &'static str> {
 #[cfg(test)]
 #[path = "remote_desktop_shutdown_tests.rs"]
 mod shutdown_tests;
+
+#[cfg(test)]
+#[path = "remote_desktop_liveness_tests.rs"]
+mod liveness_tests;
 
 #[cfg(test)]
 #[path = "remote_desktop_tests.rs"]

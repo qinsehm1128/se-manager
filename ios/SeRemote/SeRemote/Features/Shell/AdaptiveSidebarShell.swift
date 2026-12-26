@@ -87,8 +87,8 @@ struct AdaptiveSidebarShell: View {
             header
             if !collapsed {
                 search
-                    .padding(.top, 4)
-                    .padding(.bottom, 8)
+                    .padding(.top, 1)
+                    .padding(.bottom, 5)
             }
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: collapsed ? .center : .leading, spacing: 0) {
@@ -203,8 +203,7 @@ struct AdaptiveSidebarShell: View {
         SeIconView(icon: icon, size: 13, stroke: 1.6, color: palette.inkSecondary)
             .frame(width: 28, height: 28)
             .background(mode.insetFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .contentShape(Rectangle())
-            .frame(width: 44, height: 44)
+            .seHitTarget()
             .accessibilityLabel(label)
     }
 
@@ -235,7 +234,7 @@ struct AdaptiveSidebarShell: View {
                     .strokeBorder(mode.insetStroke, lineWidth: 1)
             }
             .padding(.horizontal, 12)
-            .contentShape(Rectangle())
+            .seHitTarget()
         }
         .buttonStyle(SePressable())
     }
@@ -299,7 +298,7 @@ struct AdaptiveSidebarShell: View {
             .frame(width: collapsed ? 44 : nil, height: 36)
             .background(on ? palette.accentSubtle : Color.clear,
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .seHitTarget()
         }
         .buttonStyle(SePressable())
         .disabled(onOpenTerminal == nil)
@@ -363,7 +362,7 @@ struct AdaptiveSidebarShell: View {
         .padding(.vertical, collapsed ? 0 : 9)
         .frame(width: collapsed ? 44 : nil, height: collapsed ? 34 : nil)
         .background(mode.insetFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .padding(.top, collapsed ? 6 : 2)
+        .seHitTarget()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(hostName)
         .accessibilityValue(hostOnline ? String(localized: "Connected") : String(localized: "Offline"))

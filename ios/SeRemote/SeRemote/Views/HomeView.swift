@@ -9,7 +9,6 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.sePalette) private var palette
     @Environment(\.seThemeMode) private var mode
-    @Environment(\.duoVerticalEdge) private var duoVerticalEdge
 
     @State private var showPairing = false
     @State private var showSettings = false
@@ -20,15 +19,8 @@ struct HomeView: View {
     @State private var actionLink: RemoteLink?
     @State private var activity = ShellPairingActivity()
 
-    private var recentHost: RemoteLink? {
-        var best: (link: RemoteLink, date: Date)?
-        for link in store.savedLinks {
-            let date = activityDate(for: link)
-            if best == nil || date > best!.date {
-                best = (link, date)
-            }
-        }
-        return best?.link
+    private var recentHosts: [RemoteLink] {
+        store.savedLinks.sorted { activityDate(for: $0) > activityDate(for: $1) }
     }
 
     private func activityDate(for link: RemoteLink) -> Date {
@@ -39,17 +31,13 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
+            Group {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         pageTop
-                        if let recentHost {
-                            resumeRow(recentHost)
-                                .padding(.horizontal, 18)
-                                .padding(.top, 12)
+                        if !store.savedLinks.isEmpty {
+                            SeGroupLabel(title: String(localized: "Recent hosts"), count: String(format: "%02d", store.savedLinks.count))
                         }
-
-                        SeGroupLabel(title: String(localized: "Recent hosts"), count: String(format: "%02d", store.savedLinks.count))
 
                         if store.savedLinks.isEmpty {
                             emptyState
@@ -59,26 +47,19 @@ struct HomeView: View {
                                 columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2),
                                 spacing: 10
                             ) {
-                                ForEach(Array(store.savedLinks.enumerated()), id: \.element.id) { index, link in
+                                ForEach(Array(recentHosts.enumerated()), id: \.element.id) { index, link in
                                     hostRow(index: index, link: link)
                                 }
                             }
                             .padding(.horizontal, 18)
                         } else {
                             VStack(spacing: 0) {
-                                ForEach(Array(store.savedLinks.enumerated()), id: \.element.id) { index, link in
+                                ForEach(Array(recentHosts.enumerated()), id: \.element.id) { index, link in
                                     hostRow(index: index, link: link)
                                 }
                             }
                             .padding(.horizontal, 18)
                         }
-
-                        SeLinkRow(title: String(localized: "Add host with pairing link")) {
-                            store.dismissError()
-                            showPairing = true
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 4)
 
                         if store.isPairing {
                             ProgressView("Pairing device…")
@@ -91,38 +72,23 @@ struct HomeView: View {
                                 .padding(.top, 8)
                         }
 
-                        Color.clear
-                            .frame(height: 120)
                     }
+                    .padding(.bottom, 24)
                     .frame(maxWidth: sizeClass == .regular ? 860 : 680)
                     .frame(maxWidth: .infinity)
                 }
-
-                dock
             }
             .background(SeVelvetBackdrop())
             .foregroundStyle(palette.ink)
             .toolbar {
-                ToolbarItem(placement: DuoToolbarPlacement.pinnedTrailing) {
-                    Button {
-                        store.dismissError()
-                        showPairing = true
-                    } label: {
-                        Image(systemName: "qrcode.viewfinder")
+                if !store.savedLinks.isEmpty {
+                    ToolbarItem(placement: DuoToolbarPlacement.pinnedTrailing) {
+                        Button(action: pair) { Image(systemName: "qrcode.viewfinder") }
+                            .accessibilityLabel(String(localized: "Pair a new host"))
+                            .accessibilityIdentifier("home.pair")
                     }
-                    .accessibilityLabel(String(localized: "Pair a new host"))
+                    .duoVisibilityPriority(.high)
                 }
-                .duoVisibilityPriority(.high)
-
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        activity.reload()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel(String(localized: "Refresh"))
-                }
-                .duoVisibilityPriority(.standard)
 
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -233,54 +199,24 @@ struct HomeView: View {
         .padding(.top, 4)
     }
 
-    private func resumeRow(_ link: RemoteLink) -> some View {
-        SeResumeRow(
-            title: link.title,
-            meta: resumeMeta(link),
-            actionTitle: String(localized: "Continue →"),
-            onTap: { open(link) }
-        )
+    private func pair() {
+        store.dismissError()
+        showPairing = true
     }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 2) {
-                Text("No saved hosts yet")
-                    .font(SeNocturneType.font(13, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                SeInfoTip(text: String(localized: "Open SeRemote on the Mac, then scan the QR code or paste the access link."))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(mode.hairline, lineWidth: 1)
-        }
-    }
-
-    private var dock: some View {
-        SeSolidButton(title: String(localized: "Pair a new host"), icon: .plus) {
-            store.dismissError()
-            showPairing = true
+        VStack(spacing: 18) {
+            Image(systemName: "server.rack")
+                .font(.largeTitle)
+                .foregroundStyle(palette.inkSecondary)
+                .accessibilityHidden(true)
+            Text("No saved hosts yet").font(SeNocturneType.headline)
+            SeSolidButton(title: String(localized: "Pair a new host"), icon: .plus, action: pair)
+                .frame(maxWidth: 320)
+                .accessibilityIdentifier("home.pair")
         }
         .frame(maxWidth: .infinity)
-        .accessibilityIdentifier("home.pair")
-        .padding(.horizontal, 18)
-        .padding(.top, duoVerticalEdge != nil ? 12 : 20)
-        .padding(.bottom, duoVerticalEdge != nil ? 16 : 28)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: palette.canvas.opacity(0), location: 0),
-                    .init(color: palette.canvas.opacity(0.86), location: 0.45),
-                    .init(color: palette.canvas, location: 0.72)
-                ],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-        )
+        .padding(.vertical, 80)
     }
 
     // MARK: - Data
@@ -300,12 +236,6 @@ struct HomeView: View {
             return String(localized: "Last opened") + " " + relative(date)
         }
         return String(localized: "Saved") + " " + link.createdAt.formatted(date: .numeric, time: .omitted)
-    }
-
-    private func resumeMeta(_ link: RemoteLink) -> String {
-        if let date = activity.connectedDate(for: link) { return String(localized: "Last connected") + " · " + relative(date) }
-        if let date = activity.date(for: link) { return String(localized: "Last opened") + " · " + relative(date) }
-        return String(localized: "Saved")
     }
 
     private func relative(_ date: Date) -> String {

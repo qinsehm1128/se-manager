@@ -475,7 +475,8 @@ nonisolated enum DesktopVirtualKeyboardCatalog {
     static func synthesizeInput(
         for key: DesktopVirtualKey,
         state: inout DesktopVirtualKeyboardState,
-        timestamp: TimeInterval = 0
+        timestamp: TimeInterval = 0,
+        physical: Bool = false
     ) -> [DesktopInputMessage] {
         switch key.action {
         case let .modifier(kind):
@@ -508,7 +509,7 @@ nonisolated enum DesktopVirtualKeyboardCatalog {
             // When only Shift is active on a symbol key (e.g. Shift+1 -> "!"),
             // send committed text so punctuation is independent of host layout;
             // when Ctrl/Opt/Cmd is also held, preserve the real keycode shortcut.
-            if current.shift, !state.hasNonShiftActive, let shiftedText {
+            if !physical, current.shift, !state.hasNonShiftActive, let shiftedText {
                 state.consumeSticky()
                 return [.text(shiftedText)]
             }
@@ -556,7 +557,17 @@ struct DesktopVirtualKeyboardView: View {
     let onSwitchToPhoneKeyboard: () -> Void
     let onHide: () -> Void
 
-    @State private var keyboardState = DesktopVirtualKeyboardState()
+    var sharedKeyboard: Binding<DesktopVirtualKeyboardState>?
+    var physical = false
+    // TerminalWorkbench also uses this keyboard, without a desktop session.
+    @State private var terminalKeyboard = DesktopVirtualKeyboardState()
+    private var keyboardState: DesktopVirtualKeyboardState {
+        get { sharedKeyboard?.wrappedValue ?? terminalKeyboard }
+        nonmutating set {
+            if let sharedKeyboard { sharedKeyboard.wrappedValue = newValue }
+            else { terminalKeyboard = newValue }
+        }
+    }
     @State private var localFunctionLayer = false
 
     private var showFunctionLayer: Bool {
@@ -607,12 +618,6 @@ struct DesktopVirtualKeyboardView: View {
         .opacity(enabled ? 1 : 0.45)
         .allowsHitTesting(enabled)
         .disabled(!enabled)
-        .onChange(of: enabled) { _, isEnabled in
-            if !isEnabled { keyboardState.resetAll() }
-        }
-        .onDisappear {
-            keyboardState.resetAll()
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("desktop.virtualKeyboard")
     }
@@ -624,7 +629,6 @@ struct DesktopVirtualKeyboardView: View {
             Spacer(minLength: 16)
 
             Button {
-                keyboardState.resetAll()
                 triggerSelectionHaptic()
                 onSwitchToPhoneKeyboard()
             } label: {
@@ -636,7 +640,7 @@ struct DesktopVirtualKeyboardView: View {
                         .fill(Color.clear)
                         .frame(width: 44, height: 2.5)
                 }
-                .frame(minWidth: 72, minHeight: 40)
+                .frame(minWidth: 72, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -659,13 +663,12 @@ struct DesktopVirtualKeyboardView: View {
             Spacer(minLength: 8)
 
             Button {
-                keyboardState.resetAll()
                 onHide()
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(palette.ink.opacity(0.85))
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -853,12 +856,16 @@ struct DesktopVirtualKeyboardView: View {
 
     private func fireKey(_ key: DesktopVirtualKey) {
         guard enabled else { return }
+        // Only the session consumes a sticky key, after transmitting key-up.
+        var snapshot = keyboardState
         let messages = DesktopVirtualKeyboardCatalog.synthesizeInput(
             for: key,
-            state: &keyboardState,
-            timestamp: ProcessInfo.processInfo.systemUptime
+            state: &snapshot,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            physical: physical
         )
         guard !messages.isEmpty else { return }
+        if sharedKeyboard == nil { terminalKeyboard = snapshot }
         triggerLightHaptic()
         for message in messages {
             onInput(message)

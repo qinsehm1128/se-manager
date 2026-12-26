@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Stable catalog revision emitted in `se.host.capabilities()` replies.
-pub const CAPABILITY_CATALOG_REVISION: &str = "2026-12-26.workbench.v1";
+pub const CAPABILITY_CATALOG_REVISION: &str = "2026-12-26.workbench.v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CapabilityGroup {
@@ -3096,6 +3096,15 @@ pub const CAPABILITY_CATALOG: &[CapabilityDescriptor] = &[
         CapabilityClass::Write,
         "profile",
         ConfirmLevel::None,
+        CapabilityExposure::Open,
+        CapabilityBackend::Rust,
+    ),
+    cap(
+        "se.remote.desktopFiles.receive",
+        CapabilityGroup::A,
+        CapabilityClass::Write,
+        "profile",
+        ConfirmLevel::Grant,
         CapabilityExposure::Open,
         CapabilityBackend::Rust,
     ),

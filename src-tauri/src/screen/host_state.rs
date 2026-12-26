@@ -66,6 +66,39 @@ pub(crate) fn snapshot() -> Snapshot {
     *last
 }
 
+/// How long a capture-permission answer is reused. The query is a synchronous
+/// round trip to the system privacy service (3.6 ms typical, 17 ms worst) and
+/// `snapshot` runs for every input event, so asking each time delays the pointer.
+#[cfg(target_os = "macos")]
+const CAPTURE_PERMISSION_TTL: Duration = Duration::from_secs(1);
+
+#[cfg(target_os = "macos")]
+fn reuse_recent(
+    slot: &Mutex<Option<(Instant, bool)>>,
+    now: Instant,
+    query: impl FnOnce() -> bool,
+) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match *slot {
+        Some((at, value)) if now.saturating_duration_since(at) < CAPTURE_PERMISSION_TTL => value,
+        _ => {
+            let value = query();
+            *slot = Some((now, value));
+            value
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn capture_authorized() -> bool {
+    static RECENT: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    reuse_recent(
+        &RECENT,
+        Instant::now(),
+        crate::macos_permissions::desktop_capture_authorized,
+    )
+}
+
 #[cfg(target_os = "macos")]
 fn current() -> (State, Option<&'static str>) {
     use crate::macos_permissions as permissions;
@@ -75,7 +108,7 @@ fn current() -> (State, Option<&'static str>) {
     match permissions::desktop_session_locked() {
         Some(true) => (State::Locked, None),
         None => (State::Unsupported, Some("SCREEN_UNSUPPORTED")),
-        Some(false) if !permissions::desktop_capture_authorized() => (
+        Some(false) if !capture_authorized() => (
             State::PermissionsMissing,
             Some("SCREEN_PERMISSION_REQUIRED"),
         ),
@@ -327,6 +360,20 @@ pub(crate) fn set_prevent_display_sleep(active: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn capture_permission_is_asked_again_only_after_the_ttl() {
+        let slot = Mutex::new(None);
+        let t0 = Instant::now();
+        assert!(reuse_recent(&slot, t0, || true));
+        let just_before = t0 + CAPTURE_PERMISSION_TTL - Duration::from_millis(1);
+        assert!(reuse_recent(&slot, just_before, || panic!("still fresh")));
+        assert!(
+            !reuse_recent(&slot, t0 + CAPTURE_PERMISSION_TTL, || false),
+            "a revoked permission is noticed"
+        );
+    }
 
     #[test]
     fn revisions_change_only_on_observed_transitions() {

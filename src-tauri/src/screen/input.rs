@@ -1,20 +1,30 @@
 //! Bounded, generation-scoped desktop input. The host must explicitly `rearm`
 //! after consent, then create a fresh controller. Success means queue admission,
 //! not delivery; asynchronous failures revoke the entire input generation.
-//! No input (including Enigo's automatic key cleanup) is emitted after disarm.
+//!
+//! A controller releases the modifiers, keys and buttons it pressed when it
+//! ends, loses permission or, once `inputV2` is negotiated, stays silent for
+//! `INPUT_LEASE`. Revocation returns only after that release, and no native
+//! call follows it. The kill switch leaves mouse buttons down, because
+//! releasing one would drop whatever is being dragged.
 
 use super::{list_displays, supported, DisplayInfo, ScreenError};
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod worker;
 
 const QUEUE_CAPACITY: usize = 64;
 const MAX_TEXT_BYTES: usize = 4096;
 const MAX_NATIVE_EVENTS: usize = 120;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
+const INPUT_LEASE: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MouseButton {
     Left,
@@ -31,6 +41,32 @@ pub struct Modifiers {
     pub shift: bool,
     #[serde(alias = "command")]
     pub meta: bool,
+}
+
+impl Modifiers {
+    fn union(self, other: Self) -> Self {
+        Self {
+            ctrl: self.ctrl || other.ctrl,
+            alt: self.alt || other.alt,
+            shift: self.shift || other.shift,
+            meta: self.meta || other.meta,
+        }
+    }
+}
+
+/// Largest wheel step per axis, for one message and for merged ones.
+fn scroll_limit(pixel: bool) -> u32 {
+    if pixel {
+        4000
+    } else {
+        120
+    }
+}
+
+/// Input state stays consistent across a panic, so a poisoned lock must not
+/// disable the kill switch or block a later `rearm`.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Default)]
@@ -66,6 +102,7 @@ struct Gate {
     armed: bool,
     generation: u64,
     limiter: Limiter,
+    /// Includes revoked controllers whose worker is still releasing input.
     queues: Vec<Weak<Queue>>,
 }
 
@@ -81,30 +118,34 @@ impl Gate {
     }
 
     fn disarm(&mut self) {
+        self.close_all(true);
+    }
+
+    /// Ends the generation and closes every controller. Each worker then
+    /// releases its own held input; `Queue::join` waits for that.
+    fn close_all(&mut self, release_buttons: bool) -> Vec<Arc<Queue>> {
         self.armed = false;
         self.generation = self.generation.wrapping_add(1);
-        for queue in self.queues.drain(..).filter_map(|q| q.upgrade()) {
-            queue.stop();
-        }
         // Do not reset the limiter: kill/rearm cannot bypass the global budget.
+        let queues: Vec<_> = self.queues.iter().filter_map(Weak::upgrade).collect();
+        for queue in &queues {
+            queue.close(release_buttons);
+        }
+        queues
+    }
+
+    /// A worker that failed revokes its own generation only. One that was
+    /// already closed, or outlived by a rearm, must not disarm its successor.
+    fn revoke_generation(&mut self, generation: u64, queue: &Queue) {
+        if self.generation == generation && !lock(&queue.pending).stopped {
+            self.disarm();
+        }
     }
 }
 
 fn global() -> &'static Mutex<Gate> {
     static GATE: OnceLock<Mutex<Gate>> = OnceLock::new();
     GATE.get_or_init(|| Mutex::new(Gate::default()))
-}
-
-fn revoke_generation(generation: u64, queue: &Queue) {
-    let mut gate = global().lock().unwrap_or_else(|e| e.into_inner());
-    let stopped = queue
-        .pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .stopped;
-    if gate.generation == generation && !stopped {
-        gate.disarm();
-    }
 }
 
 fn failed(reason: &str) -> ScreenError {
@@ -119,14 +160,21 @@ fn audit(operation: &'static str, start: Instant, result: &Result<(), ScreenErro
     );
 }
 
-/// Synchronous revocation barrier. Once this returns, no old-generation native
-/// call can start. Queued work is discarded and waiting workers are awakened.
-/// Cleanup deliberately does not release keys/buttons through the OS: that too
-/// would be input after revocation. The host should tell the user to release any
-/// held physical modifiers/buttons when stopping a drag or held key.
+#[cfg(test)]
+fn revoke_generation(generation: u64, queue: &Queue) {
+    lock(global()).revoke_generation(generation, queue);
+}
+
+/// Synchronous revocation barrier. Queued work is discarded, each worker
+/// releases the modifiers and keys it pressed, and once this returns no
+/// old-generation native call can start. The gate is not held while waiting,
+/// because a worker needs it to notice that its current request is over.
 pub fn kill_switch() {
     let start = Instant::now();
-    global().lock().unwrap_or_else(|e| e.into_inner()).disarm();
+    let queues = lock(global()).close_all(false);
+    for queue in queues {
+        queue.join();
+    }
     audit("desktop_input_kill_switch", start, &Ok(()));
 }
 
@@ -134,12 +182,7 @@ pub fn kill_switch() {
 /// invalid after a kill; remote messages must never automatically rearm input.
 pub fn rearm() -> Result<(), ScreenError> {
     let start = Instant::now();
-    let result = (|| {
-        access()?;
-        let mut gate = global().lock().map_err(|_| failed("input gate poisoned"))?;
-        gate.armed = true;
-        Ok(())
-    })();
+    let result = access().map(|()| lock(global()).armed = true);
     audit("desktop_input_rearm", start, &result);
     result
 }
@@ -195,10 +238,16 @@ fn access() -> Result<(), ScreenError> {
 
 enum Action {
     Pointer(f64, f64),
+    /// Older phones: no position or modifiers, applied where the pointer is.
     Button(MouseButton, bool),
     Click(MouseButton, u8),
-    Scroll(i32, i32),
-    Key(String, bool, Modifiers),
+    ButtonV2(MouseButton, bool, Option<(f64, f64)>, Modifiers),
+    ClickV2(MouseButton, u8, Option<(f64, f64)>, Modifiers),
+    /// Both axes, whether they are pixels, and the message's modifiers.
+    Scroll(i32, i32, bool, Modifiers),
+    /// Wire code, press or release, modifiers, and whether to use key codes.
+    Key(String, bool, Modifiers, bool),
+    Modifiers(Modifiers),
     Text(String),
     #[cfg(target_os = "macos")]
     SystemKey(super::macos_actions::SystemKey),
@@ -250,10 +299,11 @@ impl Request {
     fn operation(&self) -> &'static str {
         match self.action {
             Action::Pointer(..) => "desktop_input_pointer",
-            Action::Button(..) => "desktop_input_button",
-            Action::Click(..) => "desktop_input_click",
+            Action::Button(..) | Action::ButtonV2(..) => "desktop_input_button",
+            Action::Click(..) | Action::ClickV2(..) => "desktop_input_click",
             Action::Scroll(..) => "desktop_input_scroll",
             Action::Key(..) => "desktop_input_key",
+            Action::Modifiers(..) => "desktop_input_modifiers",
             Action::Text(..) => "desktop_input_text",
             #[cfg(target_os = "macos")]
             Action::SystemKey(..) => "desktop_system_key",
@@ -265,70 +315,189 @@ impl Request {
 
 #[derive(Default)]
 struct Pending {
-    stopped: bool,
     requests: VecDeque<Request>,
+    stopped: bool,
+    /// Set by the kill switch. A later ordinary close cannot clear it.
+    keep_buttons: bool,
+    /// Queued work was discarded and held input still has to be released.
+    flushing: bool,
+    /// The native worker is serving this queue and may emit events.
+    running: bool,
+}
+
+impl Pending {
+    fn interrupted(&self) -> bool {
+        self.stopped || self.flushing
+    }
+}
+
+/// What the worker should do next.
+enum Event {
+    Request(Request),
+    Flush,
+    /// The input lease ran out while something was held.
+    Idle,
+    Closed,
 }
 
 #[derive(Default)]
 struct Queue {
     pending: Mutex<Pending>,
+    /// Shared by the worker and by callers waiting for it, so every change
+    /// notifies all of them.
     wake: Condvar,
+    input_v2: AtomicBool,
 }
 
 impl Queue {
     fn stop(&self) {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        self.close(true);
+    }
+
+    fn close(&self, release_buttons: bool) {
+        let mut pending = lock(&self.pending);
+        pending.stopped = true;
+        pending.keep_buttons |= !release_buttons;
+        pending.requests.clear();
+        self.wake.notify_all();
+    }
+
+    /// Waits until the worker has released held input and will emit nothing more.
+    fn join(&self) {
+        let mut pending = lock(&self.pending);
+        while pending.running {
+            pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Drops queued requests and releases held input while keeping the worker
+    /// and controller token alive. Used when the live display changes:
+    /// old-display input must not reach the new stream, but consent stays.
+    fn flush(&self) {
+        let mut pending = lock(&self.pending);
+        pending.requests.clear();
+        pending.flushing = pending.running;
+        self.wake.notify_all();
+        while pending.running && pending.flushing {
+            pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn flushed(&self) {
+        lock(&self.pending).flushing = false;
+        self.wake.notify_all();
+    }
+
+    fn begin(&self) {
+        lock(&self.pending).running = true;
+    }
+
+    fn finish(&self) {
+        let mut pending = lock(&self.pending);
+        pending.running = false;
         pending.stopped = true;
         pending.requests.clear();
         self.wake.notify_all();
     }
 
-    /// Drops queued requests while keeping the worker and controller token
-    /// alive. Used when the live display changes: old-display input must not
-    /// execute against the new stream, but control consent stays active.
-    fn flush(&self) {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        pending.requests.clear();
+    fn interrupted(&self) -> bool {
+        lock(&self.pending).interrupted()
+    }
+
+    fn releases_buttons(&self) -> bool {
+        !lock(&self.pending).keep_buttons
+    }
+
+    fn input_v2(&self) -> bool {
+        self.input_v2.load(Ordering::Acquire)
+    }
+
+    /// Rate-limit pause that ends early when the queue closes or is flushed.
+    fn pause(&self, delay: Duration) {
+        let pending = lock(&self.pending);
+        if !pending.interrupted() {
+            drop(self.wake.wait_timeout(pending, delay));
+        }
+    }
+
+    fn wait(&self, lease: Option<Duration>) -> Event {
+        let deadline = lease.map(|lease| Instant::now() + lease);
+        let mut pending = lock(&self.pending);
+        loop {
+            if pending.stopped {
+                return Event::Closed;
+            }
+            if pending.flushing {
+                return Event::Flush;
+            }
+            if let Some(request) = pending.requests.pop_front() {
+                return Event::Request(request);
+            }
+            pending = if let Some(deadline) = deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Event::Idle;
+                }
+                self.wake
+                    .wait_timeout(pending, left)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            } else {
+                self.wake.wait(pending).unwrap_or_else(|e| e.into_inner())
+            };
+        }
+    }
+
+    #[cfg(test)]
+    fn next(&self) -> Option<Request> {
+        match self.wait(None) {
+            Event::Request(request) => Some(request),
+            _ => None,
+        }
     }
 
     fn push(&self, request: Request) -> Result<(), ScreenError> {
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_| failed("input queue poisoned"))?;
+        let mut pending = lock(&self.pending);
         if pending.stopped {
             return Err(failed("input worker stopped"));
         }
         // Only adjacent moves coalesce. Never move a pointer across a button,
         // key, display switch, or scroll barrier (drag ordering must survive).
-        if matches!(request.action, Action::Pointer(..)) {
-            if let Some(last) = pending.requests.back_mut() {
-                if last.display == request.display && matches!(last.action, Action::Pointer(..)) {
+        if let Some(last) = pending
+            .requests
+            .back_mut()
+            .filter(|last| last.display == request.display)
+        {
+            match (&mut last.action, &request.action) {
+                (Action::Pointer(..), Action::Pointer(..)) => {
                     *last = request;
-                    self.wake.notify_one();
                     return Ok(());
                 }
+                (Action::Scroll(x, y, unit, held), Action::Scroll(dx, dy, pixel, modifiers))
+                    if unit == pixel && held == modifiers =>
+                {
+                    let (next_x, next_y) = (*x + dx, *y + dy);
+                    let limit = scroll_limit(*pixel);
+                    if next_x.unsigned_abs() <= limit && next_y.unsigned_abs() <= limit {
+                        (*x, *y) = (next_x, next_y);
+                        return Ok(());
+                    }
+                }
+                _ => {}
             }
         }
         if pending.requests.len() >= QUEUE_CAPACITY {
             return Err(failed("desktop input queue full"));
         }
         pending.requests.push_back(request);
-        self.wake.notify_one();
+        self.wake.notify_all();
         Ok(())
     }
+}
 
-    fn next(&self) -> Option<Request> {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if pending.stopped {
-                return None;
-            }
-            if let Some(request) = pending.requests.pop_front() {
-                return Some(request);
-            }
-            pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
-        }
+fn join_worker(worker: JoinHandle<()>) {
+    if worker.join().is_err() {
+        log::warn!("operation=desktop_input_worker stable_code=INPUT_PANICKED");
     }
 }
 
@@ -340,6 +509,8 @@ pub struct InputController {
     generation: u64,
     worker: Option<JoinHandle<()>>,
     token: Arc<ControllerToken>,
+    /// Where a negotiated click without coordinates happens.
+    last_pointer: Mutex<Option<(String, f64, f64)>>,
 }
 
 impl InputController {
@@ -355,7 +526,7 @@ impl InputController {
         let snapshot = Arc::new(Mutex::new(list_displays()?));
         let queue = Arc::new(Queue::default());
         let generation = {
-            let mut gate = global().lock().map_err(|_| failed("input gate poisoned"))?;
+            let mut gate = lock(global());
             gate.check(gate.generation)?;
             gate.queues.retain(|q| q.strong_count() != 0);
             gate.queues.push(Arc::downgrade(&queue));
@@ -368,21 +539,14 @@ impl InputController {
             let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
             let worker = std::thread::Builder::new()
                 .name("desktop-input".into())
-                .spawn(move || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        native::run(Arc::clone(&worker_queue), displays, generation, ready_tx);
-                    }));
-                    if result.is_err() {
-                        revoke_generation(generation, &worker_queue);
-                    }
-                })
+                .spawn(move || native::run(worker_queue, displays, generation, &ready_tx))
                 .map_err(|_| failed("could not start desktop input worker"))?;
             let ready = ready_rx
                 .recv()
                 .map_err(|_| failed("desktop input worker startup failed"));
             if let Err(error) = ready.and_then(|result| result) {
                 queue.stop();
-                let _ = worker.join();
+                join_worker(worker);
                 return Err(error);
             }
             Ok(Self {
@@ -391,6 +555,7 @@ impl InputController {
                 generation,
                 worker: Some(worker),
                 token,
+                last_pointer: Mutex::new(None),
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -422,9 +587,16 @@ impl InputController {
         let result = (|| {
             access()?;
             resolve_display(&self.snapshot, display)?;
-            let gate = global().lock().map_err(|_| failed("input gate poisoned"))?;
-            gate.check(self.generation)?;
-            self.token.emit(|| self.queue.push(request))?
+            lock(global()).check(self.generation)?;
+            match self.token.emit(|| self.queue.push(request)) {
+                Ok(result) => result,
+                Err(error) => {
+                    // The principal lost its permission: release held input now
+                    // rather than when the session notices.
+                    self.queue.stop();
+                    Err(error)
+                }
+            }
         })();
         if result.is_err() {
             audit(operation, start, &result);
@@ -435,7 +607,9 @@ impl InputController {
     pub fn pointer_move(&self, display: &str, u: f64, v: f64) -> Result<(), ScreenError> {
         let info = resolve_display(&self.snapshot, display)?;
         coordinates(&info, u, v)?;
-        self.enqueue(display, Action::Pointer(u, v))
+        self.enqueue(display, Action::Pointer(u, v))?;
+        *lock(&self.last_pointer) = Some((display.to_owned(), u, v));
+        Ok(())
     }
 
     pub fn button(
@@ -455,25 +629,96 @@ impl InputController {
     /// Wheel units, positive right/down. Large deltas are rejected, not expanded
     /// into an unbounded sequence of native events.
     pub fn scroll(&self, display: &str, dx: i32, dy: i32) -> Result<(), ScreenError> {
-        if dx.unsigned_abs() > 120 || dy.unsigned_abs() > 120 {
-            return Err(failed("scroll delta out of range"));
-        }
-        self.enqueue(display, Action::Scroll(dx, dy))
+        self.scroll_v2(display, dx, dy, false, Modifiers::default())
     }
 
+    /// `physical` types a printable character by its US ANSI key code, so that
+    /// the host's input method can compose it.
     pub fn key(
         &self,
         display: &str,
         key: &str,
         down: bool,
         modifiers: Modifiers,
+        physical: bool,
     ) -> Result<(), ScreenError> {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         native::parse_key(key)?;
         if key.len() > 32 || key.is_empty() {
             return Err(failed("unknown key"));
         }
-        self.enqueue(display, Action::Key(key.to_owned(), down, modifiers))
+        self.enqueue(
+            display,
+            Action::Key(key.to_owned(), down, modifiers, physical),
+        )
+    }
+
+    /// Sets the modifiers that are really held down; none releases them.
+    pub fn set_modifiers(&self, display: &str, modifiers: Modifiers) -> Result<(), ScreenError> {
+        self.enqueue(display, Action::Modifiers(modifiers))
+    }
+
+    /// From here on held input is released after `INPUT_LEASE` without messages.
+    pub(crate) fn enable_input_v2(&self) {
+        self.queue.input_v2.store(true, Ordering::Release);
+    }
+
+    pub fn button_v2(
+        &self,
+        display: &str,
+        button: MouseButton,
+        down: bool,
+        at: Option<(f64, f64)>,
+        modifiers: Modifiers,
+    ) -> Result<(), ScreenError> {
+        let at = self.position(display, at)?;
+        self.enqueue(display, Action::ButtonV2(button, down, at, modifiers))
+    }
+
+    pub fn click_v2(
+        &self,
+        display: &str,
+        button: MouseButton,
+        count: u8,
+        at: Option<(f64, f64)>,
+        modifiers: Modifiers,
+    ) -> Result<(), ScreenError> {
+        let _ = click_directions(count)?;
+        let at = self.position(display, at)?;
+        self.enqueue(display, Action::ClickV2(button, count, at, modifiers))
+    }
+
+    pub fn scroll_v2(
+        &self,
+        display: &str,
+        dx: i32,
+        dy: i32,
+        pixel: bool,
+        modifiers: Modifiers,
+    ) -> Result<(), ScreenError> {
+        let limit = scroll_limit(pixel);
+        if dx.unsigned_abs() > limit || dy.unsigned_abs() > limit {
+            return Err(failed("scroll delta out of range"));
+        }
+        self.enqueue(display, Action::Scroll(dx, dy, pixel, modifiers))
+    }
+
+    /// The given position, or this controller's last pointer on that display.
+    fn position(
+        &self,
+        display: &str,
+        at: Option<(f64, f64)>,
+    ) -> Result<Option<(f64, f64)>, ScreenError> {
+        let at = at.or_else(|| {
+            lock(&self.last_pointer)
+                .as_ref()
+                .filter(|(id, ..)| id == display)
+                .map(|(_, u, v)| (*u, *v))
+        });
+        if let Some((u, v)) = at {
+            coordinates(&resolve_display(&self.snapshot, display)?, u, v)?;
+        }
+        Ok(at)
     }
 
     #[cfg(target_os = "macos")]
@@ -503,17 +748,17 @@ impl InputController {
 }
 
 impl InputController {
-    /// Synchronous, controller-local barrier: flush queued work without revoking
-    /// other devices or the host's consent generation.
+    /// Synchronous, controller-local barrier: discards queued work and releases
+    /// held input without revoking other devices or the host's consent.
     pub fn invalidate(&self) {
-        let _gate = global().lock().unwrap_or_else(|e| e.into_inner());
         self.queue.stop();
+        self.queue.join();
         self.token.invalidate();
     }
 
-    /// Drops queued input without revoking control. The live display switch
-    /// uses this so old-display work cannot leak onto the new stream while the
-    /// controller token and generation stay valid.
+    /// Drops queued input and releases what is held without revoking control.
+    /// The live display switch uses this so old-display work cannot leak onto
+    /// the new stream while the controller token and generation stay valid.
     pub fn flush_pending(&self) {
         self.queue.flush();
     }
@@ -536,7 +781,7 @@ impl Drop for InputController {
     fn drop(&mut self) {
         self.invalidate();
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            join_worker(worker);
         }
     }
 }
@@ -578,6 +823,7 @@ impl InputController {
             generation: 0,
             worker: None,
             token: token.clone(),
+            last_pointer: Mutex::new(None),
         };
         (controller, InputTestProbe { queue, token })
     }
@@ -703,8 +949,158 @@ fn map_coordinates(
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native {
+    use super::worker::{Output, Worker};
     use super::*;
-    use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+    #[cfg(target_os = "windows")]
+    use enigo::{Axis, Button};
+    use enigo::{Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+
+    /// Mouse and scroll events with an explicit position, click count and
+    /// flags. Creating and posting are separate so tests can inspect events.
+    #[cfg(target_os = "macos")]
+    pub(super) mod events {
+        use super::{failed, Modifiers, MouseButton, ScreenError};
+        use std::ffi::c_void;
+        use std::ptr::NonNull;
+
+        const HID_EVENT_TAP: u32 = 0;
+        const CLICK_STATE: u32 = 1;
+        const UNIT_PIXEL: u32 = 0;
+        const UNIT_LINE: u32 = 1;
+
+        #[repr(C)]
+        struct Point {
+            x: f64,
+            y: f64,
+        }
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGEventCreate(source: *const c_void) -> *const c_void;
+            fn CGEventCreateMouseEvent(
+                source: *const c_void,
+                event_type: u32,
+                at: Point,
+                button: u32,
+            ) -> *const c_void;
+            // The variant without the `2` is variadic and cannot be declared
+            // with fixed arguments on arm64.
+            fn CGEventCreateScrollWheelEvent2(
+                source: *const c_void,
+                units: u32,
+                wheel_count: u32,
+                vertical: i32,
+                horizontal: i32,
+                third: i32,
+            ) -> *const c_void;
+            fn CGEventGetLocation(event: *const c_void) -> Point;
+            fn CGEventSetFlags(event: *const c_void, flags: u64);
+            fn CGEventSetIntegerValueField(event: *const c_void, field: u32, value: i64);
+            fn CGEventPost(tap: u32, event: *const c_void);
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFRelease(value: *const c_void);
+        }
+
+        pub(in crate::screen::input) struct Event(NonNull<c_void>);
+
+        impl Event {
+            fn owned(event: *const c_void) -> Result<Self, ScreenError> {
+                NonNull::new(event.cast_mut())
+                    .map(Self)
+                    .ok_or_else(|| failed("native desktop input failed"))
+            }
+
+            pub(in crate::screen::input) fn as_ptr(&self) -> *const c_void {
+                self.0.as_ptr()
+            }
+
+            pub(in crate::screen::input) fn post(&self) {
+                // SAFETY: the event is valid until this value is dropped.
+                unsafe { CGEventPost(HID_EVENT_TAP, self.as_ptr()) }
+            }
+        }
+
+        impl Drop for Event {
+            fn drop(&mut self) {
+                // SAFETY: `owned` took over the reference of a create call.
+                unsafe { CFRelease(self.as_ptr()) }
+            }
+        }
+
+        fn flags(modifiers: Modifiers) -> u64 {
+            u64::from(modifiers.shift) << 17
+                | u64::from(modifiers.ctrl) << 18
+                | u64::from(modifiers.alt) << 19
+                | u64::from(modifiers.meta) << 20
+        }
+
+        fn pointer_position() -> Result<Point, ScreenError> {
+            // SAFETY: a null source is allowed, and the event outlives the read.
+            unsafe {
+                let event = Event::owned(CGEventCreate(std::ptr::null()))?;
+                Ok(CGEventGetLocation(event.as_ptr()))
+            }
+        }
+
+        pub(in crate::screen::input) fn mouse(
+            at: Option<(i32, i32)>,
+            button: MouseButton,
+            down: bool,
+            count: u8,
+            modifiers: Modifiers,
+        ) -> Result<Event, ScreenError> {
+            let at = match at {
+                Some((x, y)) => Point {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                },
+                None => pointer_position()?,
+            };
+            let (press, release, number) = match button {
+                MouseButton::Left => (1, 2, 0),
+                MouseButton::Right => (3, 4, 1),
+                MouseButton::Middle => (25, 26, 2),
+            };
+            let event_type = if down { press } else { release };
+            // SAFETY: a null source is allowed, and the event outlives the calls.
+            unsafe {
+                let event = Event::owned(CGEventCreateMouseEvent(
+                    std::ptr::null(),
+                    event_type,
+                    at,
+                    number,
+                ))?;
+                CGEventSetFlags(event.as_ptr(), flags(modifiers));
+                CGEventSetIntegerValueField(event.as_ptr(), CLICK_STATE, i64::from(count));
+                Ok(event)
+            }
+        }
+
+        /// Positive deltas scroll right and down; the system's are the reverse.
+        pub(in crate::screen::input) fn scroll(
+            dx: i32,
+            dy: i32,
+            pixel: bool,
+            modifiers: Modifiers,
+        ) -> Result<Event, ScreenError> {
+            let units = if pixel { UNIT_PIXEL } else { UNIT_LINE };
+            // SAFETY: a null source is allowed, and the event outlives the calls.
+            unsafe {
+                let event = Event::owned(CGEventCreateScrollWheelEvent2(
+                    std::ptr::null(),
+                    units,
+                    2,
+                    -dy,
+                    -dx,
+                    0,
+                ))?;
+                CGEventSetFlags(event.as_ptr(), flags(modifiers));
+                Ok(event)
+            }
+        }
+    }
 
     pub(super) fn parse_key(value: &str) -> Result<Key, ScreenError> {
         let key = match value {
@@ -839,14 +1235,6 @@ mod native {
         Some(code)
     }
 
-    fn button(value: MouseButton) -> Button {
-        match value {
-            MouseButton::Left => Button::Left,
-            MouseButton::Right => Button::Right,
-            MouseButton::Middle => Button::Middle,
-        }
-    }
-
     fn direction(down: bool) -> Direction {
         if down {
             Direction::Press
@@ -855,187 +1243,115 @@ mod native {
         }
     }
 
-    // Reserve a conservative upper bound per Enigo call, including Unicode's
-    // two UTF-16 down/up pairs on Windows. Clicks are explicitly split instead
-    // of using native click batching. The budget is shared by ALL controllers.
-    fn emit(
-        queue: &Queue,
-        snapshot: &Mutex<Vec<DisplayInfo>>,
-        generation: u64,
-        request: &Request,
-        cost: usize,
-        call: impl FnOnce() -> Result<(), ScreenError>,
-    ) -> Result<(), ScreenError> {
-        loop {
-            let mut gate = global().lock().map_err(|_| failed("input gate poisoned"))?;
-            gate.check(generation)?;
-            if queue
-                .pending
-                .lock()
-                .map_err(|_| failed("input queue poisoned"))?
-                .stopped
-            {
-                return Err(failed("input worker stopped"));
-            }
-            access()?;
-            resolve_display(snapshot, &request.display)?;
-            let delay = gate.limiter.delay(Instant::now(), cost);
-            if delay.is_zero() {
-                let result = match request.token.emit(call) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        // Principal revocation is controller-local, not a reason
-                        // for the worker to disarm every other controller.
-                        queue.stop();
-                        Err(error)
-                    }
-                };
-                // Timestamp after return: even a slow OS call cannot weaken the
-                // rolling-window guarantee. Failed/partial calls consume budget.
-                gate.limiter.record(Instant::now(), cost);
-                return result;
-            }
-            drop(gate);
-            let pending = queue
-                .pending
-                .lock()
-                .map_err(|_| failed("input queue poisoned"))?;
-            if pending.stopped {
-                return Err(failed("input worker stopped"));
-            }
-            let _ = queue
-                .wake
-                .wait_timeout(pending, delay)
-                .map_err(|_| failed("input queue poisoned"))?;
-        }
+    fn sent(result: enigo::InputResult<()>) -> Result<(), ScreenError> {
+        result.map_err(|_| failed("native desktop input failed"))
     }
 
-    fn execute(
-        enigo: &mut Enigo,
-        queue: &Queue,
-        snapshot: &Mutex<Vec<DisplayInfo>>,
-        generation: u64,
-        request: &Request,
-    ) -> Result<(), ScreenError> {
-        let mut send = |cost, call: &mut dyn FnMut(&mut Enigo) -> enigo::InputResult<()>| {
-            emit(queue, snapshot, generation, request, cost, || {
-                call(enigo).map_err(|_| failed("native desktop input failed"))
-            })
-        };
-        match &request.action {
-            Action::Pointer(u, v) => {
-                let display = cached_display(snapshot, &request.display)?;
-                #[cfg(target_os = "macos")]
-                let (x, y) = coordinates(&display, *u, *v)?;
-                // Windows xcap origins and SendInput coordinates are physical
-                // pixels. Do not apply macOS's point conversion on this path.
-                #[cfg(target_os = "windows")]
-                let (x, y) = map_coordinates(&display, *u, *v, 1.0)?;
-                send(1, &mut |e| e.move_mouse(x, y, Coordinate::Abs))
-            }
-            Action::Button(value, down) => {
-                send(1, &mut |e| e.button(button(*value), direction(*down)))
-            }
-            Action::Click(value, count) => {
-                for down in click_directions(*count)? {
-                    send(1, &mut |e| e.button(button(*value), direction(down)))?;
-                }
-                Ok(())
-            }
-            Action::Scroll(dx, dy) => {
-                if *dx != 0 {
-                    send(1, &mut |e| e.scroll(*dx, Axis::Horizontal))?;
-                }
-                if *dy != 0 {
-                    send(1, &mut |e| e.scroll(*dy, Axis::Vertical))?;
-                }
-                Ok(())
-            }
-            Action::Key(value, down, modifiers) => {
-                let key = parse_key(value)?;
-                // macOS: enigo resolves `Key::Unicode` through TIS/TSM keyboard
-                // layout APIs, which assert the main dispatch queue (SIGTRAP on
-                // macOS 27 from this worker thread). Never hand it a Unicode key.
-                #[cfg(target_os = "macos")]
-                let key = match macos_key_plan(
-                    key,
-                    modifiers.shift,
-                    modifiers.ctrl || modifiers.alt || modifiers.meta,
-                ) {
-                    MacKeyPlan::Key(key) => key,
-                    MacKeyPlan::Text(c) => {
-                        // Plain character: CGEvent Unicode string, layout-independent.
-                        // Only the press types; the release has nothing to undo.
-                        if !*down {
-                            return Ok(());
-                        }
-                        let mut buffer = [0; 4];
-                        let character = c.encode_utf8(&mut buffer);
-                        return send(4, &mut |e| e.text(character));
-                    }
-                    MacKeyPlan::Unsupported => return Err(failed("unsupported shortcut key")),
-                };
-                let modifiers = [
-                    (modifiers.ctrl, Key::Control),
-                    (modifiers.alt, Key::Alt),
-                    (modifiers.shift, Key::Shift),
-                    (modifiers.meta, Key::Meta),
-                ];
-                for (enabled, modifier) in modifiers {
-                    if enabled && modifier != key {
-                        send(1, &mut |e| e.key(modifier, Direction::Press))?;
-                    }
-                }
-                send(
-                    if matches!(key, Key::Unicode(_)) { 4 } else { 1 },
-                    &mut |e| e.key(key, direction(*down)),
-                )?;
-                for (enabled, modifier) in modifiers.into_iter().rev() {
-                    if enabled && modifier != key {
-                        send(1, &mut |e| e.key(modifier, Direction::Release))?;
-                    }
-                }
-                Ok(())
-            }
+    struct System {
+        enigo: Enigo,
+        snapshot: Arc<Mutex<Vec<DisplayInfo>>>,
+    }
+
+    impl Output for System {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+
+        fn double_click_interval(&self) -> Duration {
+            const DEFAULT: Duration = Duration::from_millis(500);
             #[cfg(target_os = "macos")]
-            Action::SystemKey(key) => emit(queue, snapshot, generation, request, 2, || {
-                super::super::macos_actions::perform(*key)
-                    .then_some(())
-                    .ok_or_else(|| failed("system action refused"))
-            }),
-            #[cfg(target_os = "macos")]
-            Action::Dictation(text, focus) => {
-                // Enigo uses one Unicode event per short batch on macOS. Keep
-                // batches below its 20-character native limit (max 16 UTF-16
-                // units here) and recheck focus before each actual emission.
-                let mut start = 0;
-                for end in text
-                    .char_indices()
-                    .map(|(i, _)| i)
-                    .skip(8)
-                    .step_by(8)
-                    .chain(std::iter::once(text.len()))
-                {
-                    emit(queue, snapshot, generation, request, 4, || {
-                        if !focus.still_current() {
-                            return Err(failed("dictation focus changed"));
-                        }
-                        enigo
-                            .text(&text[start..end])
-                            .map_err(|_| failed("native desktop input failed"))
-                    })?;
-                    start = end;
-                }
-                Ok(())
+            {
+                let seconds = objc2_app_kit::NSEvent::doubleClickInterval();
+                Duration::try_from_secs_f64(seconds).unwrap_or(DEFAULT)
             }
-            Action::Text(text) => {
-                for c in text.chars() {
-                    let mut buffer = [0; 4];
-                    let character = c.encode_utf8(&mut buffer);
-                    send(4, &mut |e| e.text(character))?;
-                }
-                Ok(())
+            // Windows counts clicks itself and ignores the count sent here.
+            #[cfg(target_os = "windows")]
+            DEFAULT
+        }
+
+        fn admit(&mut self, display: &str) -> Result<DisplayInfo, ScreenError> {
+            access()?;
+            resolve_display(&self.snapshot, display)
+        }
+
+        fn pointer(&mut self, (x, y): (i32, i32)) -> Result<(), ScreenError> {
+            sent(self.enigo.move_mouse(x, y, Coordinate::Abs))
+        }
+
+        #[cfg(target_os = "macos")]
+        fn mouse(
+            &mut self,
+            at: Option<(i32, i32)>,
+            button: MouseButton,
+            down: bool,
+            count: u8,
+            modifiers: Modifiers,
+        ) -> Result<(), ScreenError> {
+            events::mouse(at, button, down, count, modifiers).map(|event| event.post())
+        }
+
+        /// Coordinates and flags are only negotiated on macOS.
+        #[cfg(target_os = "windows")]
+        fn mouse(
+            &mut self,
+            _at: Option<(i32, i32)>,
+            button: MouseButton,
+            down: bool,
+            _count: u8,
+            _modifiers: Modifiers,
+        ) -> Result<(), ScreenError> {
+            let button = match button {
+                MouseButton::Left => Button::Left,
+                MouseButton::Right => Button::Right,
+                MouseButton::Middle => Button::Middle,
+            };
+            sent(self.enigo.button(button, direction(down)))
+        }
+
+        #[cfg(target_os = "macos")]
+        fn scroll(
+            &mut self,
+            dx: i32,
+            dy: i32,
+            pixel: bool,
+            modifiers: Modifiers,
+        ) -> Result<(), ScreenError> {
+            events::scroll(dx, dy, pixel, modifiers).map(|event| event.post())
+        }
+
+        #[cfg(target_os = "windows")]
+        fn scroll(
+            &mut self,
+            dx: i32,
+            dy: i32,
+            _pixel: bool,
+            _modifiers: Modifiers,
+        ) -> Result<(), ScreenError> {
+            if dx != 0 {
+                sent(self.enigo.scroll(dx, Axis::Horizontal))?;
             }
+            if dy != 0 {
+                sent(self.enigo.scroll(dy, Axis::Vertical))?;
+            }
+            Ok(())
+        }
+
+        fn key(&mut self, key: Key, down: bool) -> Result<(), ScreenError> {
+            sent(self.enigo.key(key, direction(down)))
+        }
+
+        fn text(&mut self, text: &str) -> Result<(), ScreenError> {
+            sent(self.enigo.text(text))
+        }
+
+        #[cfg(target_os = "macos")]
+        fn system_key(
+            &mut self,
+            key: crate::screen::macos_actions::SystemKey,
+        ) -> Result<(), ScreenError> {
+            crate::screen::macos_actions::perform(key)
+                .then_some(())
+                .ok_or_else(|| failed("system action refused"))
         }
     }
 
@@ -1043,41 +1359,34 @@ mod native {
         queue: Arc<Queue>,
         snapshot: Arc<Mutex<Vec<DisplayInfo>>>,
         generation: u64,
-        ready: std::sync::mpsc::SyncSender<Result<(), ScreenError>>,
+        ready: &std::sync::mpsc::SyncSender<Result<(), ScreenError>>,
     ) {
-        // Enigo must be constructed AND dropped on this thread. Its normal Drop
-        // injects releases; explicitly disable that to preserve kill semantics.
+        // Enigo must be constructed AND dropped on this thread. Its own Drop
+        // would release keys after revocation; the worker releases them before.
         let settings = Settings {
             release_keys_when_dropped: false,
             open_prompt_to_get_permissions: false,
             ..Settings::default()
         };
-        let mut enigo = match Enigo::new(&settings) {
-            Ok(enigo) => enigo,
-            Err(_) => {
-                let _ = ready.send(Err(failed("native desktop input unavailable")));
-                queue.stop();
-                return;
-            }
+        let started = Enigo::new(&settings)
+            .map(|enigo| System { enigo, snapshot })
+            .map_err(|_| failed("native desktop input unavailable"));
+        let (output, result) = match started {
+            Ok(output) => (Some(output), Ok(())),
+            Err(error) => (None, Err(error)),
         };
-        if ready.send(Ok(())).is_err() {
-            queue.stop();
+        if ready.send(result).is_err() {
+            log::warn!("operation=desktop_input_worker stable_code=INPUT_ABANDONED");
             return;
         }
-        while let Some(mut request) = queue.next() {
-            let result = execute(&mut enigo, &queue, &snapshot, generation, &request);
-            audit(request.operation(), request.start, &result);
-            if let Some(reply) = request.reply.take() {
-                // Expected OS/focus denial is an action result, not a global
-                // kill switch. The next action still runs all admission checks.
-                let _ = reply.send(result);
-            } else if result.is_err() {
-                revoke_generation(generation, &queue);
-                return;
-            }
+        if let Some(output) = output {
+            Worker::new(output, queue, global(), generation).run();
         }
     }
 }
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+mod v2_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1229,6 +1538,7 @@ mod tests {
             generation: 0,
             worker: None,
             token: Arc::new(ControllerToken::new(None)),
+            last_pointer: Mutex::new(None),
         };
         for count in [0, 4, u8::MAX] {
             assert!(controller

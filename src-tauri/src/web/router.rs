@@ -66,7 +66,7 @@ pub(super) fn classified_routes(
 
 /// Canonical API route registry. Each boundary is assigned an identifier-free
 /// static class before authentication/logging middleware runs.
-fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
+pub(super) fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
     let mcp_routes = if provenance.allows_local_operator_mutation() {
         Router::<AppState>::new()
             .route(
@@ -120,6 +120,10 @@ fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
             )),
         ),
         RemoteRouteClass::RemoteAttachment,
+    ))
+    .merge(classified_routes(
+        super::desktop_files_api::routes(),
+        RemoteRouteClass::RemoteDesktopFiles,
     ))
     .merge(classified_routes(
         Router::<AppState>::new()

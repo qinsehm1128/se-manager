@@ -103,6 +103,9 @@ let downloadedVersion: string | null = null
 let preparedUpdateVersion: string | null = null
 let pendingComponentPolicy: UpdateInfo['componentPolicy']
 let isManualUpdateMode = false
+/** Version already installed on disk by this process; only a restart is left. */
+let installedVersion: string | null = null
+let installInFlight: Promise<IpcResult<void>> | null = null
 
 export interface TauriUpdaterEventHandlers {
   onUpdateAvailable?: (update: Update) => void
@@ -750,9 +753,47 @@ export async function downloadUpdate(
   }
 }
 
-export async function installAndRestart(
-  options: { force?: boolean } = {}
-): Promise<IpcResult<void>> {
+async function requestRestart(): Promise<IpcResult<void>> {
+  try {
+    await restartApp()
+    return { success: true, data: undefined }
+  } catch (error) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'updater.installAndRestart',
+      message: `code=RESTART_FAILED version=${installedVersion ?? 'unknown'} detail=${getErrorMessage(error, 'unknown')}`
+    })
+    return {
+      success: false,
+      error: getErrorMessage(
+        error,
+        runtimeT(
+          'shell',
+          'updates.errors.installRestartFailed',
+          'Failed to install and restart after update'
+        )
+      ),
+      code: UpdaterErrorCodes.INSTALL_FAILED
+    }
+  }
+}
+
+/**
+ * Install the downloaded package and restart.
+ *
+ * The host keeps this window open until its exit cleanup ends, so the request
+ * can arrive again after the package was consumed. Overlapping calls share one
+ * run, and a call after a finished install only asks for the restart again.
+ * Neither may rewrite the plan that the next launch reconciles.
+ */
+export function installAndRestart(options: { force?: boolean } = {}): Promise<IpcResult<void>> {
+  installInFlight ??= runInstallAndRestart(options).finally(() => {
+    installInFlight = null
+  })
+  return installInFlight
+}
+
+async function runInstallAndRestart(options: { force?: boolean }): Promise<IpcResult<void>> {
   if (isAurUpdateMode()) {
     return {
       success: false,
@@ -764,6 +805,16 @@ export async function installAndRestart(
       ),
       code: UpdaterErrorCodes.UPDATE_NOT_AVAILABLE
     }
+  }
+
+  const hasNewerDownload = downloadedVersion !== null && downloadedVersion !== installedVersion
+  if (installedVersion !== null && !hasNewerDownload) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'updater.installAndRestart',
+      message: `code=ALREADY_INSTALLED_RESTART_ONLY version=${installedVersion}`
+    })
+    return requestRestart()
   }
 
   if (isManualUpdateMode && manualUpdateInfo) {
@@ -787,19 +838,20 @@ export async function installAndRestart(
     }
   }
 
+  // A concurrent check can reassign the module state while the install awaits.
+  const version = pendingTauriUpdate.version
   let pendingPlanForFailure: PendingUpdatePlan | null = null
   try {
-    const declaredPolicy =
-      pendingComponentPolicy ?? legacyUpdateComponentPolicy(pendingTauriUpdate.version)
+    const declaredPolicy = pendingComponentPolicy ?? legacyUpdateComponentPolicy(version)
     const componentPolicy = options.force ? forceComponentPolicy(declaredPolicy) : declaredPolicy
     if (options.force) {
       void logFrontendError({
         level: 'warn',
         source: 'updater.installAndRestart',
-        message: `code=FORCED_CORE_REPLACEMENT version=${pendingTauriUpdate.version}`
+        message: `code=FORCED_CORE_REPLACEMENT version=${version}`
       })
     }
-    const plan = createPendingUpdatePlan(pendingTauriUpdate.version, componentPolicy)
+    const plan = createPendingUpdatePlan(version, componentPolicy)
     pendingPlanForFailure = plan
     const planResult = await savePendingUpdatePlan(plan)
     if (!planResult.success) {
@@ -814,9 +866,7 @@ export async function installAndRestart(
     // Split from download so the app is never force-restarted during download.
     // The install (archive extraction and bundle swap) runs on a Rust worker
     // thread, so the window stays responsive while it works.
-    const installResult = await invoke<IpcResult<void>>('updater_install', {
-      version: pendingTauriUpdate.version
-    })
+    const installResult = await invoke<IpcResult<void>>('updater_install', { version })
     if (!installResult.success) {
       throw new Error(
         installResult.error ??
@@ -827,8 +877,7 @@ export async function installAndRestart(
           )
       )
     }
-    await restartApp()
-    return { success: true, data: undefined }
+    installedVersion = version
   } catch (error) {
     if (pendingPlanForFailure) {
       await savePendingUpdatePlan({
@@ -850,6 +899,10 @@ export async function installAndRestart(
       code: UpdaterErrorCodes.INSTALL_FAILED
     }
   }
+
+  // Outside the block above: the package is installed, so a restart that fails
+  // must not mark the saved plan as failed.
+  return requestRestart()
 }
 
 export async function getUpdaterState(): Promise<IpcResult<UpdateState>> {
@@ -939,6 +992,8 @@ export function _resetUpdaterStateForTesting(): void {
   lastCheckedAt = null
   autoUpdateEnabled = true
   isManualUpdateMode = false
+  installedVersion = null
+  installInFlight = null
 }
 
 /**

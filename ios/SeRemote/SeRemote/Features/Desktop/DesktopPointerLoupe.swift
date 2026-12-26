@@ -134,9 +134,6 @@ struct DesktopFeedSurface: UIViewRepresentable {
 
     func updateUIView(_ view: DesktopCanvasUIView, context: Context) {
         view.pointerController = pointer
-        // Subscribe to shared pointer updates so inset trackpad moves repaint
-        // the canvas cursor hint immediately.
-        _ = pointer.pointer(for: displayID)
         view.onLoupeToggle = onLoupeToggle
         configure(view)
         view.updateOverlays(
@@ -167,5 +164,5 @@ struct DesktopFeedSurface: UIViewRepresentable {
         )
     }
 
-    static func dismantleUIView(_ view: DesktopCanvasUIView, coordinator: ()) { view.cancelInteraction() }
+    static func dismantleUIView(_ view: DesktopCanvasUIView, coordinator: ()) { view.detach() }
 }

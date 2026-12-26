@@ -19,6 +19,7 @@ struct SettingsScreen: View {
     @State private var hostToForget: RemoteLink?
     /// Pushed in place; the Settings `init` signature is unchanged (RV-002).
     @State private var showsRemoteControl = false
+    @State private var remotePreferences = RemoteControlPreferences()
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -45,15 +46,27 @@ struct SettingsScreen: View {
                             EmptyView()
                         }
                     } else {
-                        SeRowItem(icon: .hosts, title: String(localized: "No hosts yet"), detail: String(localized: "Pair a new host and it appears here")) {
+                        SeRowItem(icon: .hosts, title: String(localized: "No hosts yet")) {
                             EmptyView()
                         }
                     }
+                    if let store, store.activeLink != nil {
+                        SeRowItem(title: String(localized: "Disconnect host"), action: {
+                            onBack()
+                            store.disconnect()
+                        }) { EmptyView() }
+                        .accessibilityIdentifier("settings.disconnect")
+                    }
+                    SeRowItem(title: String(localized: "Auto-connect to last host")) {
+                        SeToggle(isOn: $settings.autoReconnectLastHost, label: String(localized: "Auto-connect to last host"))
+                    }
+                    SeRowItem(icon: .desktop, title: String(localized: "Remote Control"), action: { showsRemoteControl = true }) {
+                        Image(systemName: "chevron.right").foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
+                    }
+                    .accessibilityIdentifier("settings.remote-control")
                     SeRowItem(
                         icon: .clock,
-                        title: String(localized: "Notifications"),
-                        detail: String(localized: "Notifies only when you need to act"),
-                        value: settings.notificationsEnabled ? String(localized: "On") : String(localized: "Off")
+                        title: String(localized: "Notifications")
                     ) {
                         SeToggle(isOn: $settings.notificationsEnabled, label: String(localized: "Notifications"))
                     }
@@ -97,11 +110,6 @@ struct SettingsScreen: View {
 
                 SeGroupLabel(title: String(localized: "Appearance"), count: nil)
                 SeGroupCard {
-                    SeRowItem(icon: .desktop, title: String(localized: "Remote Control"), detail: String(localized: "Display, control, security, diagnostics")) {
-                        EmptyView()
-                    }
-                    .onTapGesture { showsRemoteControl = true }
-                    .accessibilityIdentifier("settings.remote-control")
                     SeRowItem(title: String(localized: "Theme")) {
                         SeThemePick(appearance: $settings.appearance)
                     }
@@ -138,26 +146,17 @@ struct SettingsScreen: View {
                 }
                 .padding(.horizontal, 18)
 
-                SeGroupLabel(
-                    title: String(localized: "Privacy"),
-                    count: nil,
-                    info: String(localized: "Git and files are read-only")
-                )
-                SeGroupCard {
-                    // No `value:` here — Face ID unlock is not implemented, so
-                    // the row must not advertise it.
-                    SeRowItem(icon: .lock, title: String(localized: "Credentials"), detail: String(localized: "Stored in this device keychain, never uploaded"), value: nil) {
-                        EmptyView()
-                    }
-                    if let host = store?.activeLink ?? store?.savedLinks.first {
+                if let host = store?.activeLink ?? store?.savedLinks.first {
+                    SeGroupLabel(title: String(localized: "Privacy"), count: nil)
+                    SeGroupCard {
                         SeRowItem(title: String(localized: "Unpair this host"), destructive: true, action: {
                             hostToForget = host
                         }) {
                             EmptyView()
                         }
                     }
+                    .padding(.horizontal, 18)
                 }
-                .padding(.horizontal, 18)
 
                 Text(versionLine)
                     .font(SeNocturneType.font(9, mono: true))
@@ -190,7 +189,7 @@ struct SettingsScreen: View {
         .sheet(isPresented: $showsRemoteControl) {
             NavigationStack {
                 RemoteControlSettingsScreen(
-                    preferences: RemoteControlPreferences(),
+                    preferences: remotePreferences,
                     session: remoteControlSession,
                     onBack: { showsRemoteControl = false }
                 )
@@ -223,7 +222,7 @@ struct SettingsScreen: View {
     }
 
     private var versionLine: String {
-        let base = "SeRemote v0.20.0 · \(ShellPairingAppInfo.version()) (\(ShellPairingAppInfo.build()))"
+        let base = "SeRemote v0.21.0 · \(ShellPairingAppInfo.version()) (\(ShellPairingAppInfo.build()))"
         if let compiledAt = Self.binaryBuildTimestamp() {
             return "\(base) · 编译 \(compiledAt)"
         }

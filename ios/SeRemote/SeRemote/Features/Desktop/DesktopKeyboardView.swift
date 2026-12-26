@@ -33,6 +33,8 @@ struct DesktopKeyboardBridge: UIViewRepresentable {
     @Binding var visible: Bool
     let enabled: Bool
     var preserveVisibilityOnEndEditing: Bool = false
+    var modifiers: (() -> DesktopModifiers)?
+    var onControl: (() -> Void)?
     let onInput: (DesktopInputMessage) -> Void
     var onSwitchToComputerKeyboard: (() -> Void)?
 
@@ -49,6 +51,8 @@ struct DesktopKeyboardBridge: UIViewRepresentable {
 
     func updateUIView(_ view: DesktopKeyboardTextView, context: Context) {
         view.onInput = onInput
+        view.modifiers = modifiers
+        view.onControl = onControl
         view.onVisibility = { value in
             DispatchQueue.main.async {
                 if visible != value { visible = value }
@@ -68,7 +72,6 @@ struct DesktopKeyboardBridge: UIViewRepresentable {
             view.requestFocusIfNeeded()
         } else if !(enabled && visible) {
             view.cancelFocusRetry()
-            view.releaseModifiers()
             view.resignFocusIfNeeded()
         } else {
             // Switcher popover is open while keyboard stays logically active:
@@ -79,7 +82,7 @@ struct DesktopKeyboardBridge: UIViewRepresentable {
 
     static func dismantleUIView(_ view: DesktopKeyboardTextView, coordinator: ()) {
         view.cancelFocusRetry()
-        view.releaseModifiers()
+        view.wantsKeyboard = false
         view.resignFocusIfNeeded()
     }
 }
@@ -91,7 +94,10 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
     var inputEnabled = false
     var wantsKeyboard = false
     var preserveVisibilityOnEndEditing = false
-    private var sticky = DesktopModifiers()
+    var modifiers: (() -> DesktopModifiers)?
+    var onControl: (() -> Void)?
+    private var localControl = false
+    private var sticky: DesktopModifiers { modifiers?() ?? DesktopModifiers(control: localControl) }
     private var consumedHardwarePresses = Set<UIPress>()
     private var isResettingBuffer = false
     private var focusTask: Task<Void, Never>?
@@ -161,15 +167,12 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
             cancelFocusRetry()
             return
         }
-        if window != nil, becomeFirstResponder() {
-            cancelFocusRetry()
-            return
-        }
         // Retry briefly across menu / sheet dismissal transitions where UIKit's
         // transient popover window temporarily refuses `becomeFirstResponder()`.
-        focusTask?.cancel()
+        guard focusTask == nil else { return }
         focusTask = Task { @MainActor [weak self] in
-            for delayMs in [30, 90, 180, 320] {
+            defer { if !Task.isCancelled { self?.focusTask = nil } }
+            for delayMs in [0, 30, 90, 180, 320] {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard let self, !Task.isCancelled else { return }
                 guard self.inputEnabled, self.wantsKeyboard, !self.preserveVisibilityOnEndEditing else { return }
@@ -209,6 +212,7 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
         for message in result.messages {
             onInput?(message)
         }
+        if !result.messages.isEmpty { localControl = false }
         if let resetText = result.resetText {
             isResettingBuffer = true
             text = resetText
@@ -230,6 +234,7 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
         for message in result.messages {
             onInput?(message)
         }
+        if !result.messages.isEmpty { localControl = false }
         if result.ensureSentinel, text != DesktopKeyboardCommitBuffer.sentinel {
             isResettingBuffer = true
             text = DesktopKeyboardCommitBuffer.sentinel
@@ -240,7 +245,6 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
 
     func textViewDidEndEditing(_ textView: UITextView) {
         cancelFocusRetry()
-        releaseModifiers()
         guard DesktopKeyboardBridgeDismissalPolicy.shouldDismissOnEndEditing(
             preserveVisibilityOnEndEditing: preserveVisibilityOnEndEditing
         ) else { return }
@@ -252,11 +256,9 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
         let mods = modifiers ?? sticky
         onInput?(.key(code: code, down: true, modifiers: mods))
         onInput?(.key(code: code, down: false, modifiers: mods))
+        localControl = false
     }
 
-    func releaseModifiers() {
-        sticky = DesktopModifiers()
-    }
 
     /// Clean UU Remote-style 44pt mode bar directly above the system IME:
     /// `[ 输入法 ]     [ 电脑键盘 ]     [ ✕ ]`
@@ -299,7 +301,6 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
         pcBtn.addAction(UIAction { [weak self] _ in
             guard let self, self.inputEnabled else { return }
             self.cancelFocusRetry()
-            self.releaseModifiers()
             UISelectionFeedbackGenerator().selectionChanged()
             self.onSwitchToComputerKeyboard?()
         }, for: .touchUpInside)
@@ -324,6 +325,15 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
         tabs.spacing = 12
         tabs.translatesAutoresizingMaskIntoConstraints = false
 
+        let control = UIButton(type: .system)
+        control.setTitle("Ctrl", for: .normal)
+        control.translatesAutoresizingMaskIntoConstraints = false
+        control.addAction(UIAction { [weak self] _ in
+            guard let self, self.inputEnabled else { return }
+            if let onControl = self.onControl { onControl() }
+            else { self.localControl.toggle() }
+        }, for: .touchUpInside)
+        container.addSubview(control)
         container.addSubview(tabs)
         container.addSubview(closeBtn)
 
@@ -338,13 +348,18 @@ final class DesktopKeyboardTextView: UITextView, UITextViewDelegate {
 
             closeBtn.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
             closeBtn.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            closeBtn.widthAnchor.constraint(equalToConstant: 40),
-            closeBtn.heightAnchor.constraint(equalToConstant: 40),
+            closeBtn.widthAnchor.constraint(equalToConstant: 44),
+            closeBtn.heightAnchor.constraint(equalToConstant: 44),
+            control.widthAnchor.constraint(equalToConstant: 44),
+            control.heightAnchor.constraint(equalToConstant: 44),
+            control.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
+            control.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            pcBtn.heightAnchor.constraint(equalToConstant: 44),
 
             tabs.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 48),
             tabs.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -4),
             tabs.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            tabs.heightAnchor.constraint(equalToConstant: 40)
+            tabs.heightAnchor.constraint(equalToConstant: 44)
         ])
         return container
     }

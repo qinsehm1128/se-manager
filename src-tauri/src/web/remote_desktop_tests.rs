@@ -354,6 +354,15 @@ async fn next_json(socket: &mut TestSocket) -> Value {
     }
 }
 
+async fn next_json_matching(socket: &mut TestSocket, predicate: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let value = next_json(socket).await;
+        if predicate(&value) {
+            return value;
+        }
+    }
+}
+
 async fn write_json(socket: &mut TestSocket, value: Value) {
     socket
         .send(WsMessage::Text(value.to_string().into()))
@@ -405,7 +414,9 @@ async fn v1_ws_caps_intersection_actions_and_connection_reset() {
 
     write_json(&mut socket, json!({"type":"desktop_unlock","requestId":ID,"lockRevision":1,"password":"sensitive-fixture"})).await;
     assert_eq!(
-        next_json(&mut socket).await,
+        next_json_matching(&mut socket, |value| value["type"]
+            == "desktop_action_result")
+        .await,
         json!({"type":"desktop_action_result","requestId":ID,
         "action":"desktop_unlock","ok":false,"code":"UNLOCK_OS_DENIED"})
     );
@@ -414,13 +425,17 @@ async fn v1_ws_caps_intersection_actions_and_connection_reset() {
         json!({"type":"copy_image_to_clipboard","requestId":ID,"pngBase64":"nope"}),
     )
     .await;
-    assert_eq!(next_json(&mut socket).await["code"], "INVALID_REQUEST");
+    // `path_stats` repeats every second and may arrive before the reply.
+    assert_eq!(
+        next_json_matching(&mut socket, |value| value["code"].is_string()).await["code"],
+        "INVALID_REQUEST"
+    );
     socket.close(None).await.unwrap();
 
     let mut new_connection = connect_stream(addr, &paired.device_token).await;
     write_json(&mut new_connection, visibility).await;
     assert_eq!(
-        next_json(&mut new_connection).await["code"],
+        next_json_matching(&mut new_connection, |value| value["code"].is_string()).await["code"],
         "INVALID_REQUEST"
     );
     server.abort();
@@ -737,6 +752,7 @@ async fn stream_start_negotiates_the_frozen_meta() {
 struct MockClipboard {
     text: Arc<std::sync::Mutex<String>>,
     writes: Arc<std::sync::atomic::AtomicUsize>,
+    change_count: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl MockClipboard {
@@ -744,11 +760,14 @@ impl MockClipboard {
         Self {
             text: Arc::new(std::sync::Mutex::new(text.to_owned())),
             writes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            change_count: Arc::new(std::sync::atomic::AtomicI64::new(1)),
         }
     }
 
     fn set(&self, text: &str) {
         *self.text.lock().unwrap() = text.to_owned();
+        self.change_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn text(&self) -> String {
@@ -770,6 +789,12 @@ impl screen::Clipboard for MockClipboard {
         self.writes
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
+    }
+
+    fn change_count(&self) -> Result<Option<i64>, screen::ScreenError> {
+        Ok(Some(
+            self.change_count.load(std::sync::atomic::Ordering::SeqCst),
+        ))
     }
 }
 
@@ -941,6 +966,120 @@ async fn clipboard_round_trip_and_host_changes_push_sync() {
         Some("from-host")
     );
     server.abort();
+}
+
+/// Host clipboard whose current content may be marked private.
+#[derive(Clone)]
+struct PrivateClipboard {
+    inner: MockClipboard,
+    private: Arc<std::sync::atomic::AtomicBool>,
+    sync_reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl screen::Clipboard for PrivateClipboard {
+    fn read_text(&self) -> Result<String, screen::ScreenError> {
+        self.inner.read_text()
+    }
+
+    fn write_text(&self, text: &str) -> Result<(), screen::ScreenError> {
+        self.inner.write_text(text)
+    }
+
+    fn change_count(&self) -> Result<Option<i64>, screen::ScreenError> {
+        self.inner.change_count()
+    }
+
+    fn read_text_for_sync(&self) -> Result<String, screen::ScreenError> {
+        self.sync_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.private.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(screen::ScreenError::InputFailed("private".into()));
+        }
+        self.read_text()
+    }
+}
+
+/// Private content is never pushed and is looked at once per change. It does
+/// not stop later changes from syncing, and an explicit request still works.
+#[tokio::test]
+async fn private_clipboard_is_skipped_once_and_sync_continues() {
+    use std::sync::atomic::Ordering;
+    if !screen::supported() {
+        eprintln!("skipping: desktop capture is unavailable in this test session");
+        return;
+    }
+    let Some(display) = first_display().await else {
+        eprintln!("skipping: this host has no display");
+        return;
+    };
+    let (authority, paired) = paired_control_authority(&["screen.view", "screen.control"]).await;
+    let (addr, server) = serve_stream_app(authority, DesktopService::for_tests(true, true)).await;
+    let mock = PrivateClipboard {
+        inner: MockClipboard::new("host-initial"),
+        private: Arc::default(),
+        sync_reads: Arc::default(),
+    };
+    set_test_clipboard(Box::new(mock.clone()));
+    set_test_capture(fake_capture());
+    let mut socket = connect_stream(addr, &paired.device_token).await;
+    start_stream(&mut socket, &display, 320).await;
+    write_json(&mut socket, json!({"type":"clipboard_get"})).await;
+    assert_eq!(
+        next_clipboard_sync(&mut socket).await.as_deref(),
+        Some("host-initial")
+    );
+
+    mock.private.store(true, Ordering::SeqCst);
+    mock.inner.set("password");
+    // Long enough for at least two polls of the same change.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(mock.sync_reads.load(Ordering::SeqCst), 1);
+    write_json(&mut socket, json!({"type":"clipboard_get"})).await;
+    assert_eq!(
+        next_clipboard_sync(&mut socket).await.as_deref(),
+        Some("password"),
+        "an explicit request is not filtered"
+    );
+
+    mock.private.store(false, Ordering::SeqCst);
+    mock.inner.set("public");
+    assert_eq!(
+        next_clipboard_sync(&mut socket).await.as_deref(),
+        Some("public")
+    );
+    server.abort();
+}
+
+/// Taking control starts from the current clipboard; only later copies are
+/// sent, and never the device's own text.
+#[test]
+fn clipboard_follow_sends_only_copies_made_after_control_began() {
+    let mock = MockClipboard::new("copied before control");
+    let mut follow = ClipboardFollow::default();
+    assert_eq!(follow.poll(&mock), None, "not controlling");
+    follow.begin(&mock);
+    assert_eq!(follow.poll(&mock), None, "earlier content stays on the Mac");
+
+    mock.set("copied while controlling");
+    follow.begin(&mock);
+    assert_eq!(
+        follow.poll(&mock).as_deref(),
+        Some("copied while controlling")
+    );
+    assert_eq!(follow.poll(&mock), None);
+
+    screen::Clipboard::write_text(&mock, "from the phone").unwrap();
+    follow.known(
+        "from the phone",
+        screen::Clipboard::change_count(&mock).unwrap(),
+    );
+    assert_eq!(follow.poll(&mock), None, "no echo");
+
+    follow.stop();
+    mock.set("copied while not controlling");
+    assert_eq!(follow.poll(&mock), None);
+    follow.begin(&mock);
+    assert_eq!(follow.poll(&mock), None);
 }
 
 /// A payload above 256 KiB is rejected before it reaches the host clipboard.

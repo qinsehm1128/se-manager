@@ -81,11 +81,13 @@ mod native {
     pub(crate) fn perform(key: SystemKey) -> bool {
         const CONTROL: u64 = 1 << 18;
         const COMMAND: u64 = 1 << 20;
+        const NUMERIC_PAD: u64 = 1 << 21;
+        const FUNCTION: u64 = 1 << 23;
         let (key, flags) = match key {
             SystemKey::Spotlight => (49, COMMAND),
-            SystemKey::AllWindows => (126, CONTROL),
-            SystemKey::SpaceLeft => (123, CONTROL),
-            SystemKey::SpaceRight => (124, CONTROL),
+            SystemKey::AllWindows => (126, CONTROL | NUMERIC_PAD | FUNCTION),
+            SystemKey::SpaceLeft => (123, CONTROL | NUMERIC_PAD | FUNCTION),
+            SystemKey::SpaceRight => (124, CONTROL | NUMERIC_PAD | FUNCTION),
             SystemKey::Sleep => return unsafe { se_desktop_sleep() },
         };
         // Prepare both edges before posting to avoid leaving a key held down.

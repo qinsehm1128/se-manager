@@ -188,7 +188,7 @@ final class HostWebSocketOpenGate: NSObject, URLSessionWebSocketDelegate, @unche
             return
         }
         guard let error else { return }
-        HostLog.session.error("WebSocket task failed: \(error.localizedDescription, privacy: .public)")
+        HostLog.session.error("WebSocket task failed code=\((error as NSError).code, privacy: .public)")
         failOpen(HostError.network(error.localizedDescription))
     }
 }

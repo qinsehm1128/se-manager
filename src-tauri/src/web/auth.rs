@@ -162,6 +162,7 @@ pub enum RemoteRouteClass {
     RemoteDesktop,
     RemoteDesktopWebSocket,
     RemoteAttachment,
+    RemoteDesktopFiles,
     /// Paired clients fetch the current QUIC transport descriptor.
     RemoteTransport,
     Pair,
@@ -204,6 +205,7 @@ impl RemoteRouteClass {
             Self::RemoteDesktop => "remote_desktop",
             Self::RemoteDesktopWebSocket => "remote_desktop_websocket",
             Self::RemoteAttachment => "remote_attachment",
+            Self::RemoteDesktopFiles => "remote_desktop_files",
             Self::RemoteTransport => "remote_transport",
             Self::Pair => "pair",
             Self::AgentHooksStatus => "agent_hooks_status",
@@ -240,6 +242,7 @@ impl RemoteRouteClass {
             } else {
                 "screen.control"
             }),
+            Self::RemoteDesktopFiles => Some("screen.control"),
             Self::AcpWebSocket | Self::TerminalWebSocket => Some("view"),
             Self::RemoteDesktopWebSocket => Some("screen.view"),
             // The staged path is meant to be typed into a terminal, so the
@@ -326,6 +329,8 @@ impl RemoteRouteClass {
             Some(Self::AgentHooksStatus)
         } else if path == "/pair" {
             Some(Self::Pair)
+        } else if path == "/remote/desktop/files" || path.starts_with("/remote/desktop/files/") {
+            Some(Self::RemoteDesktopFiles)
         } else if path == "/remote/desktop/stream" {
             Some(Self::RemoteDesktopWebSocket)
         } else if path.starts_with("/remote/desktop/") {

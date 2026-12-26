@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Observation
 
 /// The one pointer position per display, shared by the canvas (direct touch,
 /// on-feed trackpad) and the inset trackpad so both drive the same host
@@ -8,9 +7,11 @@ import Observation
 /// the inset trackpad moves the pointer exactly as far as the same delta on
 /// the feed would.
 @MainActor
-@Observable
 final class DesktopPointerController {
     private var pointers: [String: CGPoint] = [:]
+    weak var canvas: DesktopCanvasUIView?
+    private var localUntil: [String: TimeInterval] = [:]
+    weak var movingSurface: DesktopTouchSurface?
     /// Size of the rendered desktop image on screen (the canvas updates it).
     private(set) var renderedImageSize: CGSize = .zero
 
@@ -19,10 +20,23 @@ final class DesktopPointerController {
         return point
     }
 
-    func set(_ point: CGPoint, for display: String?) {
+    func set(_ point: CGPoint, for display: String?, follow: Bool = false) {
         guard let display else { return }
         pointers[display] = CGPoint(x: min(1, max(0, point.x.isFinite ? point.x : 0.5)),
                                     y: min(1, max(0, point.y.isFinite ? point.y : 0.5)))
+        localUntil[display] = ProcessInfo.processInfo.systemUptime + 0.2
+        if canvas?.displayID == display { canvas?.redrawPointer(follow: follow) }
+    }
+
+    func align(to point: CGPoint, for display: String?, sampledAt: TimeInterval) {
+        guard let display, movingSurface?.displayID != display, sampledAt >= (localUntil[display] ?? 0),
+              (0...1).contains(point.x), (0...1).contains(point.y) else { return }
+        pointers[display] = point
+        localUntil[display] = nil
+    }
+
+    func prefersLocalPointer(for display: String?) -> Bool {
+        display.flatMap { localUntil[$0] } != nil
     }
 
     func updateRenderedImageSize(_ size: CGSize) {
@@ -36,12 +50,12 @@ final class DesktopPointerController {
     func move(delta: CGSize, for display: String?) -> CGPoint {
         let size = renderedImageSize.width > 0 ? renderedImageSize : CGSize(width: 1000, height: 1000)
         let next = DesktopInteractionPolicy.relativePointer(pointer(for: display), delta: delta, renderedSize: size)
-        set(next, for: display)
+        set(next, for: display, follow: true)
         return next
     }
 
-    func removeDisplay(_ display: String) { pointers.removeValue(forKey: display) }
-    func reset() { pointers.removeAll() }
+    func removeDisplay(_ display: String) { pointers[display] = nil; localUntil[display] = nil }
+    func reset() { pointers.removeAll(); localUntil.removeAll() }
 }
 
 nonisolated struct DesktopModifiers: Equatable, Sendable {
