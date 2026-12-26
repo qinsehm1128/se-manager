@@ -6,12 +6,12 @@ struct WorkspaceTool: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let detail: String
-    /// A host-derived state line. Empty means there is nothing truthful to
-    /// report, and the tile shows no note instead of inventing one.
     let note: String
     let icon: SeIcon
-    /// True only when the host actually reported the number in `detail`.
+    /// Only a reported count (including zero) is shown on the tile. Fallback
+    /// descriptions remain searchable in the command palette.
     var metricIsLoaded = false
+    var metric: String? { metricIsLoaded ? detail : nil }
 }
 
 struct WorkspaceProject: Identifiable, Equatable, Sendable {
@@ -29,54 +29,50 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: LocalizedStringKey {
-        switch self {
-        case .tools: "Tools"
-        case .projects: "Projects"
-        }
-    }
-
     var label: String {
         switch self {
         case .tools: String(localized: "Tools")
         case .projects: String(localized: "Projects")
         }
     }
+
+    enum Content: Equatable {
+        case tools([WorkspaceTool])
+        case projects([WorkspaceProject])
+    }
+
+    /// Plugins owns a persistent tab and must not also appear as a tool tile.
+    func content(tools: [WorkspaceTool], projects: [WorkspaceProject]) -> Content {
+        switch self {
+        case .tools: .tools(tools.filter { $0.id != ToolDestination.plugins.rawValue })
+        case .projects: .projects(projects)
+        }
+    }
 }
 
 // MARK: - Screen
 
-/// 工具 — the third primary destination. Tools are entry points; the section
-/// below them lists the real projects the host reports as tool context.
 struct WorkspaceHubView: View {
     @Environment(\.sePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var host: String
-    var latency: String
     var project: String
     var branch: String
     var tools: [WorkspaceTool]
     var projects: [WorkspaceProject]
-    /// Terminal scope. Nil keeps the hub usable for previews and for shells
-    /// that have not wired a terminal yet; the connected hub always passes the
-    /// live scope, which disables the tiles when no terminal is open.
+    /// Nil leaves previews enabled. The shell supplies the active terminal scope.
     var toolScope: ToolScope? = nil
-    /// Plugins is host-scoped: it ignores `toolScope` and follows the link's
-    /// `view` grant instead.
-    var pluginsEnabled: Bool = true
-    var pluginsDisabledReason: String = ""
 
     var onOpenTool: (WorkspaceTool) -> Void = { _ in }
-    var onOpenPlugins: () -> Void = {}
     var onOpenProject: (WorkspaceProject) -> Void = { _ in }
     var onSelectHost: () -> Void = {}
     var onOpenCommand: () -> Void = {}
     var onOpenDrawer: () -> Void = {}
-    var onToggleTheme: () -> Void = {}
     var onOpenSettings: () -> Void = {}
-    var usesSystemChrome: Bool = false
+    var usesSystemChrome = false
+    var showsCompactDrawerButton = false
 
     @State private var section: WorkspaceSection = .tools
     @State private var containerWidth: CGFloat = 0
@@ -93,15 +89,9 @@ struct WorkspaceHubView: View {
                     .padding(.horizontal, NocturneToolMetrics.gutter)
                     .padding(.top, usesSystemChrome ? 6 : 10)
                 sectionSwitch
-                switch section {
-                case .tools:
-                    toolSection
-                    projectSection
-                case .projects:
-                    projectSection
-                }
-                if !usesSystemChrome {
-                    settingsSection
+                switch section.content(tools: tools, projects: projects) {
+                case .tools(let tiles): toolSection(tiles)
+                case .projects(let rows): projectSection(rows)
                 }
             }
             .padding(.bottom, 30)
@@ -134,16 +124,12 @@ struct WorkspaceHubView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(palette.stroke, lineWidth: 1)
                 }
-                .frame(minHeight: NocturneToolMetrics.minimumTarget)
-                .contentShape(Rectangle())
+                .seHitTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "Select host"))
 
-            // The host protocol does not report latency or a connection count.
-            // Both stay hidden instead of showing an invented value.
             Spacer(minLength: 8)
-
             Button(action: onOpenCommand) {
                 Text("⌘")
                     .font(SeNocturneType.font(13, mono: true))
@@ -154,19 +140,15 @@ struct WorkspaceHubView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .strokeBorder(palette.stroke, lineWidth: 1)
                     }
-                    .contentShape(Rectangle())
-                    .frame(minWidth: NocturneToolMetrics.minimumTarget,
-                           minHeight: NocturneToolMetrics.minimumTarget)
+                    .seHitTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "Command palette"))
 
-            NocturneIconButton(
-                systemImage: "sidebar.left",
-                label: String(localized: "All destinations"),
-                action: onOpenDrawer,
-                icon: .sidebar
-            )
+            if showsCompactDrawerButton {
+                SeIconButton(icon: .sidebar, accessibilityLabel: String(localized: "All destinations"), action: onOpenDrawer)
+            }
+            SeIconButton(icon: .gear, accessibilityLabel: String(localized: "Settings"), action: onOpenSettings)
         }
     }
 
@@ -185,15 +167,16 @@ struct WorkspaceHubView: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(verbatim: lede)
-                .font(SeNocturneType.font(12, weight: .regular))
-                .foregroundStyle(palette.inkSecondary)
-                .lineLimit(2)
+            if !lede.isEmpty {
+                Text(verbatim: lede)
+                    .font(SeNocturneType.font(12, weight: .regular))
+                    .foregroundStyle(palette.inkSecondary)
+                    .lineLimit(2)
+            }
         }
     }
 
-    /// Real scope only: the terminal's project and directory, the branch, and a
-    /// changed-file count the host actually reported for this scope.
+    /// Show the project and branch once. Counts belong on the tiles.
     private var lede: String {
         var parts: [String] = []
         if let toolScope, toolScope.isEnabled {
@@ -205,9 +188,6 @@ struct WorkspaceHubView: View {
             parts.append(project)
         }
         if !branch.isEmpty { parts.append(branch) }
-        if let git = tools.first(where: { $0.id == ToolDestination.git.rawValue }), git.metricIsLoaded {
-            parts.append(git.detail)
-        }
         return parts.joined(separator: " · ")
     }
 
@@ -216,58 +196,55 @@ struct WorkspaceHubView: View {
     // MARK: Section switch
 
     private var sectionSwitch: some View {
-        NocturneSegmented(
-            segments: WorkspaceSection.allCases.map { NocturneSegment(value: $0, title: $0.label) },
-            selection: $section
+        SeSegmented(
+            segments: WorkspaceSection.allCases.map { SeSegment($0.id, $0.label) },
+            selection: Binding(get: { section.id }, set: { id in
+                if let next = WorkspaceSection(rawValue: id) { section = next }
+            }),
+            wide: true
         )
+        .padding(.horizontal, NocturneToolMetrics.gutter)
+        .padding(.top, 10)
     }
 
     // MARK: Tools
 
-    private var toolSection: some View {
+    private func toolSection(_ tools: [WorkspaceTool]) -> some View {
         let columnCount = ShellPresentation.evenGridColumnCount(
             width: Double(containerWidth),
             isRegular: horizontalSizeClass == .regular
         )
-        return VStack(alignment: .leading, spacing: 0) {
-            NocturneGroupLabel(title: String(localized: "Tools"), detail: twoDigit(tools.count))
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: NocturneToolMetrics.cardGap),
-                               count: columnCount),
-                spacing: NocturneToolMetrics.cardGap
-            ) {
-                ForEach(tools) { tool in
-                    toolTile(tool)
-                }
+        return LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: NocturneToolMetrics.cardGap),
+                           count: columnCount),
+            spacing: NocturneToolMetrics.cardGap
+        ) {
+            ForEach(tools) { tool in
+                toolTile(tool)
             }
-            .padding(.horizontal, NocturneToolMetrics.gutter)
         }
+        .padding(.horizontal, NocturneToolMetrics.gutter)
+        .padding(.top, 12)
     }
 
     private func toolTile(_ tool: WorkspaceTool) -> some View {
         Button {
-            if tool.id == ToolDestination.plugins.rawValue { onOpenPlugins() } else { onOpenTool(tool) }
+            onOpenTool(tool)
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    SeIconView(icon: tool.icon, size: 13, stroke: 1.6, color: palette.inkTertiary)
-                    Text(verbatim: shortTitle(tool))
-                        .font(SeNocturneType.font(8.5, weight: .regular, mono: true))
-                        .foregroundStyle(palette.inkTertiary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    SeIconView(icon: tool.icon, size: 16, stroke: 1.6, color: palette.accent)
+                    Text(verbatim: tool.title)
+                        .font(SeNocturneType.font(13, weight: .semibold))
+                        .foregroundStyle(palette.ink)
                         .lineLimit(1)
-                    Spacer(minLength: 0)
+                        .minimumScaleFactor(0.85)
                 }
-                Text(verbatim: tool.detail)
-                    .font(SeNocturneType.font(12, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(2)
-                    .padding(.top, 16)
-                if !tool.note.isEmpty {
-                    Text(verbatim: tool.note)
-                        .font(SeNocturneType.font(8.5, weight: .regular, mono: true))
-                        .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(2)
-                        .padding(.top, 3)
+                if let metric = tool.metric {
+                    Text(verbatim: metric)
+                        .font(SeNocturneType.font(11, mono: true))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -280,92 +257,35 @@ struct WorkspaceHubView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(NocturnePressStyle(reduceMotion: reduceMotion))
-        .disabled(!isTileEnabled(tool))
-        .opacity(isTileEnabled(tool) ? 1 : 0.55)
+        .disabled(!tilesEnabled)
+        .opacity(tilesEnabled ? 1 : 0.55)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(isTileEnabled(tool) ? "" : disabledReason(tool))
-    }
-
-    private func isTileEnabled(_ tool: WorkspaceTool) -> Bool {
-        tool.id == ToolDestination.plugins.rawValue ? pluginsEnabled : tilesEnabled
-    }
-
-    private func disabledReason(_ tool: WorkspaceTool) -> String {
-        if tool.id == ToolDestination.plugins.rawValue { return pluginsDisabledReason }
-        return toolScope?.disabledReason ?? ""
-    }
-
-    private func shortTitle(_ tool: WorkspaceTool) -> String {
-        switch tool.id {
-        case ToolDestination.git.rawValue: String(localized: "Changes")
-        case ToolDestination.scheduledTasks.rawValue: String(localized: "Scheduled")
-        case ToolDestination.search.rawValue: String(localized: "Search")
-        default: tool.title
-        }
+        .accessibilityHint(tilesEnabled ? "" : (toolScope?.disabledReason ?? ""))
     }
 
     // MARK: Projects
 
-    private var projectSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            NocturneGroupLabel(
-                title: section == .tools ? String(localized: "Recent projects") : String(localized: "Projects"),
-                detail: twoDigit(projects.count)
-            )
-            VStack(spacing: NocturneToolMetrics.cardGap) {
-                if projects.isEmpty {
-                    NocturneEmptyState(
-                        systemImage: "folder",
-                        title: String(localized: "No projects")
+    private func projectSection(_ projects: [WorkspaceProject]) -> some View {
+        VStack(spacing: NocturneToolMetrics.cardGap) {
+            if projects.isEmpty {
+                NocturneEmptyState(
+                    systemImage: "folder",
+                    title: String(localized: "No projects")
+                )
+            } else {
+                ForEach(projects) { project in
+                    NocturneSessionCard(
+                        title: project.name,
+                        subtitle: NocturneWorkspacePresentation.rowText(branch: project.branch, detail: project.detail),
+                        spine: project.hasChanges ? .live : .none,
+                        trailingSystemImage: "arrow.right",
+                        action: { onOpenProject(project) }
                     )
-                } else {
-                    ForEach(projects) { project in
-                        NocturneSessionCard(
-                            title: project.name,
-                            subtitle: NocturneWorkspacePresentation.rowText(branch: project.branch, detail: project.detail),
-                            spine: project.hasChanges ? .live : .none,
-                            trailingSystemImage: "arrow.right",
-                            action: { onOpenProject(project) }
-                        )
-                    }
                 }
             }
-            .padding(.horizontal, NocturneToolMetrics.gutter)
         }
-    }
-
-    // MARK: Settings
-
-    private var settingsSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            NocturneGroupLabel(title: String(localized: "Settings"), detail: "")
-            Button(action: onOpenSettings) {
-                HStack(spacing: 10) {
-                    SeIconView(icon: .gear, size: 14, stroke: 1.6, color: palette.inkTertiary)
-                    Text("Settings")
-                        .font(SeNocturneType.font(12, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                    Spacer(minLength: 0)
-                    SeIconView(icon: .arrowRight, size: 11, stroke: 1.6, color: palette.inkTertiary)
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 52)
-                .background(palette.card, in: RoundedRectangle(cornerRadius: 14))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(palette.stroke, lineWidth: 1)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(NocturnePressStyle(reduceMotion: reduceMotion))
-            .accessibilityLabel(String(localized: "Settings"))
-            .padding(.horizontal, NocturneToolMetrics.gutter)
-            .padding(.top, NocturneToolMetrics.cardGap)
-        }
-    }
-
-    private func twoDigit(_ count: Int) -> String {
-        String(format: "%02d", count)
+        .padding(.horizontal, NocturneToolMetrics.gutter)
+        .padding(.top, 12)
     }
 }
 
@@ -374,15 +294,11 @@ struct WorkspaceHubView: View {
 #Preview("Tools · Night") {
     WorkspaceHubView(
         host: "MacBook Pro",
-        latency: "",
         project: "Se",
         branch: "main",
-        tools: [
-            WorkspaceTool(id: "git", title: "Git", detail: "2 changed files", note: "Read only", icon: .git, metricIsLoaded: true),
-            WorkspaceTool(id: "scheduledTasks", title: "Scheduled tasks", detail: "4 tasks", note: "Host schedules", icon: .clock, metricIsLoaded: true),
-            WorkspaceTool(id: "search", title: "Search", detail: "Sessions & files", note: "Read only", icon: .search),
-            WorkspaceTool(id: "screenText", title: ToolDestination.screenText.title, detail: "Terminal snapshot", note: "", icon: .textview)
-        ],
+        tools: ToolDestination.hubCases.map {
+            NocturneWorkspacePresentation.tool($0, snapshot: .init(gitChangedFileCount: 2, scheduledTaskCount: 4))
+        },
         projects: [
             WorkspaceProject(id: "p1", name: "Se", branch: "main", detail: "2 changed files", hasChanges: true),
             WorkspaceProject(id: "p2", name: "se-server", branch: "dev", detail: "0 live terminals", hasChanges: false)
@@ -394,12 +310,11 @@ struct WorkspaceHubView: View {
 #Preview("Tools · Day") {
     WorkspaceHubView(
         host: "MacBook Pro",
-        latency: "",
         project: "Se",
         branch: "main",
-        tools: [
-            WorkspaceTool(id: "git", title: "Git", detail: "2 changed files", note: "Read only", icon: .git, metricIsLoaded: true)
-        ],
+        tools: ToolDestination.hubCases.map {
+            NocturneWorkspacePresentation.tool($0, snapshot: .init())
+        },
         projects: []
     )
     .seThemeMode(.day)

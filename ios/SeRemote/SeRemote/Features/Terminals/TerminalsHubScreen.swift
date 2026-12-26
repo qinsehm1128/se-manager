@@ -177,44 +177,7 @@ struct TerminalsHubScreen: View {
                     ProgressView().controlSize(.small)
                 }
                 if index.totalNeedsYou > 0 {
-                    let needsSelected = query.status == .needsYou
-                    Button {
-                        if needsSelected {
-                            query.status = .all
-                        } else {
-                            if index.count(.needsYou, in: query.segment) == 0 {
-                                query.segment = query.segment == .projects ? .quick : .projects
-                            }
-                            query.status = .needsYou
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(verbatim: "!")
-                                .font(SeNocturneType.font(10.5, weight: .bold, mono: true))
-                                .foregroundStyle(palette.warning)
-                            Text(verbatim: "Needs You")
-                                .font(SeNocturneType.font(11.5, weight: .semibold))
-                                .foregroundStyle(palette.warning)
-                            Text(verbatim: "\(index.totalNeedsYou)")
-                                .font(SeNocturneType.font(11.5, weight: .semibold, mono: true))
-                                .foregroundStyle(palette.warning)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(
-                            palette.warningSubtle.opacity(needsSelected ? 1.0 : 0.8),
-                            in: Capsule(style: .continuous)
-                        )
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    palette.warning.opacity(needsSelected ? 0.65 : 0.35),
-                                    lineWidth: 1
-                                )
-                        }
-                    }
-                    .buttonStyle(SePressable())
-                    .accessibilityLabel(Text(verbatim: "Needs You \(index.totalNeedsYou)"))
+                    needsYouHeaderButton(index)
                 }
                 if index.totalRunning > 0 {
                     HStack(spacing: 6) {
@@ -236,6 +199,50 @@ struct TerminalsHubScreen: View {
             }
             .padding(.top, usesSystemChrome ? 4 : 0)
         }
+    }
+
+    func needsYouHeaderButton(_ index: TerminalHubIndex) -> some View {
+        let needsSelected = query.status == .needsYou
+        return Button {
+            if needsSelected {
+                query.status = .all
+            } else {
+                if index.count(.needsYou, in: query.segment) == 0 {
+                    query.segment = query.segment == .projects ? .quick : .projects
+                }
+                query.status = .needsYou
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(verbatim: "!")
+                    .font(SeNocturneType.font(10.5, weight: .bold, mono: true))
+                    .foregroundStyle(palette.warning)
+                Text(verbatim: TerminalHubIndex.StatusFilter.needsYou.title)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .font(SeNocturneType.font(11.5, weight: .semibold))
+                    .foregroundStyle(palette.warning)
+                Text(verbatim: "\(index.totalNeedsYou)")
+                    .font(SeNocturneType.font(11.5, weight: .semibold, mono: true))
+                    .foregroundStyle(palette.warning)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                palette.warningSubtle.opacity(needsSelected ? 1.0 : 0.8),
+                in: Capsule(style: .continuous)
+            )
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        palette.warning.opacity(needsSelected ? 0.65 : 0.35),
+                        lineWidth: 1
+                    )
+            }
+            .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+        .accessibilityLabel(Text(verbatim: TerminalHubIndex.StatusFilter.needsYou.title))
+        .accessibilityValue(Text(verbatim: "\(index.totalNeedsYou)"))
     }
 
     // MARK: - Actions
