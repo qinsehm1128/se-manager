@@ -37,6 +37,7 @@ nonisolated enum DesktopCapabilities {
         /// This client can receive video datagrams through a relay carrier
         /// (not only direct LAN/Tailnet). Additive and optional.
         var relayVideoDatagram = false
+        var inputV2 = false
 
         /// What this client offers. `unlock` is never offered: the host refuses
         /// it and the frozen contract advertises it as false. Cursor, system
@@ -49,7 +50,7 @@ nonisolated enum DesktopCapabilities {
             virtualDisplayModes: VirtualDisplayMode.allCases.map(\.rawValue),
             hostState: true, dictation: true, wakeOnLAN: true, clipboardImage: true,
             disconnectLock: true, pathStats: true, visibilityPause: true,
-            fecModes: ["xorV1", "rsV2"], relayVideoDatagram: true)
+            fecModes: ["xorV1", "rsV2"], relayVideoDatagram: true, inputV2: true)
 
         /// FEC scheme wire names in preference order (newest first).
         nonisolated enum FecMode: String, Sendable, CaseIterable {
@@ -126,6 +127,7 @@ nonisolated enum DesktopCapabilities {
         static let visibilityPause = "visibilityPause"
         static let fecModes = "fecModes"
         static let relayVideoDatagram = "relayVideoDatagram"
+        static let inputV2 = "inputV2"
     }
 
     /// Capabilities object in the host's exact camelCase shape. Only these
@@ -146,6 +148,7 @@ nonisolated enum DesktopCapabilities {
             Key.visibilityPause: model.visibilityPause,
             Key.fecModes: model.fecModes,
             Key.relayVideoDatagram: model.relayVideoDatagram,
+            Key.inputV2: model.inputV2,
         ]
     }
 
@@ -332,6 +335,7 @@ nonisolated enum DesktopCapabilities {
         model.visibilityPause = flag(caps, Key.visibilityPause)
         model.fecModes = strings(caps, Key.fecModes)
         model.relayVideoDatagram = flag(caps, Key.relayVideoDatagram)
+        model.inputV2 = flag(caps, Key.inputV2)
         return model
     }
 
@@ -519,6 +523,7 @@ nonisolated enum DesktopCapabilities {
         }
 
         private(set) var phase: Phase = .unsupported
+        private var offeredInputV2 = false
 
         var isPending: Bool {
             if case .pending = phase { return true }
@@ -539,6 +544,7 @@ nonisolated enum DesktopCapabilities {
                 return nil
             }
             phase = .pending(requestId: requestId)
+            offeredInputV2 = offering.inputV2
             return DesktopCapabilities.handshakeMessage(requestId: requestId, offering: offering)
         }
 
@@ -560,10 +566,11 @@ nonisolated enum DesktopCapabilities {
                 phase = .refused(code: "REQUEST_ID_MISMATCH")
                 return nil
             }
-            guard let model = DesktopCapabilities.negotiated(from: object) else {
+            guard var model = DesktopCapabilities.negotiated(from: object) else {
                 phase = .refused(code: "INVALID_CAPABILITIES")
                 return nil
             }
+            model.inputV2 = offeredInputV2 && model.inputV2
             phase = .agreed(model)
             return model
         }

@@ -55,13 +55,13 @@ struct DesktopCanvasView: UIViewRepresentable {
         )
     }
 
-    static func dismantleUIView(_ view: DesktopCanvasUIView, coordinator: ()) { view.cancelInteraction() }
+    static func dismantleUIView(_ view: DesktopCanvasUIView, coordinator: ()) { view.detach() }
 }
 
 /// JPEG composites go straight into CALayer.contents while H.264/HEVC
 /// CMSampleBuffers are enqueued into AVSampleBufferDisplayLayer, so video
 /// frames reach the screen with zero CPU memcpy.
-final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
+final class DesktopCanvasUIView: DesktopTouchSurface {
     private let frameLayer = CALayer()
     /// Zero-copy video surface; mirrors `frameLayer`'s frame and gravity.
     private let displayLayer = AVSampleBufferDisplayLayer()
@@ -73,17 +73,18 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// T15 overlay cursor (separateV1): shape + position from `0x17`.
     private let overlayCursorLayer = CAShapeLayer()
     private var viewports: [String: DesktopLocalViewport] = [:]
-    private var pointers: [String: CGPoint] = [:]
-    /// Shared pointer controller so the inset trackpad and this canvas move the
-    /// same host pointer; nil in fullscreen (its own canvas owns the pointer).
-    var pointerController: DesktopPointerController?
+    override var pointerController: DesktopPointerController? {
+        didSet {
+            if oldValue?.canvas === self { oldValue?.canvas = nil }
+            pointerController?.canvas = self
+        }
+    }
     var onLoupeToggle: (() -> Void)?
     private var loupeEnabled = true
     private var separateCursor = false
     private var cursorSample: DesktopCursorTracker.Sample?
     private var cursorSampledAt: TimeInterval?
     private var enqueuedPixelBuffer: CVPixelBuffer?
-    private var displayID: String?
     /// Size of what is actually on screen. While video is displayed this is
     /// owned by the live frame (`enqueueDirectFrame`), not by the socket's
     /// frozen observable frame; readable by tests asserting no regression.
@@ -106,21 +107,13 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// configure never swapped it for the frozen first frame).
     var displayedPixelBuffer: CVPixelBuffer? { enqueuedPixelBuffer }
     private var mode: DesktopInteractionMode = .trackpad
-    private var acceptsInput = false
     private var allowsNavigation = true
     private var appliedZoom: CGFloat?
     private var canvasContentMode: DesktopCanvasContentMode = .fit
-    private var dragLocked = false
     private var inertialScrolling = true
-    private var dragging = false
-    private var pinching = false
-    private var lastPinchCenter = CGPoint.zero
-    private var scrollTouching = false
     private var momentum = DesktopScrollMomentum()
     private var displayLink: CADisplayLink?
     private var lastMomentumStep: CFTimeInterval = 0
-    var onInput: ((DesktopInputMessage) -> Void)?
-    var onKeyboard: (() -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onAutoSwitchDisplay: ((String, CGPoint) -> Void)?
     var onNeedsKeyframe: (() -> Void)?
@@ -147,20 +140,12 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         set { if let displayID { viewports[displayID] = newValue } }
     }
     private var pointer: CGPoint {
-        get {
-            if let shared = pointerController {
-                return shared.pointer(for: displayID)
-            }
-            return displayID.flatMap { pointers[$0] } ?? CGPoint(x: 0.5, y: 0.5)
-        }
-        set {
-            if let displayID { pointers[displayID] = newValue }
-            pointerController?.set(newValue, for: displayID)
-        }
+        pointerController?.pointer(for: displayID) ?? CGPoint(x: 0.5, y: 0.5)
     }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        pointerController = DesktopPointerController()
         clipsToBounds = true
         layer.addSublayer(frameLayer)
         frameLayer.contentsGravity = .resize
@@ -203,38 +188,6 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         accessibilityLabel = String(localized: "Remote desktop canvas")
         accessibilityHint = String(localized: "Use the toolbar to enable control or show gesture help.")
 
-        let single = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
-        let double = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
-        double.numberOfTapsRequired = 2
-        single.require(toFail: double)
-        // Two-finger double-tap toggles 1.0x <-> 2.2x so the single-finger
-        // double-tap stays the host's double-click. (The pointer loupe is
-        // toggled from More / Settings rather than competing for this gesture.)
-        let right = UITapGestureRecognizer(target: self, action: #selector(rightTap(_:)))
-        right.numberOfTouchesRequired = 2
-        let keyboard = UITapGestureRecognizer(target: self, action: #selector(keyboardTap))
-        keyboard.numberOfTouchesRequired = 3
-        right.require(toFail: keyboard)
-        let quickZoom = UITapGestureRecognizer(target: self, action: #selector(quickZoomTap(_:)))
-        quickZoom.numberOfTouchesRequired = 2
-        quickZoom.numberOfTapsRequired = 2
-        right.require(toFail: quickZoom)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(pan(_:)))
-        pan.maximumNumberOfTouches = 1
-        let scroll = UIPanGestureRecognizer(target: self, action: #selector(scroll(_:)))
-        scroll.minimumNumberOfTouches = 2
-        scroll.maximumNumberOfTouches = 2
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:)))
-        let long = UILongPressGestureRecognizer(target: self, action: #selector(longPress(_:)))
-        long.minimumPressDuration = 0.5
-        let drag = UILongPressGestureRecognizer(target: self, action: #selector(drag(_:)))
-        drag.numberOfTapsRequired = 1 // tap, then hold the second contact and move
-        drag.minimumPressDuration = 0.15
-        long.require(toFail: drag)
-        for recognizer in [single, double, right, keyboard, quickZoom, pan, scroll, pinch, long, drag] {
-            recognizer.delegate = self
-            addGestureRecognizer(recognizer)
-        }
         // A backgrounded app flushes its video layer and requests a keyframe on
         // return; iOS otherwise shows the stale last frame or a failed layer.
         NotificationCenter.default.addObserver(
@@ -254,13 +207,10 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit {
+    isolated deinit {
         NotificationCenter.default.removeObserver(self)
-        // UIView is MainActor-isolated; deinit is nonisolated in Swift 6.
-        MainActor.assumeIsolated {
-            stopMomentum()
-            if let frameSinkToken { DesktopFrameSinkRegistry.shared.unregister(id: frameSinkToken) }
-        }
+        stopMomentum()
+        if let frameSinkToken { DesktopFrameSinkRegistry.shared.unregister(id: frameSinkToken) }
     }
 
     // MARK: - Direct frame delivery (bypasses SwiftUI)
@@ -350,13 +300,16 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     ) {
         let displayChanged = self.displayID != displayID
         if displayChanged || self.mode != mode || (self.acceptsInput && !acceptsInput) {
-            cancelInteraction()
+            detach()
         }
         if displayChanged {
             // A new display restarts video ancestry: drop the old layer content
             // and the pending dwell so the switch never ping-pongs.
             flushVideoLayer()
             edgeTracker.resetAll()
+            cursorSample = nil
+            cursorSampledAt = nil
+            appliedZoom = nil
         }
         self.displayID = displayID
         self.cursorHidden = cursorHidden
@@ -472,6 +425,7 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
             flushVideoLayer()
             frameLayer.contents = image
             videoDisplayed = false
+            if loupeCropFrame != nil, loupeCropFrame !== image { updateOverlays() }
         case nil:
             flushVideoLayer()
             frameLayer.contents = nil
@@ -561,6 +515,18 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         pointerController?.updateRenderedImageSize(rect.size)
     }
 
+    func redrawPointer(follow: Bool) {
+        if follow {
+            viewport.followPointer(pointer, in: bounds, imageSize: imageSize)
+        }
+        renderTransform()
+    }
+
+    func recoverPointer() {
+        guard acceptsInput else { return }
+        if position(at: CGPoint(x: bounds.midX, y: bounds.midY), clamped: false) { sendPointer() }
+    }
+
     // MARK: - T6 loupe + T15 overlay cursor
 
     /// Called from `updateUIView`; re-renders both overlays against the current
@@ -573,7 +539,11 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         cursorSampledAt = sampledAt
         self.separateCursor = separateCursor
         self.loupeEnabled = loupeEnabled
-        updateOverlays()
+        if let sample, sample.visible, let sampledAt,
+           ProcessInfo.processInfo.systemUptime - sampledAt <= DesktopCursorTracker.staleAfter {
+            pointerController?.align(to: CGPoint(x: sample.u, y: sample.v), for: displayID, sampledAt: sampledAt)
+        }
+        renderTransform()
     }
 
     private func updateOverlays() {
@@ -581,7 +551,8 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let rect = viewport.imageRect(in: bounds, imageSize: imageSize)
-        guard let sample = cursorSample, let sampledAt = cursorSampledAt else {
+        guard pointerController?.prefersLocalPointer(for: displayID) != true,
+              let sample = cursorSample, let sampledAt = cursorSampledAt else {
             hideLoupe()
             overlayCursorLayer.isHidden = true
             return
@@ -696,8 +667,8 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
             return
         }
         cursorLayer.isHidden = false
-        cursorLayer.shadowOpacity = cursorHidden ? 0.85 : 0
-        if cursorHidden {
+        cursorLayer.shadowOpacity = cursorHidden || separateCursor ? 0.85 : 0
+        if cursorHidden || separateCursor {
             cursorLayer.path = Self.arrowCursorPath()
             cursorLayer.fillColor = UIColor.white.cgColor
             cursorLayer.strokeColor = UIColor.black.withAlphaComponent(0.9).cgColor
@@ -714,103 +685,39 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     /// macOS-like arrow pointer with its tip at the layer origin.
     private static func arrowCursorPath() -> CGPath {
+        let width: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 12 : 9
         let path = UIBezierPath()
         path.move(to: CGPoint(x: 0, y: 0))
-        path.addLine(to: CGPoint(x: 0, y: 18))
-        path.addLine(to: CGPoint(x: 4.5, y: 13.5))
-        path.addLine(to: CGPoint(x: 8, y: 21))
-        path.addLine(to: CGPoint(x: 11.5, y: 19.5))
-        path.addLine(to: CGPoint(x: 8, y: 12))
-        path.addLine(to: CGPoint(x: 14, y: 12))
+        path.addLine(to: CGPoint(x: 0, y: width * 18 / 14))
+        path.addLine(to: CGPoint(x: width * 4.5 / 14, y: width * 13.5 / 14))
+        path.addLine(to: CGPoint(x: width * 8 / 14, y: width * 1.5))
+        path.addLine(to: CGPoint(x: width * 11.5 / 14, y: width * 19.5 / 14))
+        path.addLine(to: CGPoint(x: width * 8 / 14, y: width * 12 / 14))
+        path.addLine(to: CGPoint(x: width, y: width * 12 / 14))
         path.close()
         return path.cgPath
     }
 
-    func cancelInteraction() {
-        // Drag Lock's button is owned by the feature view, never by this gesture.
-        if dragging, !dragLocked { onInput?(.button(button: DesktopMouseButton.left.wire, down: false)) }
-        dragging = false
-        pinching = false
-        stopMomentum()
-    }
-
-    private func move(to point: CGPoint, clamped: Bool = false) -> Bool {
+    override func position(at point: CGPoint, clamped: Bool) -> Bool {
         guard acceptsInput, let displayID else { return false }
         let mapped = clamped
             ? viewport.clampedNormalized(point, in: bounds, imageSize: imageSize)
             : viewport.normalized(point, in: bounds, imageSize: imageSize)
         guard let normalized = mapped else { return false }
-        pointer = normalized
-        onInput?(.pointer(display: displayID, u: Double(normalized.x), v: Double(normalized.y)))
-        renderTransform()
+        pointerController?.set(normalized, for: displayID)
         return true
     }
 
-    private func sendPointer() {
-        guard acceptsInput, let displayID, imageSize != .zero else { return }
-        onInput?(.pointer(display: displayID, u: Double(pointer.x), v: Double(pointer.y)))
-        renderTransform()
-    }
-
-    private func click(at point: CGPoint?, button: DesktopMouseButton, count: Int) {
-        guard acceptsInput, let displayID, imageSize != .zero else { return }
-        // While Drag Lock holds the left button a click would double-press.
-        if dragLocked, button == .left { sendPointer(); return }
-        if mode == .direct, let point, !move(to: point) { return }
-        sendPointer()
-        onInput?(.click(display: displayID, button: button.wire, count: count))
-    }
-
-    @objc private func tap(_ gesture: UITapGestureRecognizer) { click(at: gesture.location(in: self), button: .left, count: 1) }
-    @objc private func doubleTap(_ gesture: UITapGestureRecognizer) { click(at: gesture.location(in: self), button: .left, count: 2) }
-    @objc private func rightTap(_ gesture: UITapGestureRecognizer) { click(at: gesture.location(in: self), button: .right, count: 1) }
-    @objc private func keyboardTap() { if acceptsInput { onKeyboard?() } }
-    @objc private func accessibleClick() -> Bool { click(at: nil, button: .left, count: 1); return acceptsInput }
-    @objc private func accessibleRightClick() -> Bool { click(at: nil, button: .right, count: 1); return acceptsInput }
-    @objc private func accessibleMiddleClick() -> Bool { click(at: nil, button: .middle, count: 1); return acceptsInput }
-    @objc private func accessibleKeyboard() -> Bool { keyboardTap(); return acceptsInput }
-
-    @objc private func quickZoomTap(_ gesture: UITapGestureRecognizer) {
-        guard allowsNavigation else { return }
-        stopMomentum()
-        var state = viewport
-        let zoom = state.toggleQuickZoom(around: gesture.location(in: self), in: bounds, imageSize: imageSize)
-        viewport = state
-        appliedZoom = zoom
-        renderTransform()
-        onZoomChanged?(zoom)
-    }
-
-    @objc private func longPress(_ gesture: UILongPressGestureRecognizer) {
-        if gesture.state == .began { click(at: gesture.location(in: self), button: .right, count: 1) }
-    }
-
-    @objc private func pan(_ gesture: UIPanGestureRecognizer) {
-        let delta = gesture.translation(in: self)
-        gesture.setTranslation(.zero, in: self)
-        guard gesture.state == .changed, !pinching, !dragging else { return }
-        // Whenever the canvas is zoomed or cropped, dragging directly on the
-        // screen pans the viewport so the user can inspect any corner; the
-        // dedicated trackpad below continues to drive the host pointer.
-        if allowsNavigation, viewport.canPan(in: bounds, imageSize: imageSize) {
-            localPan(delta)
-            return
-        }
-        if acceptsInput, mode == .trackpad {
-            let rect = viewport.imageRect(in: bounds, imageSize: imageSize)
-            pointer = DesktopInteractionPolicy.relativePointer(pointer, delta: CGSize(width: delta.x, height: delta.y), renderedSize: rect.size)
-            handleEdgePush(delta: CGSize(width: delta.x, height: delta.y))
-            sendPointer()
-        } else {
-            localPan(delta)
-        }
-    }
+    @objc private func accessibleClick() -> Bool { click(at: nil, button: .left); return acceptsInput }
+    @objc private func accessibleRightClick() -> Bool { click(at: nil, button: .right); return acceptsInput }
+    @objc private func accessibleMiddleClick() -> Bool { click(at: nil, button: .middle); return acceptsInput }
+    @objc private func accessibleKeyboard() -> Bool { if acceptsInput { onKeyboard?() }; return acceptsInput }
 
     /// Continuous 120 ms push against a monitor edge switches to the adjacent
     /// display and seeds the landing pointer there. The 600 ms cooldown inside
     /// the tracker stops two touching monitors from ping-ponging.
-    private func handleEdgePush(delta: CGSize) {
-        guard acceptsInput, mode == .trackpad, let displayID,
+    override func movedPointer(_ delta: CGSize) {
+        guard acceptsInput, let displayID,
               displays.count >= 2, imageSize != .zero else {
             edgeTracker.reset()
             return
@@ -832,54 +739,31 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         guard let target = topology.adjacentDisplay(from: displayID, u: pointer.x, v: pointer.y,
                                                     pushingTo: edge) else { return }
         let landing = CGPoint(x: target.u, y: target.v)
-        pointers[target.id] = landing
+        pointerController?.set(landing, for: target.id)
         // Keep the just-started cooldown; only the dwell resets.
         edgeTracker.reset()
         onAutoSwitchDisplay?(target.id, landing)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
-    private func localPan(_ delta: CGPoint) {
-        guard allowsNavigation else { return }
+    override func panIfZoomed(_ delta: CGSize) -> Bool {
+        guard allowsNavigation, viewport.zoom > 1 || !acceptsInput else { return false }
         var state = viewport
-        state.pan.width += delta.x
-        state.pan.height += delta.y
+        state.pan.width += delta.width
+        state.pan.height += delta.height
         state.constrain(in: bounds, imageSize: imageSize)
         viewport = state
         renderTransform()
+        return true
     }
 
-    @objc private func scroll(_ gesture: UIPanGestureRecognizer) {
-        let delta = gesture.translation(in: self)
-        gesture.setTranslation(.zero, in: self)
-        let touchesHost = acceptsInput && displayID != nil
-        switch gesture.state {
-        case .began:
-            // A new touch always cancels an in-flight glide.
-            stopMomentum()
-            scrollTouching = true
-        case .changed:
-            guard !pinching, let displayID else { return }
-            if touchesHost {
-                onInput?(.scroll(display: displayID, dx: Double(-delta.x), dy: Double(-delta.y)))
-            } else {
-                localPan(delta)
-            }
-        case .ended:
-            scrollTouching = false
-            guard touchesHost, inertialScrolling else { return }
-            let velocity = gesture.velocity(in: self)
-            let momentum = CGSize(width: -velocity.x, height: -velocity.y)
-            guard hypot(momentum.width, momentum.height) >= DesktopScrollMomentum.stopVelocity else { return }
-            self.momentum.start(velocity: momentum)
-            startMomentum()
-        case .cancelled, .failed:
-            scrollTouching = false
-            stopMomentum()
-        default:
-            break
-        }
+    override func glide(_ velocity: CGSize) {
+        guard inertialScrolling else { return }
+        momentum.start(velocity: velocity)
+        if momentum.isMoving { startMomentum() }
     }
+
+    override func stopGlide() { stopMomentum() }
 
     // MARK: - Inertial scroll
 
@@ -906,7 +790,7 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func stepMomentum(_ link: CADisplayLink) {
-        guard acceptsInput, let displayID, !scrollTouching, momentum.isMoving else {
+        guard acceptsInput, let displayID, momentum.isMoving else {
             stopMomentum()
             return
         }
@@ -919,63 +803,15 @@ final class DesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
         onInput?(.scroll(display: displayID, dx: Double(delta.width), dy: Double(delta.height)))
     }
 
-    @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
-        guard allowsNavigation else { pinching = false; return }
-        let center = gesture.location(in: self)
-        switch gesture.state {
-        case .began:
-            pinching = true
-            lastPinchCenter = center
-            stopMomentum()
-        case .changed:
-            pinching = true
-            var state = viewport
-            state.pan.width += center.x - lastPinchCenter.x
-            state.pan.height += center.y - lastPinchCenter.y
-            state.magnify(by: gesture.scale, around: center, in: bounds, imageSize: imageSize)
-            viewport = state
-            appliedZoom = state.zoom
-            lastPinchCenter = center
-            gesture.scale = 1
-            renderTransform()
-            onZoomChanged?(viewport.zoom)
-        default:
-            pinching = false
-        }
-    }
-
-    @objc private func drag(_ gesture: UILongPressGestureRecognizer) {
-        guard acceptsInput, imageSize != .zero else { cancelInteraction(); return }
-        switch gesture.state {
-        case .began:
-            guard mode == .trackpad || move(to: gesture.location(in: self)) else { return }
-            sendPointer()
-            // Drag Lock already holds the left button; only track the gesture.
-            if !dragLocked { onInput?(.button(button: DesktopMouseButton.left.wire, down: true)) }
-            dragging = true
-        case .changed:
-            guard dragging else { return }
-            if mode == .direct { _ = move(to: gesture.location(in: self), clamped: true) }
-            else {
-                let point = gesture.location(in: self)
-                let rect = viewport.imageRect(in: bounds, imageSize: imageSize)
-                let delta = CGSize(width: point.x - lastDragPoint.x, height: point.y - lastDragPoint.y)
-                pointer = DesktopInteractionPolicy.relativePointer(pointer, delta: delta, renderedSize: rect.size)
-                handleEdgePush(delta: delta)
-                sendPointer()
-            }
-        case .ended:
-            if dragging, mode == .direct { _ = move(to: gesture.location(in: self), clamped: true) }
-            cancelInteraction()
-        case .cancelled, .failed: cancelInteraction()
-        default: break
-        }
-        lastDragPoint = gesture.location(in: self)
-    }
-    private var lastDragPoint = CGPoint.zero
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // Pinch is exclusively local: never turn its translation into host scroll.
-        gestureRecognizer is UIPinchGestureRecognizer || otherGestureRecognizer is UIPinchGestureRecognizer
+    override func magnify(_ factor: CGFloat, center: CGPoint, translation: CGSize) {
+        guard allowsNavigation else { return }
+        var state = viewport
+        state.pan.width += translation.width
+        state.pan.height += translation.height
+        state.magnify(by: factor, around: center, in: bounds, imageSize: imageSize)
+        viewport = state
+        appliedZoom = state.zoom
+        renderTransform()
+        onZoomChanged?(state.zoom)
     }
 }

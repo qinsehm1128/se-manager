@@ -1,0 +1,18 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Find pointer" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Find pointer" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "找回鼠标" } }
+      }
+    },
+    "Scroll" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Scroll" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "滚动" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

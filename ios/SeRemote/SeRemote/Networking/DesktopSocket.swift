@@ -256,6 +256,21 @@ final class DesktopSocket {
     @ObservationIgnored private var clipboardSync = DesktopClipboardSyncState()
     @ObservationIgnored private var heldKeys: [String: DesktopModifiers] = [:]
     @ObservationIgnored private var heldButtons: Set<String> = []
+    @ObservationIgnored private var inputLease: Task<Void, Never>?
+    @ObservationIgnored private var scrollAccumulator = DesktopTrackpadScrollAccumulator()
+    @ObservationIgnored private var inputPosition: CGPoint?
+    @ObservationIgnored private var legacyHeld = DesktopModifiers()
+    var keyboard = DesktopVirtualKeyboardState() {
+        didSet {
+            guard oldValue.activeModifiers != keyboard.activeModifiers, controlActive else { return }
+            if capabilities?.inputV2 == true {
+                sendModifiers()
+                updateInputLease()
+            } else if !heldButtons.isEmpty {
+                setLegacyModifiers(keyboard.activeModifiers)
+            }
+        }
+    }
     @ObservationIgnored private var authenticated = false
     @ObservationIgnored private var h264Disabled = false
     @ObservationIgnored private var hevcDisabled = false
@@ -316,6 +331,7 @@ final class DesktopSocket {
     //
     // Deterministic, host-free state for screenshotting the real session
     // layout. Compiled out of release builds; never used by production code.
+    @ObservationIgnored var onPreviewInput: (([String: Any]) -> Void)?
     func setPreviewFrame(_ preview: DesktopRenderedFrame?) {
         activeCodec = .jpeg
         publish(frame: preview)
@@ -587,6 +603,9 @@ final class DesktopSocket {
         // A held pointer or key belongs to the previous display; release the
         // press but keep `controlActive` so the user can keep driving the host.
         releaseHeldInput()
+        cursorDatagram = nil
+        cursorState = nil
+        cursorStateUpdatedAt = nil
         selectedDisplay = display
         publish(frame: nil)
         // Tokens belong to the previous display's reference; drop them before
@@ -648,9 +667,6 @@ final class DesktopSocket {
     /// Releases held keys/buttons and pauses live input delivery without
     /// modifying persisted user control intent (`desiredControlActive`).
     func suspendControl() {
-        pointerCoalescer.reset()
-        pointerTask?.cancel()
-        pointerTask = nil
         releaseHeldInput()
         if controlActive {
             controlActive = false
@@ -844,21 +860,102 @@ final class DesktopSocket {
         return true
     }
 
-    /// Sends `left up` / key up for everything this socket holds, used when
-    /// control ends or the display changes under an active controller.
+    private func emitInput(_ frame: [String: Any]) {
+        #if DEBUG
+        if let onPreviewInput { onPreviewInput(frame); return }
+        #endif
+        enqueue(frame)
+    }
+
+    private func sendModifiers() {
+        emitInput(["type": "modifiers", "modifiers": keyboard.activeModifiers.json])
+    }
+
+    private var needsInputLease: Bool {
+        controlActive && capabilities?.inputV2 == true && (keyboard.hasAnyActive || !heldButtons.isEmpty)
+    }
+
+    func renewInputLease() {
+        if needsInputLease { sendModifiers() }
+    }
+
+    private func updateInputLease() {
+        guard needsInputLease else {
+            inputLease?.cancel()
+            inputLease = nil
+            return
+        }
+        guard inputLease == nil else { return }
+        inputLease = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard let self, self.needsInputLease else { return }
+                self.renewInputLease()
+            }
+        }
+    }
+
+    /// Legacy hosts accept standalone key events but reject extra mouse fields.
+    private func setLegacyModifiers(_ next: DesktopModifiers) {
+        let keys: [(String, KeyPath<DesktopModifiers, Bool>)] = [
+            ("Control", \.control), ("Alt", \.alt), ("Shift", \.shift), ("Meta", \.meta)
+        ]
+        for (code, path) in keys where legacyHeld[keyPath: path] != next[keyPath: path] {
+            emitInput(DesktopInputMessage.key(code: code, down: next[keyPath: path], modifiers: .init()).json)
+        }
+        legacyHeld = next
+    }
+
+    private func emitMouse(_ message: DesktopInputMessage) {
+        guard capabilities?.inputV2 == true else {
+            setLegacyModifiers(keyboard.activeModifiers)
+            emitInput(message.json)
+            if heldButtons.isEmpty { setLegacyModifiers(.init()) }
+            return
+        }
+        var json = message.json
+        json["modifiers"] = keyboard.activeModifiers.json
+        if case .scroll = message {
+            json["unit"] = "pixel"
+        } else if let point = inputPosition, let selectedDisplay {
+            json["display"] = selectedDisplay
+            json["u"] = Double(point.x)
+            json["v"] = Double(point.y)
+        }
+        emitInput(json)
+    }
+
+    private func emitKey(_ code: String, down: Bool, modifiers: DesktopModifiers) {
+        var json = DesktopInputMessage.key(code: code, down: down, modifiers: modifiers).json
+        if capabilities?.inputV2 == true, code.utf8.count == 1,
+           let byte = code.utf8.first, (32...126).contains(byte) { json["physical"] = true }
+        emitInput(json)
+    }
+
+    /// Release on the old display before control handoff or switching displays.
     private func releaseHeldInput() {
-        for button in heldButtons { enqueue(DesktopInputMessage.button(button: button, down: false).json) }
+        pointerTask?.cancel()
+        pointerTask = nil
+        pointerCoalescer.reset()
+        scrollAccumulator.reset()
+        for button in heldButtons { emitMouse(.button(button: button, down: false)) }
         for (code, modifiers) in heldKeys {
-            enqueue(DesktopInputMessage.key(code: code, down: false, modifiers: modifiers).json)
+            emitKey(code, down: false, modifiers: modifiers)
         }
         heldButtons.removeAll()
         heldKeys.removeAll()
+        inputPosition = nil
+        setLegacyModifiers(.init())
+        keyboard.resetAll()
+        updateInputLease()
     }
 
     func send(_ message: DesktopInputMessage) {
         guard controlActive, controlEnabled, state == .streaming else { return }
         switch message {
-        case .pointer:
+        case let .pointer(display, u, v):
+            guard display == selectedDisplay else { return }
+            inputPosition = CGPoint(x: u, y: v)
             pointerCoalescer.offer(message)
             guard pointerTask == nil else { return }
             // 60 Hz pointer flush on the ordered control stream: coalesced
@@ -870,17 +967,36 @@ final class DesktopSocket {
                 self.pointerTask = nil
             }
         case .button(let button, let down):
+            guard heldButtons.contains(button) != down else { return }
             flushPointer()
             if down { heldButtons.insert(button) } else { heldButtons.remove(button) }
-            enqueue(message.json)
+            emitMouse(message)
+            if !down { keyboard.consumeSticky() }
+            updateInputLease()
         case .key(let code, let down, let modifiers):
             flushPointer()
-            if down { heldKeys[code] = modifiers } else { heldKeys.removeValue(forKey: code) }
-            enqueue(message.json)
-        default:
+            let active = keyboard.activeModifiers
+            let merged = DesktopModifiers(shift: modifiers.shift || active.shift, control: modifiers.control || active.control,
+                                          alt: modifiers.alt || active.alt, meta: modifiers.meta || active.meta)
+            if down { heldKeys[code] = merged }
+            emitKey(code, down: down, modifiers: heldKeys[code] ?? merged)
+            if !down { heldKeys.removeValue(forKey: code); keyboard.consumeSticky() }
+        case .scroll(let display, let dx, let dy):
+            guard display == selectedDisplay,
+                  let step = scrollAccumulator.ingest(CGSize(width: dx, height: dy)) else { return }
+            flushPointer()
+            emitMouse(.scroll(display: display, dx: min(4000, max(-4000, step.width)),
+                              dy: min(4000, max(-4000, step.height))))
+        case .click(let display, _, _):
+            guard display == selectedDisplay else { return }
             // The click/drag must never overtake its final pointer position.
             flushPointer()
-            enqueue(message.json)
+            emitMouse(message)
+            keyboard.consumeSticky()
+        case .text:
+            flushPointer()
+            emitInput(message.json)
+            keyboard.consumeSticky()
         }
     }
 
@@ -889,7 +1005,7 @@ final class DesktopSocket {
         // Keep pointer moves on the ordered text control stream so clicks/drags
         // never overtake the preceding pointer position and older hosts whose
         // QUIC bridge forwarded 0x11 datagrams as binary WS frames accept them.
-        enqueue(pointer.json)
+        emitInput(pointer.json)
     }
 
     private func disconnect() {

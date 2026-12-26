@@ -87,7 +87,8 @@ struct DesktopCapabilitiesTests {
         #expect(Set(caps.keys) == ["cursorModes", "systemKeys", "audioCodecs", "virtualDisplayModes",
                                    "hostState", "dictation", "unlock", "wakeOnLAN", "clipboardImage",
                                    "disconnectLock", "pathStats", "visibilityPause",
-                                   "fecModes", "relayVideoDatagram"])
+                                   "fecModes", "relayVideoDatagram", "inputV2"])
+        #expect(caps["inputV2"] as? Bool == true)
         #expect(caps["cursorModes"] as? [String] == ["positionReliableV1", "separateV1"])
         #expect((caps["systemKeys"] as? [String])?.sorted() == ["all_windows", "sleep", "space_left", "space_right", "spotlight"])
         #expect(caps["unlock"] as? Bool == false)

@@ -22,9 +22,6 @@ struct DesktopFeatureView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var interactionMode: DesktopInteractionMode = .trackpad
-    @State private var hasCustomInteractionMode = false
-    @State private var didApplyDefaultInteractionMode = false
     @State private var keyboardVisible = false
     @State private var keyboardFunctionLayer = false
     @State private var trackpadExpanded = true
@@ -54,12 +51,8 @@ struct DesktopFeatureView: View {
     @State private var fullscreenPresented = false
     @State private var fullscreenAutomation = DesktopFullscreenAutomationState()
     @State private var fullscreenOptOut = false
-    // Drag Lock & Finger Mode (held by the inset trackpad; defaults to single-finger)
     @State private var trackpadLocked = false
-    @State private var trackpadFingerMode: DesktopTrackpadFingerMode = .single
-    @State private var trackpadScrollAccumulator = DesktopTrackpadScrollAccumulator()
-    // Loupe visibility: the setting is the default; a double-tap toggles for
-    // this session without rewriting the preference.
+    // Session override does not rewrite the saved loupe preference.
     @State private var loupeSessionOverride: Bool?
 
     @State private var pointer = DesktopPointerController()
@@ -167,7 +160,6 @@ struct DesktopFeatureView: View {
                             session: session,
                             allowsView: allowsView,
                             acceptsInput: acceptsInput,
-                            interactionMode: interactionMode,
                             contentMode: contentMode,
                             dragLocked: trackpadLocked,
                             inertialScrollEnabled: inertialScrollEnabled,
@@ -190,7 +182,6 @@ struct DesktopFeatureView: View {
                         session: session,
                         allowsView: allowsView,
                         acceptsInput: acceptsInput,
-                        interactionMode: interactionMode,
                         contentMode: contentMode,
                         dragLocked: trackpadLocked,
                         inertialScrollEnabled: inertialScrollEnabled,
@@ -224,6 +215,8 @@ struct DesktopFeatureView: View {
                 visible: phoneKeyboardVisibleBinding,
                 enabled: acceptsInput && !fullscreenPresented,
                 preserveVisibilityOnEndEditing: keyboardSwitcherPresented,
+                modifiers: { socket.keyboard.activeModifiers },
+                onControl: { socket.keyboard.tap(.control, at: ProcessInfo.processInfo.systemUptime) },
                 onInput: send,
                 onSwitchToComputerKeyboard: { switchKeyboardMode(to: .computer) }
             )
@@ -231,12 +224,6 @@ struct DesktopFeatureView: View {
             .accessibilityHidden(!phoneKeyboardVisibleBinding.wrappedValue)
         }
         .onAppear {
-            if !didApplyDefaultInteractionMode {
-                interactionMode = ShellPresentation.defaultDesktopInteractionMode(
-                    isRegular: horizontalSizeClass == .regular
-                )
-                didApplyDefaultInteractionMode = true
-            }
             previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
             isVisible = true
             updateIdleTimer()
@@ -246,11 +233,11 @@ struct DesktopFeatureView: View {
                 keyboardVisible = true
             }
         }
-        .onChange(of: horizontalSizeClass) { _, newClass in
-            guard !hasCustomInteractionMode else { return }
-            interactionMode = ShellPresentation.defaultDesktopInteractionMode(
-                isRegular: newClass == .regular
-            )
+        .onChange(of: fullscreenPresented) { _, presented in
+            if presented && trackpadLocked {
+                socket.send(.button(button: "left", down: false))
+                trackpadLocked = false
+            }
         }
         .onDisappear {
             isVisible = false
@@ -294,7 +281,6 @@ struct DesktopFeatureView: View {
                 keyboardSwitcherPresented = false
                 keyboardVisible = false
                 trackpadLocked = false
-                trackpadScrollAccumulator.reset()
             }
         }
         .onChange(of: canEnableControl) { _, allowed in
@@ -381,7 +367,6 @@ struct DesktopFeatureView: View {
         .fullScreenCover(isPresented: $fullscreenPresented) {
             DesktopFullscreenOverlay(
                 session: session,
-                interactionMode: $interactionMode,
                 keyboardVisible: $keyboardVisible,
                 keyboardModeRaw: $keyboardModeRaw,
                 qualityPresetRaw: $qualityPresetRaw,
@@ -489,16 +474,11 @@ struct DesktopFeatureView: View {
             DesktopTrackpadView(
                 displayID: displayID,
                 enabled: acceptsInput && !hostBlocksInput,
-                canEnableControl: canEnableControl,
-                systemKeysAvailable: socket.capabilities?.systemKeys.isEmpty == false,
                 locked: $trackpadLocked,
-                fingerMode: $trackpadFingerMode,
+                pointer: pointer,
                 height: showTrackpad ? trackpadHeight : DesktopSessionMetrics.minimumTrackpadHeight,
-                onOutput: handleTrackpadOutput,
-                onRelease: { message in
-                    guard displayID != nil, displayID == socket.selectedDisplay else { return }
-                    socket.send(message)
-                }
+                onInput: send,
+                onSystemKey: { _ = socket.sendSystemKey($0) }
             )
             .padding(.horizontal, 10)
             .padding(.bottom, showKeyboard ? 8 : 6)
@@ -520,7 +500,9 @@ struct DesktopFeatureView: View {
                             keyboardVisible = false
                             trackpadExpanded = true
                         }
-                    }
+                    },
+                    sharedKeyboard: Bindable(socket).keyboard,
+                    physical: socket.capabilities?.inputV2 == true
                 )
                 .padding(.top, 2)
                 .padding(.bottom, 4)
@@ -883,8 +865,8 @@ struct DesktopFeatureView: View {
             ForEach(socket.displays, id: \.id) { display in
                 Button {
                     // Keeps the active control session: the host carries the controller.
+                    guard display.id != socket.selectedDisplay else { return }
                     trackpadLocked = false
-                    trackpadScrollAccumulator.reset()
                     socket.selectDisplay(display.id)
                 } label: {
                     if display.id == socket.selectedDisplay {
@@ -1073,11 +1055,6 @@ struct DesktopFeatureView: View {
                     }
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("desktop.loupeToggle")
-                    Picker(String(localized: "交互方式"), selection: $interactionMode) {
-                        ForEach(DesktopInteractionMode.allCases) { mode in Text(mode.title).tag(mode) }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: interactionMode) { _, _ in keyboardVisible = false }
                     Divider().overlay(theme.hairline)
                     DesktopMoreSectionTitle(String(localized: "会话"))
                     moreAction(String(localized: "手势帮助"), systemImage: "questionmark.circle", id: "help") {
@@ -1271,10 +1248,7 @@ struct DesktopFeatureView: View {
                     Text("Desktop gestures").font(SeNocturneType.font(24, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     Text("Trackpad: drag anywhere to move the cursor. Direct touch: tap the target on screen.")
                     Text("Tap: left click. Double tap: double click. Two-finger tap or long press: right click.")
-                    Text("Long press on the trackpad locks a drag (one haptic); a second finger then drags, lifting keeps the lock, a tap drops it.")
                     Text("Two fingers on the trackpad scroll. Three fingers left/right switch Spaces, three fingers up opens Mission Control.")
-                    Text("Tap ⌘ ⌥ ⌃ ⇧ on the strip to latch them for the next key; tap again to unlatch. Esc / Tab / arrows are sent as paired presses, so no key or modifier is ever left held on the Mac.")
-                    Text("Two-finger double tap on the feed: toggle 1x / 2.2x zoom. Pinch to zoom locally. Double tap on the feed toggles the pointer loupe.")
                     Text("Control must be allowed on the host and for this device. The toolbar only starts or stops this session’s control; it never changes host permissions.")
                     Text("Screenshots open a target picker: send to a terminal window, an agent session, the Mac clipboard or the system share sheet. Nothing is sent until you choose.")
                 }
@@ -1318,7 +1292,6 @@ struct DesktopFeatureView: View {
     private func autoSwitchDisplay(_ display: String, _ landing: CGPoint) {
         guard display != socket.selectedDisplay else { return }
         trackpadLocked = false
-        trackpadScrollAccumulator.reset()
         pointer.set(landing, for: display)
         socket.selectDisplay(display)
     }
@@ -1326,40 +1299,6 @@ struct DesktopFeatureView: View {
     private func send(_ message: DesktopInputMessage) {
         guard acceptsInput else { return }
         socket.send(message)
-    }
-
-    private func handleTrackpadOutput(_ output: DesktopTrackpadSequencer.Output) {
-        guard acceptsInput, let display = socket.selectedDisplay else { return }
-        switch output {
-        case .lockEngaged, .dragBegan:
-            trackpadScrollAccumulator.reset()
-            let point = pointer.pointer(for: display)
-            send(.pointer(display: display, u: Double(point.x), v: Double(point.y)))
-            send(.button(button: DesktopMouseButton.left.wire, down: true))
-        case .lockReleased, .dragEnded:
-            trackpadScrollAccumulator.reset()
-            send(.button(button: DesktopMouseButton.left.wire, down: false))
-        case .pointerDelta(let delta):
-            let point = pointer.move(delta: delta, for: display)
-            send(.pointer(display: display, u: Double(point.x), v: Double(point.y)))
-        case .scroll(let delta):
-            if let step = trackpadScrollAccumulator.ingest(delta) {
-                send(.scroll(display: display, dx: Double(step.width), dy: Double(step.height)))
-            }
-        case .systemKey(let key):
-            trackpadScrollAccumulator.reset()
-            _ = socket.sendSystemKey(key)
-        case .click:
-            trackpadScrollAccumulator.reset()
-            let point = pointer.pointer(for: display)
-            send(.pointer(display: display, u: Double(point.x), v: Double(point.y)))
-            send(.click(display: display, button: DesktopMouseButton.left.wire, count: 1))
-        case .rightClick:
-            trackpadScrollAccumulator.reset()
-            let point = pointer.pointer(for: display)
-            send(.pointer(display: display, u: Double(point.x), v: Double(point.y)))
-            send(.click(display: display, button: DesktopMouseButton.right.wire, count: 1))
-        }
     }
 
     private func requestControl(_ requested: Bool) {
@@ -1375,14 +1314,12 @@ struct DesktopFeatureView: View {
         keyboardSwitcherPresented = false
         keyboardVisible = false
         trackpadLocked = false
-        trackpadScrollAccumulator.reset()
         _ = socket.applyUserControlRequest(false, canEnableControl: canEnableControl)
     }
 
     private func suspendControlForTransientInterruption(reason: String) {
         keyboardSwitcherPresented = false
         trackpadLocked = false
-        trackpadScrollAccumulator.reset()
         _ = socket.suspendControlForTransientInterruption(reason: reason)
     }
 
@@ -1406,11 +1343,9 @@ struct DesktopFeatureView: View {
             keyboardSwitcherPresented = false
             keyboardVisible = false
             trackpadLocked = false
-            trackpadScrollAccumulator.reset()
         case .suspendControl:
             keyboardSwitcherPresented = false
             trackpadLocked = false
-            trackpadScrollAccumulator.reset()
         case .activateControl, .none:
             break
         }
@@ -1594,7 +1529,6 @@ private struct DesktopCanvasStageView: View {
     let session: WorkspaceSession
     let allowsView: Bool
     let acceptsInput: Bool
-    let interactionMode: DesktopInteractionMode
     let contentMode: DesktopCanvasContentMode
     let dragLocked: Bool
     let inertialScrollEnabled: Bool
@@ -1618,7 +1552,7 @@ private struct DesktopCanvasStageView: View {
     private var socket: DesktopSocket { session.desktopSocket }
 
     var body: some View {
-        let sample = cursorSample
+        let sample = socket.freshCursor(at: cursorFreshnessUptime)
         ZStack {
             Color.black
             DesktopFeedSurface(
@@ -1630,7 +1564,7 @@ private struct DesktopCanvasStageView: View {
                 cursorSampledAt: sample?.acceptedAt,
                 loupeEnabled: loupeEnabled,
                 displays: socket.displays,
-                mode: interactionMode,
+                mode: .trackpad,
                 acceptsInput: acceptsInput,
                 contentMode: contentMode,
                 dragLocked: dragLocked,
@@ -1657,31 +1591,37 @@ private struct DesktopCanvasStageView: View {
                 DesktopHostStateView(state: state, session: session, socket: socket)
             }
         }
+        .overlay(alignment: .topLeading) {
+            DesktopModifierStatus(state: Bindable(socket).keyboard)
+        }
         .overlay(alignment: .topTrailing) {
-            if canvasZoom > 1.05 {
-                Button {
-                    requestedZoom = 1
-                    canvasZoom = 1
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(String(format: "%.1f×", canvasZoom))
-                            .font(SeNocturneType.font(11, weight: .semibold, mono: true))
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 10, weight: .semibold))
+            if canvasZoom > 1.001 {
+                HStack(spacing: 0) {
+                    if acceptsInput { DesktopRecoverButton(pointer: pointer) }
+                    Button {
+                        requestedZoom = 1
+                        canvasZoom = 1
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(String(format: "%.1f×", canvasZoom))
+                                .font(SeNocturneType.font(11, weight: .semibold, mono: true))
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(theme.sheetSurface.opacity(0.9), in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.stroke, lineWidth: 1))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .foregroundStyle(palette.ink)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(theme.sheetSurface.opacity(0.9), in: Capsule())
-                    .overlay(Capsule().strokeBorder(palette.stroke, lineWidth: 1))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 8)
+                    .accessibilityLabel(String(localized: "重置画面缩放"))
+                    .accessibilityIdentifier("desktop.canvas.resetZoom")
+                    .transition(.opacity)
                 }
-                .buttonStyle(.plain)
-                .padding(.trailing, 8)
-                .accessibilityLabel(String(localized: "重置画面缩放"))
-                .accessibilityIdentifier("desktop.canvas.resetZoom")
-                .transition(.opacity)
             }
         }
         .overlay(alignment: .bottom) {
@@ -1711,21 +1651,6 @@ private struct DesktopCanvasStageView: View {
                 catch { return }
             }
         }
-    }
-
-    private var cursorSample: DesktopCursorTracker.Sample? {
-        if let datagram = socket.cursorDatagram {
-            return cursorFreshnessUptime - datagram.acceptedAt <= DesktopCursorTracker.staleAfter ? datagram : nil
-        }
-        guard let reliable = socket.cursorState, reliable.visible,
-              let acceptedAt = socket.cursorStateUpdatedAt,
-              cursorFreshnessUptime - acceptedAt <= DesktopCursorTracker.staleAfter else { return nil }
-        return DesktopCursorTracker.Sample(
-            epoch: UInt32(truncatingIfNeeded: reliable.epoch), seq: UInt32(truncatingIfNeeded: reliable.seq),
-            u: reliable.u, v: reliable.v, visible: reliable.visible,
-            shape: DesktopCursorShapeName.shape(fromWire: reliable.shape),
-            acceptedAt: acceptedAt
-        )
     }
 
     private var reconnectingBadge: some View {
@@ -1815,7 +1740,6 @@ private struct DesktopCanvasStageView: View {
 /// that expands into a compact control strip, and an optional shortcut bar.
 private struct DesktopFullscreenOverlay: View {
     let session: WorkspaceSession
-    @Binding var interactionMode: DesktopInteractionMode
     @Binding var keyboardVisible: Bool
     @Binding var keyboardModeRaw: String
     @Binding var qualityPresetRaw: String
@@ -1833,6 +1757,8 @@ private struct DesktopFullscreenOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var ballCenter: CGPoint?
+    @State private var pointer = DesktopPointerController()
+    @State private var zoom: CGFloat = 1
     @State private var stripExpanded = false
     @State private var showShortcuts = true
     @State private var ballDragStart: CGPoint?
@@ -1847,18 +1773,27 @@ private struct DesktopFullscreenOverlay: View {
             let size = proxy.size
             ZStack {
                 Color.black.ignoresSafeArea()
-                DesktopCanvasView(
+                let sample = socket.freshCursor(at: ProcessInfo.processInfo.systemUptime)
+                DesktopFeedSurface(
                     frame: socket.frame,
                     displayID: socket.selectedDisplay,
                     cursorHidden: socket.cursorHidden,
+                    separateCursor: socket.capabilities?.separateCursor == true,
+                    cursorSample: sample,
+                    cursorSampledAt: sample?.acceptedAt,
+                    loupeEnabled: false,
                     displays: socket.displays,
-                    mode: interactionMode,
+                    mode: .trackpad,
                     acceptsInput: acceptsInput,
                     contentMode: contentMode,
                     dragLocked: false,
                     inertialScrolling: inertialScrollEnabled,
+                    zoom: zoom,
+                    pointer: pointer,
                     onInput: onSend,
                     onKeyboard: onKeyboard,
+                    onLoupeToggle: {},
+                    onZoomChanged: { zoom = $0 },
                     onAutoSwitchDisplay: { display, _ in socket.selectDisplay(display) },
                     onNeedsKeyframe: { if socket.isVisible { socket.requestKeyframe() } }
                 )
@@ -1879,6 +1814,16 @@ private struct DesktopFullscreenOverlay: View {
         VStack {
             HStack(spacing: 8) {
                 DesktopControlSwitchView(model: controlModel(), onRequest: onRequestControl, onRetry: onRetry)
+                DesktopModifierStatus(state: Bindable(socket).keyboard)
+                if zoom > 1.001 {
+                    if acceptsInput { DesktopRecoverButton(pointer: pointer) }
+                    Button { zoom = 1 } label: {
+                        Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
+                            .background(.black.opacity(0.5), in: Circle())
+                    }
+                    .foregroundStyle(.white)
+                    .accessibilityLabel(Text("重置画面缩放"))
+                }
                 if socket.displays.count >= 2 {
                     displaySwitcher
                 }
@@ -1947,6 +1892,8 @@ private struct DesktopFullscreenOverlay: View {
                     }
                 ),
                 enabled: acceptsInput,
+                modifiers: { socket.keyboard.activeModifiers },
+                onControl: { socket.keyboard.tap(.control, at: ProcessInfo.processInfo.systemUptime) },
                 onInput: onSend,
                 onSwitchToComputerKeyboard: {
                     keyboardModeRaw = DesktopKeyboardMode.computer.rawValue
@@ -1967,7 +1914,9 @@ private struct DesktopFullscreenOverlay: View {
                         keyboardModeRaw = DesktopKeyboardMode.phone.rawValue
                         keyboardVisible = true
                     },
-                    onHide: { keyboardVisible = false }
+                    onHide: { keyboardVisible = false },
+                    sharedKeyboard: Bindable(socket).keyboard,
+                    physical: socket.capabilities?.inputV2 == true
                 )
             }
             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -2063,9 +2012,6 @@ private struct DesktopFullscreenOverlay: View {
                 onKeyboard()
             }
             .disabled(!controlModel().canEnable)
-            stripButton(icon: "computermouse", label: interactionMode.title, active: false, id: "mode") {
-                interactionMode = interactionMode == .trackpad ? .direct : .trackpad
-            }
             if socket.displays.count >= 2 {
                 Menu {
                     ForEach(socket.displays, id: \.id) { display in
@@ -2161,6 +2107,40 @@ private struct DesktopFullscreenOverlay: View {
                 guard let proposed = ballCenter else { return }
                 ballCenter = DesktopFloatingBallLayout.snappedCenter(for: proposed, in: size)
             }
+    }
+}
+
+private extension DesktopSocket {
+    func freshCursor(at uptime: TimeInterval) -> DesktopCursorTracker.Sample? {
+        if let datagram = cursorDatagram, uptime - datagram.acceptedAt <= DesktopCursorTracker.staleAfter {
+            return datagram
+        }
+        guard let reliable = cursorState, reliable.visible,
+              let acceptedAt = cursorStateUpdatedAt,
+              uptime - acceptedAt <= DesktopCursorTracker.staleAfter else { return nil }
+        return DesktopCursorTracker.Sample(
+            epoch: UInt32(truncatingIfNeeded: reliable.epoch), seq: UInt32(truncatingIfNeeded: reliable.seq),
+            u: reliable.u, v: reliable.v, visible: reliable.visible,
+            shape: DesktopCursorShapeName.shape(fromWire: reliable.shape), acceptedAt: acceptedAt
+        )
+    }
+}
+
+private struct DesktopRecoverButton: View {
+    let pointer: DesktopPointerController
+    @Environment(\.seThemeMode) private var theme
+    @Environment(\.sePalette) private var palette
+
+    var body: some View {
+        Button { pointer.canvas?.recoverPointer() } label: {
+            Image(systemName: "cursorarrow.rays")
+                .foregroundStyle(palette.ink)
+                .frame(width: 44, height: 44)
+                .background(theme.sheetSurface.opacity(0.9), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(String(localized: "Find pointer", table: "DesktopControl")))
+        .accessibilityIdentifier("desktop.canvas.recoverPointer")
     }
 }
 
