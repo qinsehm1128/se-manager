@@ -684,6 +684,9 @@ async fn handle_connection(
     let hello: CoreHello = read_json_frame(&mut stream).await?;
     let active_resources = u32::try_from(state.manager.list_agents().len()).unwrap_or(u32::MAX);
     let ack = validate_hello_with_runtime(&hello, CoreRole::AcpCore, active_resources)?;
+    // Subscribe before the ack: a client may rely on events as soon as it has
+    // read the ack, and a later subscription would miss the ones in between.
+    let events = state.events.sender().map(|events| events.subscribe());
     write_json_frame(&mut stream, &ack).await?;
 
     let (mut reader, writer) = stream.into_split();
@@ -696,8 +699,7 @@ async fn handle_connection(
     // it would keep the socket open until some later event failed its write,
     // and an idle Core leaked one descriptor per supervisor probe until
     // `accept` hit the fd limit.
-    let forwarder = state.events.sender().map(|events| {
-        let mut events = events.subscribe();
+    let forwarder = events.map(|mut events| {
         let writer = Arc::clone(&writer);
         let seq = Arc::clone(&state.events);
         tokio::spawn(async move {
