@@ -194,7 +194,7 @@ function renderPage(): ReturnType<typeof render> {
   )
 }
 
-/** Queries of one section. Role queries over the whole page, every section mounted, are slow. */
+/** Queries of one section. Role and label queries over the whole page, every section mounted, are slow. */
 function inSection(id: string, root: ParentNode = document): ReturnType<typeof within> {
   const section = root.querySelector<HTMLElement>(`[data-settings-section="${id}"]`)
   if (!section) throw new Error(`Missing settings section: ${id}`)
@@ -329,10 +329,12 @@ describe('AppPreferences settings controls', () => {
   it('writes the dragged sidebar text size and text contrast', async () => {
     renderPage()
 
-    const size = await screen.findByLabelText('Sidebar text size')
+    const size = await inSection('appearance').findByLabelText('Sidebar text size')
     expect(size).toHaveAttribute('type', 'range')
     fireEvent.change(size, { target: { value: '15' } })
-    fireEvent.change(screen.getByLabelText('Text contrast'), { target: { value: '35' } })
+    fireEvent.change(inSection('appearance').getByLabelText('Text contrast'), {
+      target: { value: '35' }
+    })
 
     await waitFor(() => {
       const { settings } = useAppSettingsStore.getState()
@@ -344,7 +346,7 @@ describe('AppPreferences settings controls', () => {
   it('offers a reset only on changed rows and puts the default back', async () => {
     renderPage()
 
-    const size = await screen.findByLabelText('Sidebar text size')
+    const size = await inSection('appearance').findByLabelText('Sidebar text size')
     const row = size.closest('[data-settings-row]') as HTMLElement
     expect(row).not.toBeNull()
     expect(within(row).queryByRole('button', { name: /^Reset / })).not.toBeInTheDocument()
@@ -364,14 +366,14 @@ describe('AppPreferences settings controls', () => {
   it('configures floating ball visibility and glow intensity from Appearance preferences', async () => {
     renderPage()
 
-    const glow = await screen.findByLabelText('Floating ball glow')
+    const glow = await inSection('appearance').findByLabelText('Floating ball glow')
     expect(glow).toHaveAttribute('type', 'range')
     fireEvent.change(glow, { target: { value: '90' } })
     await waitFor(() => {
       expect(useAppSettingsStore.getState().settings.floatingBallGlow).toBe(90)
     })
 
-    const toggle = screen.getByLabelText('Floating ball')
+    const toggle = inSection('appearance').getByLabelText('Floating ball')
     fireEvent.click(toggle)
     await waitFor(() => {
       expect(useAppSettingsStore.getState().settings.floatingBallVisible).toBe(false)
@@ -421,7 +423,7 @@ describe('AppPreferences settings controls', () => {
     try {
       renderPage()
 
-      const select = await screen.findByLabelText('Keep logs for')
+      const select = await inSection('diagnostics').findByLabelText('Keep logs for')
       expect(select).toHaveValue('7')
 
       fireEvent.change(select, { target: { value: '30' } })
@@ -437,22 +439,24 @@ describe('AppPreferences settings controls', () => {
   it('offers no log retention in the web client, where the server owns its logs', async () => {
     renderPage()
 
-    await screen.findByLabelText('Auto save delay')
+    await inSection('behavior').findByLabelText('Auto save delay')
     expect(screen.queryByLabelText('Keep logs for')).not.toBeInTheDocument()
   })
 
   it('changing the delay select writes editorAutoSaveDelayMs and is disabled while off', async () => {
     renderPage()
 
-    const select = await screen.findByLabelText('Auto save delay')
+    const select = await inSection('behavior').findByLabelText('Auto save delay')
     expect(select).toBeDisabled()
 
     fireEvent.click(inSection('behavior').getByRole('switch', { name: 'Enable auto save' }))
     await waitFor(() => {
-      expect(screen.getByLabelText('Auto save delay')).toBeEnabled()
+      expect(inSection('behavior').getByLabelText('Auto save delay')).toBeEnabled()
     })
 
-    fireEvent.change(screen.getByLabelText('Auto save delay'), { target: { value: '2000' } })
+    fireEvent.change(inSection('behavior').getByLabelText('Auto save delay'), {
+      target: { value: '2000' }
+    })
     await waitFor(() => {
       expect(useAppSettingsStore.getState().settings.editorAutoSaveDelayMs).toBe(2000)
     })
@@ -948,7 +952,9 @@ describe('AppPreferences update component diff and forced install', () => {
 
     renderPage()
 
-    expect(screen.getByRole('button', { name: /Preparing the download/ })).toBeDisabled()
+    expect(
+      inSection('updates').getByRole('button', { name: /Preparing the download/ })
+    ).toBeDisabled()
     expect(screen.queryByRole('button', { name: /0% complete/ })).not.toBeInTheDocument()
   })
 })
