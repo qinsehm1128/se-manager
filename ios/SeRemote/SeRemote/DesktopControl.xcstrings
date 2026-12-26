@@ -1,16 +1,212 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Allow Se Manager to use Downloads on the Mac." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Se Manager to use Downloads on the Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在电脑上允许 Se Manager 访问“下载”文件夹。"
+          }
+        }
+      }
+    },
+    "Connection lost." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection lost."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接已断开。"
+          }
+        }
+      }
+    },
+    "Couldn't confirm. Check Downloads on the Mac." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't confirm. Check Downloads on the Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认结果，请查看电脑的“下载”文件夹。"
+          }
+        }
+      }
+    },
+    "Files over 2 GB can't be sent." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Files over 2 GB can't be sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法发送超过 2 GB 的文件。"
+          }
+        }
+      }
+    },
     "Find pointer" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Find pointer" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "找回鼠标" } }
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find pointer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找回鼠标"
+          }
+        }
       }
     },
     "Scroll" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Scroll" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "滚动" } }
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scroll"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "滚动"
+          }
+        }
+      }
+    },
+    "The Mac couldn't save this file." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac couldn't save this file."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑无法保存此文件。"
+          }
+        }
+      }
+    },
+    "The Mac is out of disk space." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac is out of disk space."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑磁盘空间不足。"
+          }
+        }
+      }
+    },
+    "This device isn't allowed to send files." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device isn't allowed to send files."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备没有发送文件的权限。"
+          }
+        }
+      }
+    },
+    "This file can't be read." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This file can't be read."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取此文件。"
+          }
+        }
+      }
+    },
+    "Too many unfinished uploads." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Too many unfinished uploads."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未完成的上传过多。"
+          }
+        }
+      }
+    },
+    "Turn on remote control on the Mac first." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on remote control on the Mac first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在电脑上开启远程控制。"
+          }
+        }
+      }
+    },
+    "Update Se Manager on the Mac to send files." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update Se Manager on the Mac to send files."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先更新电脑上的 Se Manager，再发送文件。"
+          }
+        }
       }
     }
   },

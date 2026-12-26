@@ -343,6 +343,52 @@ struct HostHTTP: Sendable {
         }
     }
 
+    /// Long enough for one upload chunk on a slow cellular link.
+    nonisolated static let desktopFileTimeout = 60
+
+    /// One `/remote/desktop/files` request. The host's status and body come
+    /// back untouched, because an upload resumes from the host's own code and
+    /// offset; only a rejected device or credential is published and thrown.
+    func desktopFile(_ file: DesktopFileRequest) async throws -> DesktopFileResponse {
+        let path = requestPath(file.path, query: file.query)
+        if let quic, quic.isReady {
+            do {
+                let response = try await quic.httpRpc(
+                    method: file.method,
+                    path: path,
+                    headers: file.contentType.map { ["content-type": $0] } ?? [:],
+                    body: file.body,
+                    timeout: .seconds(Self.desktopFileTimeout)
+                )
+                quicBinding.recordQuicRpcSuccess()
+                return try checkedFileResponse(status: response.status, body: response.body)
+            } catch let error as SeQuicTransport.TransportError where error == .notReady {
+                HostLog.session.info("QUIC desktop file request unavailable; using HTTP")
+            }
+        }
+        var request = URLRequest(url: url(for: path), timeoutInterval: TimeInterval(Self.desktopFileTimeout))
+        request.httpMethod = file.method
+        request.assumesHTTP3Capable = false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let contentType = file.contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        request.httpBody = file.body
+        credentials.apply(to: &request)
+        let (data, response) = try await HostURLSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return try checkedFileResponse(status: http.statusCode, body: data)
+    }
+
+    private func checkedFileResponse(status: Int, body: Data) throws -> DesktopFileResponse {
+        let response = DesktopFileResponse(status: status, body: body)
+        // The feature's own refusals also use 403; those are not access failures.
+        if status == 401 || (status == 403 && [nil, "FORBIDDEN"].contains(response.code)),
+           let failure = Self.responseError(statusCode: status, data: body) {
+            failure.publishAccessFailure(origin: origin)
+            throw DesktopUploadError.notAllowed
+        }
+        return response
+    }
+
     nonisolated static func desktopURL(origin: URL, path: String, query: [String: String]) -> URL? {
         var components = URLComponents(url: origin.appendingPathComponent(String(path.dropFirst())), resolvingAgainstBaseURL: false)
         components?.queryItems = query.isEmpty ? nil : query.map { URLQueryItem(name: $0.key, value: $0.value) }
