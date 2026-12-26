@@ -1,5 +1,108 @@
 import SwiftUI
 
+/// Pure layout and chrome contracts shared by `TerminalWorkbenchChrome` and
+/// `TerminalWorkbenchScreen`.
+enum TerminalWorkbenchChromeLayout {
+    enum DockAction: Equatable, Sendable {
+        case keyboard
+        case snapshotReader
+        case attach
+        case more
+        case collapse
+    }
+
+    struct DockItem: Equatable, Identifiable, Sendable {
+        let action: DockAction
+        let systemImage: String
+        let accessibilityLabel: String
+        let identifier: String
+        var highlighted = false
+        var subtle = false
+
+        var id: String { identifier }
+    }
+
+    static let panelToggleSystemImage = "slider.horizontal.3"
+    static var panelToggleAccessibilityLabel: String { String(localized: "Terminal panel") }
+    static let panelToggleIdentifier = "terminal-panel-toggle"
+
+    static let dockMoreSystemImage = "ellipsis"
+    static var dockMoreAccessibilityLabel: String { String(localized: "More actions") }
+    static let dockMoreIdentifier = "terminal-dock-more"
+
+    /// Floating thumb-dock sections. Switcher lives in the top bar (or Duo
+    /// vertical bar) and Reload lives in `TerminalMoreSheet` (plus contextual
+    /// error retry), so neither is duplicated here.
+    static func dockSections(allowsInput: Bool, hasSnapshotReader: Bool) -> [[DockItem]] {
+        var sections: [[DockItem]] = []
+        if allowsInput {
+            sections.append([
+                DockItem(
+                    action: .keyboard,
+                    systemImage: "keyboard",
+                    accessibilityLabel: String(localized: "Keyboard"),
+                    identifier: "terminal-open-keyboard",
+                    highlighted: true
+                ),
+            ])
+        }
+
+        var tools: [DockItem] = []
+        if hasSnapshotReader {
+            tools.append(
+                DockItem(
+                    action: .snapshotReader,
+                    systemImage: "doc.text.viewfinder",
+                    accessibilityLabel: String(localized: "Read local snapshot"),
+                    identifier: "terminal-snapshot-reader-toggle"
+                )
+            )
+        }
+        if allowsInput {
+            tools.append(
+                DockItem(
+                    action: .attach,
+                    systemImage: "plus",
+                    accessibilityLabel: String(localized: "Attach"),
+                    identifier: "terminal-attach"
+                )
+            )
+        }
+        tools.append(
+            DockItem(
+                action: .more,
+                systemImage: dockMoreSystemImage,
+                accessibilityLabel: dockMoreAccessibilityLabel,
+                identifier: dockMoreIdentifier
+            )
+        )
+        sections.append(tools)
+
+        sections.append([
+            DockItem(
+                action: .collapse,
+                systemImage: "chevron.right",
+                accessibilityLabel: String(localized: "Collapse quick dock"),
+                identifier: "terminal-dock-collapse",
+                subtle: true
+            ),
+        ])
+        return sections
+    }
+
+    /// Horizontal bars already render the clickable terminal title switcher in
+    /// `.principal`; only iPhone Duo's vertical bar needs the separate icon.
+    static func showsPinnedTrailingSwitcher(duoVerticalEdge: DuoVerticalEdge?, hasSwitcher: Bool) -> Bool {
+        duoVerticalEdge != nil && hasSwitcher
+    }
+
+    @MainActor
+    static func spawnFromPanel(model: TerminalWorkbenchModel, onSpawn: () -> Void) {
+        model.panelExpanded = false
+        onSpawn()
+    }
+}
+
 /// The terminal workbench chrome.
 ///
 /// The terminal fills the surface; every affordance floats above it in the same
@@ -48,17 +151,22 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
 
     /// Fixed top gutter: the first terminal row clears the floating pill.
     static var topInset: CGFloat { 44 }
+    static var titleHeight: CGFloat { 40 }
+    static var titleTopPadding: CGFloat { (topInset - SeSpace.hitTarget) / 2 }
+    static func topClearance(usesSystemToolbar: Bool) -> CGFloat {
+        usesSystemToolbar ? 0 : topInset
+    }
 
     private var presentation: TerminalPanelPresentation { model.panelPresentation }
 
-    /// On compact phones, the right-edge vertical dock owns project/terminal
+    /// On compact phones, the title owns project/terminal
     /// switching, reclaiming 36pt (~2–3 rows) at the top of the terminal.
     private var showsStrip: Bool {
         horizontalSizeClass == .regular && !keyboardVisible && stripItems.count > 1
     }
 
     var body: some View {
-        let topClearance: CGFloat = usesSystemToolbar ? 0 : Self.topInset
+        let topClearance = Self.topClearance(usesSystemToolbar: usesSystemToolbar)
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
                 if topClearance > 0 {
@@ -87,12 +195,12 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
             } else if !usesSystemToolbar {
                 topRow
                     .padding(.horizontal, 12)
-                    .padding(.top, 8)
+                    .padding(.top, Self.titleTopPadding)
                     .transition(.opacity)
                     .zIndex(1)
             }
 
-            if let error = model.displayError {
+            if !model.panelExpanded, let error = model.displayError {
                 errorCapsule(error)
                     .padding(.top, chromeTopInset + 8)
                     .zIndex(3)
@@ -133,7 +241,7 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
     /// Where floating chrome (the error capsule) starts: the pill gutter when
     /// the custom pill is shown, plus the strip when it is on screen.
     private var chromeTopInset: CGFloat {
-        (usesSystemToolbar ? 0 : Self.topInset) + (showsStrip ? Self.stripHeight : 0)
+        Self.topClearance(usesSystemToolbar: usesSystemToolbar) + (showsStrip ? Self.stripHeight : 0)
     }
 
     // MARK: - Terminal strip
@@ -173,7 +281,7 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
         .accessibilityLabel(Text(verbatim: hubText("Switch terminal")))
     }
 
-    private func stripChip(_ item: TerminalHubIndex.StripItem, showsProject: Bool) -> some View {
+    func stripChip(_ item: TerminalHubIndex.StripItem, showsProject: Bool) -> some View {
         Button {
             guard !item.isActive else { return }
             onSelectStripItem(item.id)
@@ -212,8 +320,7 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
                         .strokeBorder(mode.insetStroke, lineWidth: 1)
                 }
             }
-            .frame(minHeight: SeSpace.hitTarget)
-            .contentShape(Capsule(style: .continuous))
+            .seHitTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: item.title))
@@ -265,42 +372,14 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
 
     private var titlePill: some View {
         HStack(spacing: 0) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 34, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Back"))
+            titlePillBackButton
 
             Rectangle()
                 .fill(mode.insetStroke)
                 .frame(width: 1, height: 18)
                 .padding(.horizontal, 2)
 
-            Button {
-                onOpenSwitcher?()
-            } label: {
-                HStack(spacing: 4) {
-                    Text(verbatim: presentation.title)
-                        .font(SeNocturneType.font(13, weight: .medium, mono: true))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                        .frame(maxWidth: 190, alignment: .leading)
-                    if onOpenSwitcher != nil {
-                        SeIconView(icon: .chevronUpDown, size: 12, stroke: 1.6, color: palette.inkSecondary)
-                    }
-                }
-                .padding(.leading, 8)
-                .frame(height: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(onOpenSwitcher == nil)
-            .accessibilityLabel(Text(verbatim: presentation.title))
-            .accessibilityHint(Text(verbatim: hubText("Switch terminal")))
+            titlePillSwitcherButton
 
             Text(verbatim: presentation.counter)
                 .font(SeNocturneType.font(9, mono: true))
@@ -310,26 +389,71 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
                 .background(mode.insetFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .padding(.leading, 6)
 
-            Button {
-                model.panelExpanded.toggle()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.inkSecondary)
-                    .frame(width: 32, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Terminal menu"))
-            .accessibilityAddTraits(model.panelExpanded ? .isSelected : [])
+            titlePillPanelButton
         }
-        .frame(height: 40)
-        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
-        .background(palette.card.opacity(0.55), in: Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous).strokeBorder(mode.insetStroke, lineWidth: 1)
+        .background {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .background(palette.card.opacity(0.55), in: Capsule(style: .continuous))
+                .overlay {
+                    Capsule(style: .continuous).strokeBorder(mode.insetStroke, lineWidth: 1)
+                }
+                .frame(height: Self.titleHeight)
         }
         .accessibilityElement(children: .contain)
+    }
+
+    var titlePillBackButton: some View {
+        Button(action: onBack) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 34, height: 40)
+                .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Back"))
+    }
+
+    var titlePillSwitcherButton: some View {
+        Button {
+            onOpenSwitcher?()
+        } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: presentation.title)
+                    .font(SeNocturneType.font(13, weight: .medium, mono: true))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                    .frame(maxWidth: 190, alignment: .leading)
+                if onOpenSwitcher != nil {
+                    SeIconView(icon: .chevronUpDown, size: 12, stroke: 1.6, color: palette.inkSecondary)
+                }
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 4)
+            .frame(height: 40)
+            .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .disabled(onOpenSwitcher == nil)
+        .accessibilityLabel(Text(verbatim: presentation.title))
+        .accessibilityHint(Text(verbatim: hubText("Switch terminal")))
+    }
+
+    var titlePillPanelButton: some View {
+        Button {
+            model.panelExpanded.toggle()
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(palette.inkSecondary)
+                .frame(width: 32, height: 40)
+                .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: TerminalWorkbenchChromeLayout.panelToggleAccessibilityLabel))
+        .accessibilityIdentifier(TerminalWorkbenchChromeLayout.panelToggleIdentifier)
+        .accessibilityAddTraits(model.panelExpanded ? .isSelected : [])
     }
 
     private var agentChip: some View {
@@ -420,21 +544,24 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            Button {
-                model.panelExpanded = false
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.inkSecondary)
-                    .frame(width: 30, height: 30)
-                    .background(mode.insetFill, in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .frame(minWidth: SeSpace.hitTarget, minHeight: SeSpace.hitTarget)
-            .accessibilityLabel(Text("Collapse panel"))
+            panelCollapseButton
         }
         .padding(.bottom, 10)
+    }
+
+    var panelCollapseButton: some View {
+        Button {
+            model.panelExpanded = false
+        } label: {
+            Image(systemName: "chevron.up")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.inkSecondary)
+                .frame(width: 30, height: 30)
+                .background(mode.insetFill, in: Circle())
+                .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Collapse panel"))
     }
 
     private var tabRow: some View {
@@ -465,33 +592,37 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
                                     .padding(.horizontal, 8)
                             }
                         }
-                        .frame(minHeight: SeSpace.hitTarget)
-                        .contentShape(Rectangle())
+                        .seHitTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
 
-                Button(action: onSpawnTerminal) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("New")
-                            .font(SeNocturneType.font(11, weight: .medium))
-                    }
-                    .foregroundStyle(palette.inkSecondary)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(mode.insetFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .frame(minHeight: SeSpace.hitTarget)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 6)
-                .accessibilityLabel(Text("New terminal"))
+                panelNewButton
             }
         }
         .overlay(alignment: .bottom) { Rectangle().fill(mode.hairline).frame(height: 1) }
+    }
+
+    var panelNewButton: some View {
+        Button {
+            TerminalWorkbenchChromeLayout.spawnFromPanel(model: model, onSpawn: onSpawnTerminal)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("New")
+                    .font(SeNocturneType.font(11, weight: .medium))
+            }
+            .foregroundStyle(palette.inkSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(mode.insetFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 6)
+        .accessibilityLabel(Text("New terminal"))
     }
 
     private var ptyRow: some View {
@@ -625,43 +756,52 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
     // MARK: - Error & Floating cluster
 
     private func errorCapsule(_ error: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Text(error)
                 .font(SeNocturneType.font(10.5, weight: .medium))
                 .foregroundStyle(palette.ink)
                 .lineLimit(2)
 
-            if let onReload {
-                Button(action: onReload) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Circle())
+            HStack(spacing: 0) {
+                if let onReload {
+                    errorReloadButton(action: onReload)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Reload terminal"))
-                .accessibilityIdentifier("terminal-reload-error")
-            }
 
-            if let onDismissError {
-                Button(action: onDismissError) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(palette.inkSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Circle())
+                if let onDismissError {
+                    errorDismissButton(action: onDismissError)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Dismiss"))
             }
         }
         .padding(.leading, 12)
-        .padding(.trailing, 4)
-        .padding(.vertical, 4)
-        .frame(minHeight: 34)
+        .padding(.trailing, 2)
+        .frame(minHeight: SeSpace.hitTarget)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay { Capsule().strokeBorder(palette.danger.opacity(0.5), lineWidth: 1) }
+    }
+
+    func errorReloadButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 28, height: 28)
+                .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Reload terminal"))
+        .accessibilityIdentifier("terminal-reload-error")
+    }
+
+    func errorDismissButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(palette.inkSecondary)
+                .frame(width: 28, height: 28)
+                .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Dismiss"))
     }
 
     /// Scheme A: right-edge vertical collapsible floating dock.
@@ -675,24 +815,10 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
         bottomPad: CGFloat,
         alignment: Alignment
     ) -> some View {
-        VStack(alignment: .trailing, spacing: 8) {
+        VStack(alignment: .trailing, spacing: 6) {
             if isScrolledBack {
-                Button {
-                    onScroll(.bottom)
-                } label: {
-                    Image(systemName: "arrow.down.to.line")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .frame(width: 38, height: 38)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .background(palette.card.opacity(0.6), in: Circle())
-                        .overlay { Circle().strokeBorder(mode.insetStroke, lineWidth: 1) }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.trailing, dockCollapsed ? 8 : 0)
-                .accessibilityLabel(Text("Jump to bottom"))
-                .accessibilityIdentifier("terminal-jump-bottom")
+                jumpToBottomButton
+                    .padding(.trailing, dockCollapsed ? 8 : 0)
             }
 
             if dockCollapsed {
@@ -706,77 +832,40 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
     }
 
+    var jumpToBottomButton: some View {
+        Button {
+            onScroll(.bottom)
+        } label: {
+            Image(systemName: "arrow.down.to.line")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 38, height: 38)
+                .background(.ultraThinMaterial, in: Circle())
+                .background(palette.card.opacity(0.6), in: Circle())
+                .overlay { Circle().strokeBorder(mode.insetStroke, lineWidth: 1) }
+                .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Jump to bottom"))
+        .accessibilityIdentifier("terminal-jump-bottom")
+    }
+
     private var verticalDockCapsule: some View {
-        VStack(spacing: 2) {
-            if allowsInput {
-                dockActionButton(
-                    systemImage: "keyboard",
-                    accessibilityLabel: String(localized: "Keyboard"),
-                    identifier: "terminal-open-keyboard",
-                    highlighted: true,
-                    action: onFocusKeyboard
-                )
-            }
-
-            if let onOpenSwitcher {
-                dockActionButton(
-                    systemImage: "square.stack",
-                    accessibilityLabel: hubText("Switch terminal"),
-                    identifier: "terminal-open-switcher",
-                    action: onOpenSwitcher
-                )
-            }
-
-            if let onReload {
-                dockActionButton(
-                    systemImage: "arrow.clockwise",
-                    accessibilityLabel: String(localized: "Reload terminal"),
-                    identifier: "terminal-reload",
-                    action: onReload
-                )
-            }
-
-            verticalDockDivider
-
-            if let onOpenSnapshotReader {
-                dockActionButton(
-                    systemImage: "doc.text.viewfinder",
-                    accessibilityLabel: String(localized: "Read local snapshot"),
-                    identifier: "terminal-snapshot-reader-toggle",
-                    action: onOpenSnapshotReader
-                )
-            }
-
-            if allowsInput {
-                dockActionButton(
-                    systemImage: "plus",
-                    accessibilityLabel: String(localized: "Attach"),
-                    identifier: "terminal-attach",
-                    action: { model.present(.attach) }
-                )
-            }
-
-            dockActionButton(
-                systemImage: "ellipsis",
-                accessibilityLabel: String(localized: "Terminal menu"),
-                identifier: "terminal-dock-more",
-                action: { model.present(.more) }
-            )
-
-            verticalDockDivider
-
-            dockActionButton(
-                systemImage: "chevron.right",
-                accessibilityLabel: String(localized: "Collapse quick dock"),
-                identifier: "terminal-dock-collapse",
-                subtle: true
-            ) {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                dockCollapsed = true
+        let sections = TerminalWorkbenchChromeLayout.dockSections(
+            allowsInput: allowsInput,
+            hasSnapshotReader: onOpenSnapshotReader != nil
+        )
+        return VStack(spacing: 0) {
+            ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
+                if sectionIndex > 0 {
+                    verticalDockDivider
+                }
+                ForEach(section) { item in
+                    dockActionButton(item, action: { performDockAction(item.action) })
+                }
             }
         }
-        .padding(.vertical, 5)
-        .padding(.horizontal, 3)
+        .padding(.vertical, 2)
         .frame(width: 44)
         .background(.ultraThinMaterial, in: Capsule(style: .continuous))
         .background(palette.card.opacity(0.62), in: Capsule(style: .continuous))
@@ -795,7 +884,7 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
         .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 
-    private var collapsedEdgeHandle: some View {
+    var collapsedEdgeHandle: some View {
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: 12,
             bottomLeadingRadius: 12,
@@ -816,6 +905,7 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
                 .overlay {
                     shape.strokeBorder(mode.insetStroke, lineWidth: 1)
                 }
+                .frame(minWidth: SeSpace.hitTarget, minHeight: SeSpace.hitTarget, alignment: .trailing)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -833,30 +923,42 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
         .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 
-    private func dockActionButton(
-        systemImage: String,
-        accessibilityLabel: String,
-        identifier: String,
-        highlighted: Bool = false,
-        subtle: Bool = false,
+    func dockActionButton(
+        _ item: TerminalWorkbenchChromeLayout.DockItem,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: subtle ? 12 : 15, weight: subtle ? .semibold : .medium))
+            Image(systemName: item.systemImage)
+                .font(.system(size: item.subtle ? 12 : 15, weight: item.subtle ? .semibold : .medium))
                 .foregroundStyle(
-                    highlighted ? palette.accent : (subtle ? palette.inkSecondary : palette.ink)
+                    item.highlighted ? palette.accent : (item.subtle ? palette.inkSecondary : palette.ink)
                 )
                 .frame(width: 38, height: 38)
                 .background(
-                    highlighted ? palette.accentSubtle : Color.clear,
+                    item.highlighted ? palette.accentSubtle : Color.clear,
                     in: Circle()
                 )
-                .contentShape(Circle())
+                .seHitTarget()
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: accessibilityLabel))
-        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(Text(verbatim: item.accessibilityLabel))
+        .accessibilityIdentifier(item.identifier)
+    }
+
+    private func performDockAction(_ action: TerminalWorkbenchChromeLayout.DockAction) {
+        switch action {
+        case .keyboard:
+            onFocusKeyboard()
+        case .snapshotReader:
+            onOpenSnapshotReader?()
+        case .attach:
+            model.present(.attach)
+        case .more:
+            model.present(.more)
+        case .collapse:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            dockCollapsed = true
+        }
     }
 
     private var verticalDockDivider: some View {

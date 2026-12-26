@@ -30,6 +30,10 @@ struct SavedLinkRecord: Codable {
 @Observable
 final class ConnectionStore {
     private static let storageKey = "se.remote.savedLinks"
+    private static let disconnectedKey = "se.remote.explicitDisconnect"
+    private let defaults: UserDefaults
+    private var launchHandled = false
+    private var resumingSession: String?
 
     /// Pre-rename key. Read-only: this list is hand-curated by the user, so a
     /// silent loss on the first launch after the rename is the worst outcome
@@ -60,8 +64,39 @@ final class ConnectionStore {
 
     private(set) var remoteControlHostIntent: RemoteControlHostIntent?
 
-    init() {
-        savedLinks = Self.load()
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        savedLinks = Self.load(defaults)
+    }
+
+    /// Never substitute another pairing when the most recent grant is gone.
+    /// A launch must not re-save credentials (Keychain may still be locked).
+    func resumeAtLaunch(enabled: Bool) {
+        guard !launchHandled else { return }
+        launchHandled = true
+        guard enabled, !defaults.bool(forKey: Self.disconnectedKey),
+              activeLink == nil, pendingTerminalRoute == nil, !isPairing, !pairingRequested,
+              let last = ShellPairingActivity(defaults: defaults).lastConnected.max(by: { $0.value < $1.value }),
+              let link = savedLinks.first(where: { $0.id.uuidString == last.key }),
+              !link.isRevoked, link.pairingToken?.isEmpty == false else { return }
+        HostLog.session.info("resume_host")
+        resumingSession = link.sessionIdentity
+        activeLink = link
+    }
+
+    func didConnect(_ link: RemoteLink) {
+        guard activeLink?.sessionIdentity == link.sessionIdentity else { return }
+        resumingSession = nil
+        defaults.removeObject(forKey: Self.disconnectedKey)
+        ShellPairingActivity(defaults: defaults).recordConnection(link)
+    }
+
+    func initialConnectionFailed(_ link: RemoteLink) {
+        guard resumingSession == link.sessionIdentity, activeLink?.sessionIdentity == resumingSession else { return }
+        HostLog.session.error("resume_host handshake_failed")
+        resumingSession = nil
+        activeLink = nil
+        errorMessage = String(localized: "Could not open this desk")
     }
 
     func connect(to raw: String) {
@@ -131,6 +166,7 @@ final class ConnectionStore {
     /// link that was passed in.
     @discardableResult
     func connect(link: RemoteLink, surface: WorkspaceSurface = .chat) -> RemoteLink {
+        resumingSession = nil
         remoteControlHostIntent = nil
         let stored = remember(link)
         guard !stored.isRevoked else {
@@ -210,6 +246,10 @@ final class ConnectionStore {
     }
 
     func disconnect() {
+        HostLog.session.info("disconnect_host")
+        launchHandled = true
+        resumingSession = nil
+        defaults.set(true, forKey: Self.disconnectedKey)
         remoteControlHostIntent = nil
         activeLink = nil
         surface = .chat
@@ -373,16 +413,16 @@ final class ConnectionStore {
             )
         }
         guard let data = try? JSONEncoder().encode(records) else { return }
-        UserDefaults.standard.set(data, forKey: Self.storageKey)
+        defaults.set(data, forKey: Self.storageKey)
     }
 
-    private static func load() -> [RemoteLink] {
-        let current = UserDefaults.standard.data(forKey: storageKey)
-        guard let data = current ?? UserDefaults.standard.data(forKey: legacyStorageKey) else { return [] }
+    private static func load(_ defaults: UserDefaults) -> [RemoteLink] {
+        let current = defaults.data(forKey: storageKey)
+        guard let data = current ?? defaults.data(forKey: legacyStorageKey) else { return [] }
         if let records = try? JSONDecoder().decode([SavedLinkRecord].self, from: data) {
             if current == nil {
                 // Byte-for-byte copy forward. The pre-rename key keeps its copy.
-                UserDefaults.standard.set(data, forKey: storageKey)
+                defaults.set(data, forKey: storageKey)
             }
             return records.compactMap { record in
                 guard let origin = URL(string: record.origin) else { return nil }
@@ -414,7 +454,7 @@ final class ConnectionStore {
         }
         let migrated = ConnectionStorePlaceholder.records(from: legacy)
         if let encoded = try? JSONEncoder().encode(migrated) {
-            UserDefaults.standard.set(encoded, forKey: storageKey)
+            defaults.set(encoded, forKey: storageKey)
         }
         return legacy
     }

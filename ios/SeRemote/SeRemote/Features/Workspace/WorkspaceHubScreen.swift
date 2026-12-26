@@ -1,18 +1,13 @@
 import SwiftUI
 
-/// Real adapter for the 工具 tab. The shell owns the three primary destinations.
+/// Real adapter for the 工具 tab.
 struct WorkspaceHubScreen: View {
     let session: WorkspaceSession
     let onOpenSession: () -> Void
     let onOpenCommand: () -> Void
-    var onToggleTheme: () -> Void = {}
     var onOpenDrawer: () -> Void = {}
     var onSelectHost: () -> Void = {}
     var onOpenSettings: () -> Void = {}
-    /// The shell wires this to select the Plugins tab. Tools keeps a quick link
-    /// to plugins, but it must reuse the one persistent tab/web view instead of
-    /// presenting a throwaway cover.
-    var onOpenPluginsTab: (() -> Void)?
     /// The shell wires this to T1's project grouping. When it is absent (the
     /// old call sites, previews) the hub falls back to selecting the project.
     var onOpenProject: ((String) -> Void)?
@@ -21,17 +16,11 @@ struct WorkspaceHubScreen: View {
 
     @Environment(ConnectionStore.self) private var connections
     @Environment(\.sePalette) private var palette
-    @Environment(\.seThemeMode) private var mode
-    @Environment(\.remoteDeviceLink) private var deviceLink
     @State private var path: [ToolDestination] = []
     @State private var selectionTask: Task<Void, Never>?
     @State private var selectingProject = false
 
     private var scope: ToolScope { ToolScopePresentation.scope(for: session) }
-
-    private var pluginsEnabled: Bool {
-        ToolDestination.plugins.browserEntryEnabled(for: deviceLink)
-    }
 
     private var scopedProject: HostProject? {
         guard let id = scope.projectID else { return nil }
@@ -65,37 +54,30 @@ struct WorkspaceHubScreen: View {
         NavigationStack(path: $path) {
             WorkspaceHubView(
                 host: hostName,
-                latency: "", // The host protocol does not report latency.
                 project: scope.projectLabel,
                 branch: branch,
                 tools: ToolDestination.hubCases.map { NocturneWorkspacePresentation.tool($0, snapshot: snapshot) },
                 projects: session.projects.projects.map { NocturneWorkspacePresentation.project($0, snapshot: snapshot) },
                 toolScope: scope,
-                pluginsEnabled: pluginsEnabled,
-                pluginsDisabledReason: String(localized: "Plugins are not available for this connection."),
                 onOpenTool: { tool in
-                    guard let destination = ToolDestination(rawValue: tool.id) else { return }
-                    if destination == .plugins {
-                        guard pluginsEnabled else { return }
-                        onOpenPluginsTab?()
-                        return
-                    }
-                    guard scope.isEnabled else { return }
+                    guard scope.isEnabled, let destination = ToolDestination(rawValue: tool.id) else { return }
                     path.append(destination)
                 },
-                onOpenPlugins: { if pluginsEnabled { onOpenPluginsTab?() } },
                 onOpenProject: openProject,
                 onSelectHost: onSelectHost,
                 onOpenCommand: onOpenCommand,
                 onOpenDrawer: onOpenDrawer,
-                onToggleTheme: onToggleTheme,
                 onOpenSettings: onOpenSettings,
-                usesSystemChrome: usesSystemChrome
+                usesSystemChrome: usesSystemChrome,
+                showsCompactDrawerButton: showsCompactDrawerButton
             )
             .disabled(selectingProject)
             .overlay { if selectingProject { ProgressView().accessibilityLabel("Opening project") } }
             .navigationDestination(for: ToolDestination.self) { destination in
-                toolDestination(destination)
+                WorkspaceToolDestinationView(session: session, destination: destination) {
+                    path.removeAll()
+                    onOpenSession()
+                }
             }
             .toolbar(usesSystemChrome ? .visible : .hidden, for: .navigationBar)
             .toolbar {
@@ -127,12 +109,13 @@ struct WorkspaceHubScreen: View {
                     .duoVisibilityPriority(.high)
 
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(action: onToggleTheme) {
-                            Image(systemName: mode == .night ? "moon" : "sun.max")
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "gearshape")
                         }
-                        .accessibilityLabel(String(localized: "Toggle theme"))
+                        .accessibilityLabel(String(localized: "Settings"))
+                        .accessibilityIdentifier("shell.settings")
                     }
-                    .duoVisibilityPriority(.low)
+                    .duoVisibilityPriority(.high)
                 }
             }
             .task(id: scope.cwd) {
@@ -153,32 +136,6 @@ struct WorkspaceHubScreen: View {
             }
         }
         .tint(palette.ink)
-    }
-
-    @ViewBuilder
-    private func toolDestination(_ destination: ToolDestination) -> some View {
-        switch destination {
-        case .git:
-            GitFeatureView(session: session)
-        case .scheduledTasks:
-            ScheduledTasksFeatureView(session: session)
-        case .search:
-            SearchFeatureView(session: session, onOpenFile: {
-                path.removeAll()
-                onOpenSession()
-            })
-        case .screenText:
-            ScreenFeatureView(session: session)
-        case .plugins:
-            // Plugins is a first-class tab now. This route is only reachable
-            // defensively; never mount a second WKWebView behind the live one.
-            NocturneEmptyState(
-                systemImage: "puzzlepiece.extension",
-                title: String(localized: "Plugins"),
-                icon: .plugins
-            )
-            .padding(NocturneToolMetrics.gutter)
-        }
     }
 
     private func openProject(_ row: WorkspaceProject) {

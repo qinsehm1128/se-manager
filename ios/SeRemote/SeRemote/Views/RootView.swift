@@ -82,9 +82,13 @@ struct RootView: View {
                 .accessibilityIdentifier("device.permission.notice")
             }
         }
+        .task { store.resumeAtLaunch(enabled: settings.autoReconnectLastHost) }
         .onReceive(NotificationCenter.default.publisher(for: .hostDeviceRevoked)) { note in
             guard let origin = note.object as? String else { return }
             store.revoke(origin: origin)
+            if let active = store.activeLink, active.originURL.absoluteString == origin {
+                store.initialConnectionFailed(active)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .seOpenTerminal)) { note in
             store.openNotificationDestination(

@@ -36,6 +36,7 @@ struct ConnectedShellScreen: View {
     @State private var opensSettingsAfterDrawer = false
     @State private var showsHosts = false
     @State private var showsRemotePairing = false
+    @State private var showsRemoteUnavailable = false
     @State private var showsFiles = false
     @State private var showsAttachment = false
     @State private var showsChatCover = false
@@ -221,10 +222,9 @@ struct ConnectedShellScreen: View {
             let sidebar = ShellPresentation.usesSidebar(isRegular: sizeClass == .regular, width: shellSize.width)
             let inlineInspector = ShellPresentation.usesInlineInspector(isRegular: sizeClass == .regular, width: shellSize.width)
             let portrait = shellSize.width <= shellSize.height
-            let showsHubDrawer = ShellPresentation.showsDrawerToolbarButton(
-                usesSidebar: sidebar,
-                verticalBarEdge: duoVerticalEdge,
-                width: shellSize.width
+            let hubActions = ShellHubAction.toolbar(
+                usesSidebar: sidebar, isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                verticalTabs: duoVerticalEdge != nil
             )
             let defaultRailVisible = ShellPresentation.defaultWorkbenchRailVisible(
                 width: shellSize.width,
@@ -262,7 +262,7 @@ struct ConnectedShellScreen: View {
             // sibling NavigationStacks in a ZStack.
             nativeHubTabs(
                 sidebar: sidebar,
-                showsHubDrawer: showsHubDrawer,
+                hubActions: hubActions,
                 inlineInspector: inlineInspector,
                 showsWorkbenchRail: showsWorkbenchRail,
                 collapsed: collapsed,
@@ -507,13 +507,18 @@ struct ConnectedShellScreen: View {
     private var destinationBinding: Binding<SidebarDestination> {
         Binding(
             get: { navigation.destination },
-            set: { navigation.select($0) }
+            set: selectTab
         )
+    }
+
+    private func selectTab(_ destination: SidebarDestination) {
+        navigation.selectTab(destination, allowed: link.allows("screen.view"),
+                             supported: session.desktopSupported, phase: session.phase)
     }
 
     private func nativeHubTabs(
         sidebar: Bool,
-        showsHubDrawer: Bool,
+        hubActions: Set<ShellHubAction>,
         inlineInspector: Bool,
         showsWorkbenchRail: Bool,
         collapsed: Bool,
@@ -616,7 +621,7 @@ struct ConnectedShellScreen: View {
                                 )
                                 .toolbar {
                                     if !workbenchVisible {
-                                        hubToolbar(showsCompactDrawer: showsHubDrawer)
+                                        hubToolbar(actions: hubActions)
                                     }
                                 }
                                 .toolbar(workbenchVisible && showsWorkbenchRail ? .hidden : .visible, for: .tabBar)
@@ -654,7 +659,7 @@ struct ConnectedShellScreen: View {
                                 onOpenRail: { showsDrawer = true },
                                 usesSystemChrome: true
                             )
-                            .toolbar { hubToolbar(showsCompactDrawer: showsHubDrawer) }
+                            .toolbar { hubToolbar(actions: hubActions) }
                         }
                     case .remoteControl:
                         remoteControlTab
@@ -673,13 +678,9 @@ struct ConnectedShellScreen: View {
                             session: session,
                             onOpenSession: reopenWorkbench,
                             onOpenCommand: { showsCommand = true },
-                            onToggleTheme: { settings.appearance = mode.toggled.appearance },
                             onOpenDrawer: { showsDrawer = true },
                             onSelectHost: { showsHosts = true },
                             onOpenSettings: onOpenSettings,
-                            // Tools' plugin tile is a shortcut to the one persistent
-                            // Plugins tab, never a second web view in a cover.
-                            onOpenPluginsTab: { navigation.select(.plugins) },
                             // A project row lands on that project's terminals. Without
                             // this the hub scopes the project and replays the stale
                             // `openRequest`, bouncing back to the previous project.
@@ -688,7 +689,7 @@ struct ConnectedShellScreen: View {
                                 openProject(projectID)
                             },
                             usesSystemChrome: true,
-                            showsCompactDrawerButton: showsHubDrawer
+                            showsCompactDrawerButton: hubActions.contains(.drawer)
                         )
                     }
                 }
@@ -704,29 +705,7 @@ struct ConnectedShellScreen: View {
     private var remoteControlTab: some View {
         NavigationStack {
             Group {
-                if !link.allows("screen.view") {
-                    ContentUnavailableView("Remote Control is not permitted", systemImage: "lock")
-                } else if session.desktopSupported == false {
-                    ContentUnavailableView("Remote Control is not supported on this host", systemImage: "desktopcomputer")
-                } else if case .failed = session.phase {
-                    ContentUnavailableView {
-                        Label("Host is offline", systemImage: "network.slash")
-                    } actions: {
-                        Button("Reconnect") { Task { await session.retry() } }
-                            .frame(minHeight: SeSpace.hitTarget)
-                    }
-                } else if session.phase == .connected && session.desktopSupportProbeFailed {
-                    ContentUnavailableView {
-                        Label("Could not check Remote Control support", systemImage: "desktopcomputer")
-                    } actions: {
-                        Button("Retry") { Task { await session.refreshDesktopSupport() } }
-                            .frame(minHeight: SeSpace.hitTarget)
-                    }
-                } else if session.phase != .connected || session.desktopSupported == nil {
-                    ProgressView(session.phase == .connected
-                        ? String(localized: "Checking Remote Control support…")
-                        : String(localized: "Connecting"))
-                } else if navigation.remoteShowsSession {
+                if showingRemoteSession {
                     remoteSession
                 } else {
                     remoteMacList
@@ -734,12 +713,22 @@ struct ConnectedShellScreen: View {
             }
             .navigationTitle(SidebarDestination.remoteControl.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(navigation.remoteShowsSession ? .hidden : .visible, for: .tabBar)
+            .toolbar(showingRemoteSession ? .hidden : .visible, for: .tabBar)
+            .alert(link.allows("screen.view")
+                ? String(localized: "Remote Control is not supported on this host")
+                : String(localized: "Remote Control is not permitted"), isPresented: $showsRemoteUnavailable) {
+                Button("OK", role: .cancel) {}
+            }
             .background(palette.canvas.ignoresSafeArea())
         }
     }
 
-    /// The Mac list is the remote tab's landing page (prototype 06).
+    private var showingRemoteSession: Bool {
+        navigation.remoteShowsSession && link.allows("screen.view") && session.desktopSupported == true
+            && session.phase == .connected
+    }
+
+    /// Back from the desktop header always returns to this host switcher.
     private var remoteMacList: some View {
         RemoteMacsView(
             store: store,
@@ -754,11 +743,28 @@ struct ConnectedShellScreen: View {
                 navigation.remoteShowsSession = false
             },
             onOpenCurrent: {
-                // The current host's session opens in place; the socket is
-                // opened lazily by the session view, never by the list.
-                navigation.remoteShowsSession = true
+                if !link.allows("screen.view") || session.desktopSupported == false {
+                    showsRemoteUnavailable = true
+                } else if case .failed = session.phase {
+                    Task { await session.retry() }
+                } else if session.desktopSupportProbeFailed {
+                    Task { await session.refreshDesktopSupport() }
+                } else {
+                    selectTab(.remoteControl)
+                }
             }
         )
+        .safeAreaInset(edge: .top) {
+            if case .failed = session.phase {
+                Button("Reconnect") { Task { await session.retry() } }.seHitTarget()
+            } else if link.allows("screen.view") && session.desktopSupported == nil {
+                if session.desktopSupportProbeFailed {
+                    Button("Retry") { Task { await session.refreshDesktopSupport() } }.seHitTarget()
+                } else {
+                    ProgressView()
+                }
+            }
+        }
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -779,8 +785,8 @@ struct ConnectedShellScreen: View {
     }
 
     @ToolbarContentBuilder
-    private func hubToolbar(showsCompactDrawer: Bool) -> some ToolbarContent {
-        if showsCompactDrawer {
+    private func hubToolbar(actions: Set<ShellHubAction>) -> some ToolbarContent {
+        if actions.contains(.drawer) {
             ToolbarItem(placement: .topBarLeading) {
                 Button {
                     showsDrawer = true
@@ -819,15 +825,22 @@ struct ConnectedShellScreen: View {
         }
         .duoVisibilityPriority(.high)
 
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                settings.appearance = mode.toggled.appearance
-            } label: {
-                Image(systemName: mode == .night ? "moon" : "sun.max")
+        if actions.contains(.files) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showsFiles = true } label: { Image(systemName: "folder") }
+                    .accessibilityLabel(String(localized: "Files"))
+                    .accessibilityIdentifier("shell.files")
             }
-            .accessibilityLabel(String(localized: "Toggle theme"))
+            .duoVisibilityPriority(.standard)
         }
-        .duoVisibilityPriority(.low)
+        if actions.contains(.settings) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: onOpenSettings) { Image(systemName: "gearshape") }
+                    .accessibilityLabel(String(localized: "Settings"))
+                    .accessibilityIdentifier("shell.settings")
+            }
+            .duoVisibilityPriority(.high)
+        }
     }
 
     // MARK: - Workbench
@@ -1061,7 +1074,7 @@ struct ConnectedShellScreen: View {
                 get: { navigation.destination },
                 set: {
                     showsDrawer = false
-                    navigation.select($0)
+                    selectTab($0)
                 }
             ),
             collapsed: .constant(false),
@@ -1109,6 +1122,16 @@ struct ConnectedShellScreen: View {
                     }
                     .listRowBackground(palette.card)
                 }
+                Button {
+                    showsHosts = false
+                    store.disconnect()
+                } label: {
+                    Label("Disconnect host", systemImage: "power")
+                        .frame(maxWidth: .infinity, minHeight: SeSpace.hitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .listRowBackground(palette.card)
+                .accessibilityIdentifier("host.disconnect")
             }
             .scrollContentBackground(.hidden)
             .background(palette.canvas)

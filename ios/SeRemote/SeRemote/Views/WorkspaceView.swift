@@ -131,11 +131,17 @@ struct WorkspaceView: View {
         .onChange(of: session.phase) { old, phase in
             if phase == .connected {
                 // Pairing succeeded only after the host handshake, not parsing.
-                ShellPairingActivity().recordConnection(link)
+                store.didConnect(link)
                 if !hasConnected { successFeedback += 1 }
                 hasConnected = true
             }
             if case .failed = phase, old != phase { failureFeedback += 1 }
+            if !hasConnected {
+                switch phase {
+                case .failed, .revoked: store.initialConnectionFailed(link)
+                default: break
+                }
+            }
         }
         .onDisappear {
             // Animated insertion may transiently disappear mid-connect. Only
@@ -281,17 +287,6 @@ struct WorkspaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SeTheme.canvas.ignoresSafeArea())
         .accessibilityIdentifier("connect-error")
-    }
-
-    private var workspacePresented: Binding<Bool> {
-        Binding(
-            get: { session.workspace != .home },
-            set: { presented in
-                if !presented, session.workspace != .home {
-                    session.leaveWorkspace()
-                }
-            }
-        )
     }
 
     private var alertBinding: Binding<Bool> {

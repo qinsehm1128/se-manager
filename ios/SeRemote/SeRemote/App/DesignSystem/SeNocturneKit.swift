@@ -101,6 +101,14 @@ struct SeGroupLabel: View {
 
 // MARK: - Buttons
 
+extension View {
+    /// Apply to the button label after its visual styling, not to the button itself.
+    func seHitTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
+
 struct SePressable: ButtonStyle {
     var scale: CGFloat = 0.99
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -130,8 +138,7 @@ struct SeIconButton: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(mode.insetStroke, lineWidth: 1)
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .frame(minWidth: 44, minHeight: 44)
+                .seHitTarget()
         }
         .buttonStyle(SePressable())
         .accessibilityLabel(accessibilityLabel)
@@ -255,69 +262,20 @@ struct SeSegmented: View {
                                 .matchedGeometryEffect(id: "seg", in: namespace)
                         }
                     }
-                    .contentShape(Capsule(style: .continuous))
+                    .seHitTarget()
                 }
                 .buttonStyle(SePressable())
                 .accessibilityAddTraits(selection == segment.id ? .isSelected : [])
             }
         }
-        .padding(3)
-        .background(mode.insetFill, in: Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous).strokeBorder(mode.hairline, lineWidth: 1)
+        .padding(.horizontal, 3)
+        .background {
+            Capsule(style: .continuous)
+                .fill(mode.insetFill)
+                .overlay { Capsule(style: .continuous).strokeBorder(mode.hairline, lineWidth: 1) }
+                .frame(height: wide ? 38 : 33)
         }
         .accessibilityIdentifier(identifier ?? "")
-    }
-}
-
-// MARK: - Chips
-
-struct SeChipItem: Identifiable, Sendable {
-    let id: String
-    let title: String
-    var dot: SeNeedDot.Kind? = nil
-    var count: Int? = nil
-}
-
-struct SeChips: View {
-    let items: [SeChipItem]
-    @Binding var selection: String?
-
-    @Environment(\.sePalette) private var palette
-    @Environment(\.seThemeMode) private var mode
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(items) { item in
-                    let on = selection == item.id
-                    Button {
-                        selection = item.id
-                    } label: {
-                        HStack(spacing: 6) {
-                            if let dot = item.dot { SeNeedDot(kind: dot, size: 5) }
-                            Text(item.title)
-                            if let count = item.count {
-                                Text("\(count)").foregroundStyle(palette.inkTertiary)
-                            }
-                        }
-                        .font(SeNocturneType.font(11.5))
-                        .foregroundStyle(on ? palette.ink : palette.inkSecondary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 29)
-                        .background(on ? mode.insetFill : Color.clear, in: Capsule(style: .continuous))
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(on ? mode.insetStroke : mode.hairline, lineWidth: 1)
-                        }
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SePressable())
-                }
-            }
-            .padding(.horizontal, 18)
-        }
     }
 }
 
@@ -395,6 +353,7 @@ struct SeHostSwitch: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(mode.insetStroke, lineWidth: 1)
                 }
+                .seHitTarget()
             }
             .buttonStyle(SePressable())
 
@@ -416,8 +375,7 @@ struct SeHostSwitch: View {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(mode.insetStroke, lineWidth: 1)
                         }
-                        .contentShape(Rectangle())
-                        .frame(width: 44, height: 44)
+                        .seHitTarget()
                 }
                 .buttonStyle(SePressable())
                 .accessibilityLabel(String(localized: "Command palette"))
@@ -640,91 +598,6 @@ struct SeHostRowView: View {
     }
 }
 
-struct SeResumeRow: View {
-    let title: String
-    let meta: String
-    let actionTitle: String
-    var onTap: () -> Void
-
-    @Environment(\.sePalette) private var palette
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 10) {
-                SeIconView(icon: .up, size: 16, stroke: 1.7, color: palette.onAccent)
-                    .frame(width: 30, height: 30)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(SeNocturneType.font(12.5, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                    Text(meta)
-                        .font(SeNocturneType.font(8.5, mono: true))
-                        .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                Text(actionTitle)
-                    .font(SeNocturneType.font(9, mono: true))
-                    .foregroundStyle(palette.accent)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(palette.accent.opacity(0.20), lineWidth: 1)
-            }
-        }
-        .buttonStyle(SePressable())
-    }
-}
-
-/// The 2-column tool tile used by the workspace and host screens.
-struct SeToolTile: View {
-    let icon: SeIcon
-    let label: String
-    let title: String
-    let meta: String
-    var onTap: () -> Void
-
-    @Environment(\.sePalette) private var palette
-    @Environment(\.seThemeMode) private var mode
-
-    var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    SeIconView(icon: icon, size: 13, stroke: 1.6, color: palette.inkTertiary)
-                    Text(label)
-                        .font(SeNocturneType.font(8.5, mono: true))
-                        .foregroundStyle(palette.inkTertiary)
-                    Spacer(minLength: 0)
-                }
-                Text(title)
-                    .font(SeNocturneType.font(12, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
-                    .padding(.top, 16)
-                Text(meta)
-                    .font(SeNocturneType.font(8.5, mono: true))
-                    .foregroundStyle(palette.inkTertiary)
-                    .lineLimit(1)
-                    .padding(.top, 3)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(mode.hairline, lineWidth: 1)
-            }
-        }
-        .buttonStyle(SePressable())
-    }
-}
-
 // MARK: - Grouped settings card
 
 struct SeGroupCard<Content: View>: View {
@@ -872,66 +745,18 @@ struct SeThemePick: View {
                         .frame(height: 24)
                         .background(appearance == item ? palette.ink : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
+                        .seHitTarget()
                 }
                 .buttonStyle(SePressable())
                 .accessibilityAddTraits(appearance == item ? .isSelected : [])
             }
         }
-        .padding(2)
-        .overlay {
+        .padding(.horizontal, 2)
+        .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(current.insetStroke, lineWidth: 1)
+                .frame(height: 28)
         }
-    }
-}
-
-// MARK: - Bottom bar
-
-struct SeBottomBar: View {
-    let selection: SidebarDestination
-    var onTerminals: () -> Void
-    var onConversations: () -> Void
-    var onTools: () -> Void
-
-    @Environment(\.sePalette) private var palette
-    @Environment(\.seThemeMode) private var mode
-
-    var body: some View {
-        HStack(spacing: 6) {
-            tab(icon: .terminal, title: String(localized: "Terminals"), on: selection == .terminals, action: onTerminals)
-            tab(icon: .chat, title: String(localized: "Conversations"), on: selection == .conversations, action: onConversations)
-            tab(icon: .folder, title: String(localized: "Tools"), on: selection == .tools, action: onTools)
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 22)
-        .frame(height: 78)
-        .background(.ultraThinMaterial)
-        .background(mode.barSurface)
-        .overlay(alignment: .top) {
-            Rectangle().fill(mode.hairline).frame(height: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(String(localized: "Main navigation"))
-    }
-
-    private func tab(icon: SeIcon, title: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                SeIconView(icon: icon, size: 18, stroke: 1.6, color: on ? palette.ink : palette.inkTertiary)
-                Text(title)
-                    .font(SeNocturneType.font(9.5))
-                    .foregroundStyle(on ? palette.ink : palette.inkTertiary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(on ? mode.insetFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(SePressable())
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -955,7 +780,7 @@ struct SeInfoTip: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(palette.inkTertiary)
                 .frame(width: size, height: size)
-                .contentShape(Rectangle())
+                .seHitTarget()
         }
         .buttonStyle(SePressable())
         .help(text)
@@ -1005,29 +830,5 @@ struct SeSheetHeader: View {
                     .padding(.top, 2)
             }
         }
-    }
-}
-
-/// A link-styled row used for "add host" under the host list.
-struct SeLinkRow: View {
-    let title: String
-    var icon: SeIcon = .link
-    var onTap: () -> Void
-
-    @Environment(\.sePalette) private var palette
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 7) {
-                SeIconView(icon: icon, size: 14, stroke: 1.6, color: palette.accent)
-                Text(title)
-                    .font(SeNocturneType.font(11.5))
-                    .foregroundStyle(palette.accent)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SePressable())
     }
 }
