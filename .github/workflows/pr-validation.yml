@@ -304,6 +304,11 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked --all-targets
 
+      # Release builds compile code that debug builds leave out.
+      - name: Cargo check (release profile)
+        working-directory: src-tauri
+        run: cargo check --locked --release --lib --bins
+
       # G5 residue gate. Placed here rather than in `validate` because its last
       # two stages need both Bun and a compiled crate, and `cargo check
       # --all-targets` above has already built the test targets — so the gate
@@ -461,6 +466,11 @@ jobs:
       - name: Cargo check
         working-directory: src-tauri
         run: cargo check --locked --all-targets
+
+      # Release builds compile code that debug builds leave out.
+      - name: Cargo check (release profile)
+        working-directory: src-tauri
+        run: cargo check --locked --release --lib --bins
 
       - name: Windows token owner, DACL, and reparse security gate
         working-directory: src-tauri
