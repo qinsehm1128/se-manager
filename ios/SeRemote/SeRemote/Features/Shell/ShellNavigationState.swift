@@ -1,5 +1,15 @@
 import Foundation
 
+enum ShellHubAction {
+    case drawer, files, settings
+
+    static func toolbar(usesSidebar: Bool, isPad: Bool, verticalTabs: Bool) -> Set<Self> {
+        var actions: Set<Self> = [.files, .settings]
+        if usesSidebar || isPad || verticalTabs { actions.insert(.drawer) }
+        return actions
+    }
+}
+
 /// Navigation value for the connected shell.
 ///
 /// The workbench is a single mounted surface: switching destinations only moves
@@ -82,6 +92,14 @@ struct ShellNavigationState: Equatable {
     /// opacity, so the terminal subtree keeps its identity.
     mutating func select(_ destination: SidebarDestination) {
         self.destination = destination
+    }
+
+    /// A deliberate tab selection is distinct from Back within the remote tab.
+    mutating func selectTab(_ destination: SidebarDestination, allowed: Bool, supported: Bool?, phase: SessionPhase) {
+        select(destination)
+        if destination == .remoteControl {
+            remoteShowsSession = allowed && supported == true && phase == .connected
+        }
     }
 
     /// Select a workbench panel without touching geometry or the surface.

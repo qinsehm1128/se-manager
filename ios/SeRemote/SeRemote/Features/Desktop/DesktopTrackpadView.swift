@@ -105,6 +105,8 @@ private struct DesktopTrackpadSurface: UIViewRepresentable {
 
     func updateUIView(_ view: DesktopTouchSurface, context: Context) {
         if displayID != view.displayID || !enabled { view.detach() }
+        // SwiftUI's accessibilityHidden does not reach this UIKit element.
+        view.isAccessibilityElement = context.environment.isEnabled
         view.displayID = displayID
         view.acceptsInput = enabled
         view.pointerController = pointer

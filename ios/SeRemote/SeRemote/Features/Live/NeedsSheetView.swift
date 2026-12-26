@@ -112,7 +112,7 @@ struct NeedsSheetView: View {
                         .font(SeNocturneType.font(9, mono: true))
                         .foregroundStyle(palette.accent)
                 }
-                .contentShape(Rectangle())
+                .seHitTarget()
             }
             .buttonStyle(SePressable())
 
@@ -120,7 +120,7 @@ struct NeedsSheetView: View {
                 Button {
                     onQuickApprove(item)
                 } label: {
-                    Text(verbatim: "Approve")
+                    Text("Approve")
                         .font(SeNocturneType.font(9.5, weight: .semibold, mono: true))
                         .foregroundStyle(palette.warning)
                         .padding(.horizontal, 9)
@@ -130,11 +130,13 @@ struct NeedsSheetView: View {
                             Capsule(style: .continuous)
                                 .strokeBorder(palette.warning.opacity(0.45), lineWidth: 1)
                         }
+                        .seHitTarget()
                 }
                 .buttonStyle(SePressable())
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 11, style: .continuous)

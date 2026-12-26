@@ -236,12 +236,14 @@ nonisolated struct DesktopClipboardSyncState: Equatable, Sendable {
     mutating func acceptHostText(_ text: String) -> Bool {
         guard !text.isEmpty, text != lastSyncedText, text != lastPushedText else { return false }
         lastSyncedText = text
+        lastPushedText = nil
         return true
     }
 
     mutating func didPush(_ text: String) {
         guard !text.isEmpty else { return }
         lastPushedText = text
+        lastSyncedText = nil
     }
 
     /// A local copy changes the phone clipboard; forget it so the next host

@@ -35,13 +35,8 @@ enum ToolDestination: String, CaseIterable, Identifiable, Hashable {
     case git, scheduledTasks, search, screenText, plugins
     var id: String { rawValue }
 
-    /// 工具 lists the prototype's four terminal-scoped tiles followed by the
-    /// host-scoped 插件 entry:
-    /// 更改 / 定时任务 / 搜索 / 文字快照 / 插件.
-    ///
-    /// Quick terminals live in 终端 and only the Remote Control tab opens the desktop.
-    /// Plugins is the one entry that does not follow a terminal: it runs the
-    /// desktop's plugin host in the remote-access web app.
+    /// All routable tools. WorkspaceSection omits the dedicated Plugins tab
+    /// from the grid without removing its command palette destination.
     static var hubCases: [ToolDestination] { allCases }
 
     var title: String {

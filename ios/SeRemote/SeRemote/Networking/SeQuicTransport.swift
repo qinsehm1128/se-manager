@@ -1125,7 +1125,15 @@ nonisolated final class SeQuicTransport: @unchecked Sendable {
         connection.start(queue: queue)
         core.attach(connection)
         do {
-            try await core.sendRaw(SeWire.encodeChannelHeader(kind))
+            if kind == .desktop {
+                // The channel owner cannot close this stream yet: openChannel
+                // hasn't returned. Cancel only this header write, not the group.
+                try await withTaskCancellationHandler {
+                    try await core.sendRaw(SeWire.encodeChannelHeader(kind))
+                } onCancel: { core.cancel() }
+            } else {
+                try await core.sendRaw(SeWire.encodeChannelHeader(kind))
+            }
         } catch {
             core.cancel()
             unregister(core)
@@ -2271,6 +2279,13 @@ nonisolated final class SeQuicChannelStream: @unchecked Sendable {
     }
 
     var isClosed: Bool { core.isClosed }
+
+    /// The ordinary receive loop owns the matching Pong; do not race its read.
+    func sendPing(_ nonce: UInt64, failed: @escaping @Sendable () -> Void) {
+        core.sendFrame(.ping, payload: SeQuicTransport.pingPayload(nonce)) { error in
+            if error != nil { failed() }
+        }
+    }
 
     func sendText(_ text: String) async throws {
         try await core.sendText(text)

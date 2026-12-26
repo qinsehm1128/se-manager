@@ -42,6 +42,7 @@ struct TerminalWorkbenchScreen: View {
     @Environment(\.remoteDeviceLink) private var deviceLink
     @Environment(\.sePalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.duoVerticalEdge) private var duoVerticalEdge
 
     @State private var focusToken: UInt64 = 0
     @State private var blurToken: UInt64 = 0
@@ -245,35 +246,14 @@ struct TerminalWorkbenchScreen: View {
         }
 
         ToolbarItem(placement: .principal) {
-            Button {
-                onOpenSwitcher?()
-            } label: {
-                HStack(spacing: 5) {
-                    Text(verbatim: model.panelPresentation.title)
-                        .font(SeNocturneType.font(12.5, weight: .medium, mono: true))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                    // The title is the switcher: without a chevron it reads as
-                    // a label, and the custom pill's hint never renders here.
-                    if onOpenSwitcher != nil {
-                        SeIconView(icon: .chevronUpDown, size: 11, stroke: 1.6, color: palette.inkSecondary)
-                    }
-                    Text(verbatim: model.panelPresentation.counter)
-                        .font(SeNocturneType.font(9, mono: true))
-                        .foregroundStyle(palette.inkSecondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(palette.cardAlt, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(onOpenSwitcher == nil)
-            .accessibilityLabel(Text(verbatim: model.panelPresentation.title))
-            .accessibilityHint(Text(verbatim: hubText("Switch terminal")))
+            principalSwitcherButton
         }
         .duoAxisBehavior(.horizontalOnly)
 
-        if let onOpenSwitcher {
+        if TerminalWorkbenchChromeLayout.showsPinnedTrailingSwitcher(
+            duoVerticalEdge: duoVerticalEdge,
+            hasSwitcher: onOpenSwitcher != nil
+        ), let onOpenSwitcher {
             ToolbarItem(placement: DuoToolbarPlacement.pinnedTrailing) {
                 Button(action: onOpenSwitcher) {
                     Image(systemName: "rectangle.stack")
@@ -347,28 +327,47 @@ struct TerminalWorkbenchScreen: View {
             .duoVisibilityPriority(.high)
         }
 
-        if horizontalSizeClass == .regular {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: reloadActiveTerminal) {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .accessibilityLabel(Text("Reload terminal"))
-                .accessibilityIdentifier("terminal-reload")
-            }
-            .duoVisibilityPriority(.low)
-        }
-
         ToolbarItem(placement: .topBarTrailing) {
             Button {
                 model.panelExpanded.toggle()
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: TerminalWorkbenchChromeLayout.panelToggleSystemImage)
                     .foregroundStyle(model.panelExpanded ? palette.accent : palette.inkSecondary)
             }
-            .accessibilityLabel(Text("Terminal menu"))
+            .accessibilityLabel(Text(verbatim: TerminalWorkbenchChromeLayout.panelToggleAccessibilityLabel))
+            .accessibilityIdentifier(TerminalWorkbenchChromeLayout.panelToggleIdentifier)
             .accessibilityAddTraits(model.panelExpanded ? .isSelected : [])
         }
         .duoVisibilityPriority(.standard)
+    }
+
+    var principalSwitcherButton: some View {
+        Button {
+            onOpenSwitcher?()
+        } label: {
+            HStack(spacing: 5) {
+                Text(verbatim: model.panelPresentation.title)
+                    .font(SeNocturneType.font(12.5, weight: .medium, mono: true))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                // The title is the switcher: without a chevron it reads as
+                // a label, and the custom pill's hint never renders here.
+                if onOpenSwitcher != nil {
+                    SeIconView(icon: .chevronUpDown, size: 11, stroke: 1.6, color: palette.inkSecondary)
+                }
+                Text(verbatim: model.panelPresentation.counter)
+                    .font(SeNocturneType.font(9, mono: true))
+                    .foregroundStyle(palette.inkSecondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(palette.cardAlt, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+            .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .disabled(onOpenSwitcher == nil)
+        .accessibilityLabel(Text(verbatim: model.panelPresentation.title))
+        .accessibilityHint(Text(verbatim: hubText("Switch terminal")))
     }
 
     // MARK: - Canvas

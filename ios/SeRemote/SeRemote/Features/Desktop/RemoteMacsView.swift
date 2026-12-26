@@ -12,6 +12,8 @@ struct RemoteMacsView: View {
     @Bindable var store: ConnectionStore
     let session: WorkspaceSession?
     let currentLink: RemoteLink?
+    /// False when this host cannot share its desktop or does not allow it.
+    var canOpenCurrent = true
     let onPairNewMac: () -> Void
     let onOpenSettings: () -> Void
     let onDisconnectCurrent: () -> Void
@@ -93,14 +95,9 @@ struct RemoteMacsView: View {
     private var pairNewMacRow: some View {
         Button(action: onPairNewMac) {
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(localized: "Pair new Mac"))
-                        .font(SeNocturneType.font(13, weight: .medium))
-                        .foregroundStyle(palette.ink)
-                    Text(String(localized: "Authorize, scan, then reconnect automatically"))
-                        .font(SeNocturneType.font(9, mono: true))
-                        .foregroundStyle(palette.inkTertiary)
-                }
+                Text(String(localized: "Pair new Mac"))
+                    .font(SeNocturneType.font(13, weight: .medium))
+                    .foregroundStyle(palette.ink)
                 Spacer(minLength: 8)
                 Image(systemName: "qrcode.viewfinder")
                     .font(.system(size: 14))
@@ -136,6 +133,8 @@ struct RemoteMacsView: View {
                         .overlay {
                             Capsule(style: .continuous).strokeBorder(theme.hairline, lineWidth: 1)
                         }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(filter == item ? .isSelected : [])
@@ -202,6 +201,8 @@ struct RemoteMacsView: View {
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(SePressable())
+            .disabled(!canOpenCurrent)
+            .opacity(canOpenCurrent ? 1 : 0.5)
             .accessibilityLabel(Text(String(localized: "Open the session for \(mac.title)")))
         } else if let link = store.savedLinks.first(where: { RemoteMacsPresentation.identity(of: $0) == mac.id }) {
             Button {

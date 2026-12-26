@@ -301,7 +301,7 @@ private struct DesktopHostStateCard: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Label(String(localized: "Trackpad paused"), systemImage: "hand.pause.fill")
+            Label(String(localized: "Trackpad paused"), systemImage: "rectangle.and.hand.point.up.left")
             Label(String(localized: "Keyboard paused"), systemImage: "keyboard")
             Label(model.blocksFrames ? String(localized: "No frames") : String(localized: "Screenshots available"), systemImage: "camera.viewfinder")
         }

@@ -57,7 +57,7 @@ struct TerminalHubView<Header: View>: View {
                 .hubRow(top: 10)
 
             filterStrip
-                .hubRow(top: 8)
+                .hubRow(top: 2)
 
             if let notice {
                 NocturneNotice(message: notice, isError: false, onDismiss: onDismissNotice)
@@ -158,7 +158,6 @@ struct TerminalHubView<Header: View>: View {
                     groupMenu
                 }
             }
-            .padding(.vertical, 2)
         }
         .scrollClipDisabled()
     }
@@ -175,7 +174,7 @@ struct TerminalHubView<Header: View>: View {
         }
         ForEach(index.groups) { group in
             if index.showsGroupHeaders {
-                groupHeader(group).hubRow(top: 14)
+                groupHeader(group).hubRow(top: 6)
             }
             if !collapsedGroups.contains(group.id) {
                 ForEach(group.projects) { project in
@@ -219,7 +218,7 @@ struct TerminalHubView<Header: View>: View {
         .hubRow()
     }
 
-    private func groupHeader(_ group: TerminalHubIndex.GroupSection) -> some View {
+    func groupHeader(_ group: TerminalHubIndex.GroupSection) -> some View {
         let collapsed = collapsedGroups.contains(group.id)
         return Button {
             if collapsed { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) }
@@ -240,8 +239,7 @@ struct TerminalHubView<Header: View>: View {
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
             }
             .padding(.horizontal, 4)
-            .frame(minHeight: 28)
-            .contentShape(Rectangle())
+            .seHitTarget()
         }
         .buttonStyle(SePressable())
         .accessibilityLabel(Text(verbatim: group.name))
@@ -260,7 +258,7 @@ struct TerminalHubView<Header: View>: View {
         let path = TerminalHubIndex.displayPath(shell.cwd)
         let ports = project.listeningPorts.isEmpty ? shell.listeningPorts : project.listeningPorts
 
-        return HStack(alignment: .center, spacing: 8) {
+        return HStack(alignment: .center, spacing: 4) {
             Button {
                 actions.openShell(shell)
             } label: {
@@ -310,7 +308,7 @@ struct TerminalHubView<Header: View>: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .contentShape(Rectangle())
+                .seHitTarget()
             }
             .buttonStyle(SePressable())
             .accessibilityElement(children: .combine)
@@ -329,7 +327,7 @@ struct TerminalHubView<Header: View>: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 9)
         .frame(minHeight: 62)
         .hubCardSurface(selected: selected, palette: palette, mode: mode)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -384,8 +382,8 @@ struct TerminalHubView<Header: View>: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.top, 11)
-            .padding(.bottom, 9)
+            .padding(.top, 7)
+            .padding(.bottom, 5)
 
             ForEach(project.shells) { shell in
                 Rectangle()
@@ -472,7 +470,7 @@ struct TerminalHubView<Header: View>: View {
         }
 
         return VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 4) {
                 Button(action: triggerQuickAction) {
                     HStack(alignment: .center, spacing: 12) {
                         SeIconView(
@@ -514,7 +512,7 @@ struct TerminalHubView<Header: View>: View {
 
                         Spacer(minLength: 4)
                     }
-                    .contentShape(Rectangle())
+                    .seHitTarget()
                 }
                 .buttonStyle(SePressable())
                 .disabled(!quick.canOpen && quick.liveCount == 0)
@@ -525,15 +523,10 @@ struct TerminalHubView<Header: View>: View {
                     compactPortBadge(quick.listeningPorts, title: quick.title)
                 }
 
-                Button(action: triggerQuickAction) {
-                    quickTrailing(quick, expanded: expanded)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SePressable())
-                .disabled(!quick.canOpen && quick.liveCount == 0)
+                quickTrailingButton(quick, expanded: expanded, action: triggerQuickAction)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 9)
             .frame(minHeight: 62)
 
             if expanded {
@@ -575,6 +568,19 @@ struct TerminalHubView<Header: View>: View {
             }
             Button(role: .destructive) { actions.deleteQuick(quick.id) } label: { Text(verbatim: hubText("Delete")) }
         }
+    }
+
+    func quickTrailingButton(
+        _ quick: TerminalHubIndex.Quick,
+        expanded: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            quickTrailing(quick, expanded: expanded)
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+        .disabled(!quick.canOpen && quick.liveCount == 0)
     }
 
     @ViewBuilder
@@ -641,35 +647,44 @@ struct TerminalHubView<Header: View>: View {
             }
             Spacer(minLength: 6)
             if hit.runningCount > 0 {
-                Button {
-                    query.text = hit.name
-                } label: {
-                    Text(verbatim: hubText("\(hit.runningCount) running"))
-                        .font(SeNocturneType.font(11.5, mono: true))
-                        .foregroundStyle(palette.live)
-                }
-                .buttonStyle(SePressable())
+                projectHitRunningButton(hit)
             }
             if index.canCreate {
-                Button {
-                    actions.newTerminalInProject(hit.id)
-                } label: {
-                    Text(verbatim: hubText("New"))
-                        .font(SeNocturneType.font(12.5, weight: .semibold))
-                        .foregroundStyle(palette.onAccent)
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SePressable())
-                .accessibilityLabel(Text(hubText("New terminal in \(hit.name)")))
+                projectHitNewButton(hit)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 7)
         .frame(minHeight: 58)
         .hubCardSurface(selected: false, palette: palette, mode: mode)
+    }
+
+    func projectHitRunningButton(_ hit: TerminalHubIndex.ProjectHit) -> some View {
+        Button {
+            query.text = hit.name
+        } label: {
+            Text(verbatim: hubText("\(hit.runningCount) running"))
+                .font(SeNocturneType.font(11.5, mono: true))
+                .foregroundStyle(palette.live)
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+    }
+
+    func projectHitNewButton(_ hit: TerminalHubIndex.ProjectHit) -> some View {
+        Button {
+            actions.newTerminalInProject(hit.id)
+        } label: {
+            Text(verbatim: hubText("New"))
+                .font(SeNocturneType.font(12.5, weight: .semibold))
+                .foregroundStyle(palette.onAccent)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+        .accessibilityLabel(Text(hubText("New terminal in \(hit.name)")))
     }
 
     // MARK: - Small Reusable Card Subviews
@@ -681,7 +696,8 @@ struct TerminalHubView<Header: View>: View {
             HStack(spacing: 3) {
                 Text(verbatim: "!")
                     .font(SeNocturneType.font(10, weight: .bold, mono: true))
-                Text(verbatim: "Needs You")
+                Text(verbatim: TerminalHubIndex.StatusFilter.needsYou.title)
+                    .fixedSize(horizontal: true, vertical: false)
                     .font(SeNocturneType.font(10.5, weight: .semibold))
             }
             .foregroundStyle(palette.warning)
@@ -715,7 +731,7 @@ struct TerminalHubView<Header: View>: View {
     }
 
     @ViewBuilder
-    private func compactPortBadge(_ ports: [HostListeningPort], title: String) -> some View {
+    func compactPortBadge(_ ports: [HostListeningPort], title: String) -> some View {
         if let first = ports.first {
             let isSingle = ports.count == 1
             let label = isSingle ? first.badgeLabel : "\(first.badgeLabel) +\(ports.count - 1)"
@@ -744,8 +760,8 @@ struct TerminalHubView<Header: View>: View {
                     Capsule(style: .continuous)
                         .strokeBorder(palette.live.opacity(0.32), lineWidth: 1)
                 }
-                .contentShape(Capsule(style: .continuous))
                 .fixedSize()
+                .seHitTarget()
             }
             .buttonStyle(SePressable())
             .accessibilityLabel(
@@ -772,19 +788,11 @@ struct TerminalHubView<Header: View>: View {
                     .padding(.vertical, 2)
                     .background(palette.liveSubtle, in: Capsule(style: .continuous))
                 Spacer(minLength: 0)
-                Button {
-                    presentedPorts = nil
-                } label: {
-                    SeIconView(icon: .close, size: 13, stroke: 1.7, color: palette.inkSecondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SePressable())
-                .accessibilityLabel(Text(hubText("Close")))
+                listeningPortsCloseButton
             }
             .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 10)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
 
             Rectangle()
                 .fill(mode.hairline)
@@ -835,6 +843,7 @@ struct TerminalHubView<Header: View>: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
+                            .frame(minHeight: SeSpace.hitTarget)
                             .hubCardSurface(selected: false, palette: palette, mode: mode)
                             .contentShape(Rectangle())
                         }
@@ -849,6 +858,18 @@ struct TerminalHubView<Header: View>: View {
         .background(mode.sheetSurface.ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    var listeningPortsCloseButton: some View {
+        Button {
+            presentedPorts = nil
+        } label: {
+            SeIconView(icon: .close, size: 13, stroke: 1.7, color: palette.inkSecondary)
+                .frame(width: 36, height: 36)
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+        .accessibilityLabel(Text(hubText("Close")))
     }
 
     private func branchBadge(_ branch: String) -> some View {
@@ -868,7 +889,7 @@ struct TerminalHubView<Header: View>: View {
         }
     }
 
-    private func cardPlusButton(projectName: String, action: @escaping () -> Void) -> some View {
+    func cardPlusButton(projectName: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             SeIconView(icon: .plus, size: 13, stroke: 1.7, color: palette.inkSecondary)
                 .frame(width: 30, height: 30)
@@ -877,7 +898,7 @@ struct TerminalHubView<Header: View>: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(mode.insetStroke, lineWidth: 1)
                 }
-                .contentShape(Rectangle())
+                .seHitTarget()
         }
         .buttonStyle(SePressable())
         .accessibilityLabel(Text(hubText("New terminal in \(projectName)")))
@@ -915,26 +936,11 @@ struct TerminalHubView<Header: View>: View {
                                 .padding(.horizontal, 14)
                                 .frame(height: 34)
                                 .background(palette.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .contentShape(Rectangle())
+                                .seHitTarget()
                         }
                         .buttonStyle(SePressable())
                     }
-                    Button {
-                        let currentSegment = query.segment
-                        query = .init(segment: currentSegment)
-                    } label: {
-                        Text(verbatim: hubText("Clear filters"))
-                            .font(SeNocturneType.font(13, weight: .semibold))
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 14)
-                            .frame(height: 34)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(palette.accent.opacity(0.5), lineWidth: 1)
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SePressable())
+                    emptyClearFiltersButton
                 }
             } else {
                 SeIconView(
@@ -953,31 +959,54 @@ struct TerminalHubView<Header: View>: View {
         .accessibilityElement(children: .combine)
     }
 
+    var emptyClearFiltersButton: some View {
+        Button {
+            let currentSegment = query.segment
+            query = .init(segment: currentSegment)
+        } label: {
+            Text(verbatim: hubText("Clear filters"))
+                .font(SeNocturneType.font(13, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.accent.opacity(0.5), lineWidth: 1)
+                }
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+    }
+
     // MARK: - Compact Bottom Search Bar
 
     private var controls: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             searchField
-            Button(action: actions.newTerminal) {
-                SeIconView(icon: .plus, size: 17, stroke: 1.9, color: palette.onAccent)
-                    .frame(width: 40, height: 40)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(SePressable())
-            .disabled(!index.canCreate)
-            .opacity(index.canCreate ? 1 : 0.4)
-            .accessibilityLabel(Text(hubText("New terminal")))
+            newTerminalButton
         }
         .padding(.horizontal, Self.gutter)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .background(mode.barSurface.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
             Rectangle().fill(mode.hairline).frame(height: 1)
         }
     }
 
-    private func statusChip(_ filter: TerminalHubIndex.StatusFilter) -> some View {
+    var newTerminalButton: some View {
+        Button(action: actions.newTerminal) {
+            SeIconView(icon: .plus, size: 17, stroke: 1.9, color: palette.onAccent)
+                .frame(width: 40, height: 40)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+        .disabled(!index.canCreate)
+        .opacity(index.canCreate ? 1 : 0.4)
+        .accessibilityLabel(Text(hubText("New terminal")))
+    }
+
+    func statusChip(_ filter: TerminalHubIndex.StatusFilter) -> some View {
         let on = query.status == filter
         let value = index.count(filter, in: query.segment)
         let isNeedsYou = filter == .needsYou
@@ -1016,13 +1045,13 @@ struct TerminalHubView<Header: View>: View {
                 Capsule(style: .continuous)
                     .strokeBorder(border, lineWidth: 1)
             }
-            .contentShape(Capsule(style: .continuous))
+            .seHitTarget()
         }
         .buttonStyle(SePressable())
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    private var groupMenu: some View {
+    var groupMenu: some View {
         let selected = index.groupOptions.first(where: { $0.id == query.groupID })
         return Menu {
             Button {
@@ -1066,7 +1095,7 @@ struct TerminalHubView<Header: View>: View {
                 Capsule(style: .continuous)
                     .strokeBorder(selected == nil ? mode.insetStroke : palette.accent.opacity(0.45), lineWidth: 1)
             }
-            .contentShape(Capsule(style: .continuous))
+            .seHitTarget()
         }
         .accessibilityLabel(Text(hubText("Group filter")))
         .accessibilityValue(Text(verbatim: selected?.name ?? hubText("All groups")))
@@ -1088,25 +1117,28 @@ struct TerminalHubView<Header: View>: View {
             .submitLabel(.search)
             .focused($searchFocused)
             if !query.text.isEmpty {
-                Button {
-                    query.text = ""
-                } label: {
-                    SeIconView(icon: .close, size: 12, stroke: 1.7, color: palette.inkSecondary)
-                        .frame(width: 28, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SePressable())
-                .accessibilityLabel(Text(hubText("Clear search")))
+                clearSearchButton
             }
         }
         .padding(.leading, 12)
-        .padding(.trailing, query.text.isEmpty ? 12 : 4)
+        .padding(.trailing, query.text.isEmpty ? 12 : 0)
         .frame(height: 40)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(searchFocused ? palette.accent.opacity(0.6) : mode.insetStroke, lineWidth: 1)
         }
+    }
+
+    var clearSearchButton: some View {
+        Button {
+            query.text = ""
+        } label: {
+            SeIconView(icon: .close, size: 12, stroke: 1.7, color: palette.inkSecondary)
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+        .accessibilityLabel(Text(hubText("Clear search")))
     }
 
     // MARK: - Formatting & Expansion Helpers
@@ -1191,7 +1223,7 @@ struct AgentSignalIndicator: View {
 
     private var accessibilityText: String {
         switch signal {
-        case .needsYou: "Needs You"
+        case .needsYou: TerminalHubIndex.StatusFilter.needsYou.title
         case .working: "Working"
         case .doneUnread: "Done"
         case .idle: "Idle"

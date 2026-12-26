@@ -640,7 +640,7 @@ struct DesktopVirtualKeyboardView: View {
                         .fill(Color.clear)
                         .frame(width: 44, height: 2.5)
                 }
-                .frame(minWidth: 72, minHeight: 40)
+                .frame(minWidth: 72, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -668,7 +668,7 @@ struct DesktopVirtualKeyboardView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(palette.ink.opacity(0.85))
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
