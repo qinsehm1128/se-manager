@@ -183,6 +183,7 @@ actor DesktopAudioPlaybackEngine {
     private(set) var state: State = .idle
     private var pullTimer: DispatchSourceTimer?
     private let frameIntervalNs: UInt64 = 20_000_000
+    private var resumeAfterMs: Double = 0
 
     init() {
         // Formats are created once; the converter is rebuilt per epoch so a
@@ -278,8 +279,22 @@ actor DesktopAudioPlaybackEngine {
     }
 
     private func pullOnce() async {
-        guard let player, engine != nil else { return }
+        guard let player, let engine else { return }
         let nowMs = DesktopSocket.nowMs()
+        // Dictation, a call or a headphone change stops the engine, and playing
+        // a node on a stopped engine raises an exception.
+        if !engine.isRunning {
+            guard nowMs >= resumeAfterMs else { return }
+            do {
+                try engine.start()
+                player.play()
+                state = .running
+            } catch {
+                resumeAfterMs = nowMs + 500
+                state = .failed(code: "AUDIO_SESSION_DENIED")
+                return
+            }
+        }
         switch buffer.pull(nowMs: nowMs) {
         case .packet(let packet):
             if let pcm = decode(packet) {
