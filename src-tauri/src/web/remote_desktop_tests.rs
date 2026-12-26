@@ -964,6 +964,88 @@ async fn clipboard_round_trip_and_host_changes_push_sync() {
     server.abort();
 }
 
+/// Host clipboard whose current content may be marked private.
+#[derive(Clone)]
+struct PrivateClipboard {
+    inner: MockClipboard,
+    private: Arc<std::sync::atomic::AtomicBool>,
+    sync_reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl screen::Clipboard for PrivateClipboard {
+    fn read_text(&self) -> Result<String, screen::ScreenError> {
+        self.inner.read_text()
+    }
+
+    fn write_text(&self, text: &str) -> Result<(), screen::ScreenError> {
+        self.inner.write_text(text)
+    }
+
+    fn change_count(&self) -> Result<Option<i64>, screen::ScreenError> {
+        self.inner.change_count()
+    }
+
+    fn read_text_for_sync(&self) -> Result<String, screen::ScreenError> {
+        self.sync_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.private.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(screen::ScreenError::InputFailed("private".into()));
+        }
+        self.read_text()
+    }
+}
+
+/// Private content is never pushed and is looked at once per change. It does
+/// not stop later changes from syncing, and an explicit request still works.
+#[tokio::test]
+async fn private_clipboard_is_skipped_once_and_sync_continues() {
+    use std::sync::atomic::Ordering;
+    if !screen::supported() {
+        eprintln!("skipping: desktop capture is unavailable in this test session");
+        return;
+    }
+    let Some(display) = first_display().await else {
+        eprintln!("skipping: this host has no display");
+        return;
+    };
+    let (authority, paired) = paired_control_authority(&["screen.view", "screen.control"]).await;
+    let (addr, server) = serve_stream_app(authority, DesktopService::for_tests(true, true)).await;
+    let mock = PrivateClipboard {
+        inner: MockClipboard::new("host-initial"),
+        private: Arc::default(),
+        sync_reads: Arc::default(),
+    };
+    set_test_clipboard(Box::new(mock.clone()));
+    set_test_capture(fake_capture());
+    let mut socket = connect_stream(addr, &paired.device_token).await;
+    start_stream(&mut socket, &display, 320).await;
+    write_json(&mut socket, json!({"type":"clipboard_get"})).await;
+    assert_eq!(
+        next_clipboard_sync(&mut socket).await.as_deref(),
+        Some("host-initial")
+    );
+
+    mock.private.store(true, Ordering::SeqCst);
+    mock.inner.set("password");
+    // Long enough for at least two polls of the same change.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(mock.sync_reads.load(Ordering::SeqCst), 1);
+    write_json(&mut socket, json!({"type":"clipboard_get"})).await;
+    assert_eq!(
+        next_clipboard_sync(&mut socket).await.as_deref(),
+        Some("password"),
+        "an explicit request is not filtered"
+    );
+
+    mock.private.store(false, Ordering::SeqCst);
+    mock.inner.set("public");
+    assert_eq!(
+        next_clipboard_sync(&mut socket).await.as_deref(),
+        Some("public")
+    );
+    server.abort();
+}
+
 /// A payload above 256 KiB is rejected before it reaches the host clipboard.
 #[tokio::test]
 async fn clipboard_oversized_payload_is_rejected() {

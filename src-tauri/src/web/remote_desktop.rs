@@ -2190,11 +2190,13 @@ async fn run_with_io<S, R, E>(
                 let change_count = match clipboard.change_count() {
                     Ok(value) => value,
                     Err(error) => {
-                        log::debug!(
-                            "operation=desktop_clipboard_change_count stable_code={}",
+                        // This platform has no clipboard to follow.
+                        log::info!(
+                            "operation=desktop_clipboard_sync stable_code={}",
                             error.code()
                         );
-                        None
+                        clipboard_active = false;
+                        continue;
                     }
                 };
                 if change_count.is_some() && change_count == last_clipboard_change {
@@ -2480,9 +2482,9 @@ async fn run_with_io<S, R, E>(
                             Ok(displays) if !displays.iter().any(|d|d.id==display) => Err("DISPLAY_NOT_FOUND"),
                             Ok(displays) => {
                                 drop_controller(&mut input,&mut control_active,&service,id);
-                            clipboard_active=false;
-                            last_clipboard=None;
-                            last_clipboard_change=None;
+                                clipboard_active=false;
+                                last_clipboard=None;
+                                last_clipboard_change=None;
                                 stop_stream(&mut stream,&service,id,"OK");
                                 frame_fence.update(!visible || host_blocks_capture(host), true);
                                 record_desktop_loss_permille(0);
@@ -2735,7 +2737,7 @@ async fn run_with_io<S, R, E>(
                                 }
                             }
                         }
-                let result=inject(msg,&stream,&mut input,&authority,p,caps.input_v2);
+                        let result=inject(msg,&stream,&mut input,&authority,p,caps.input_v2);
                         if result.is_ok() && !control_active {
                             control_active=true;
                             clipboard_active=true;
@@ -2911,7 +2913,11 @@ fn inject(
             if coordinate.is_some() && button_display.is_none() {
                 return Err("INVALID_REQUEST");
             }
-            controller.button_v2(display, button, down, coordinate, modifiers)
+            if input_v2 {
+                controller.button_v2(display, button, down, coordinate, modifiers)
+            } else {
+                controller.button(display, button, down)
+            }
         }
         ClientMessage::Click {
             display: d,
@@ -2924,7 +2930,11 @@ fn inject(
             if u.is_some() != v.is_some() {
                 return Err("INVALID_REQUEST");
             }
-            controller.click_v2(display, button, count, u.zip(v), modifiers)
+            if input_v2 {
+                controller.click_v2(display, button, count, u.zip(v), modifiers)
+            } else {
+                controller.click(display, &button, count)
+            }
         }
         ClientMessage::Scroll {
             display: d,
@@ -2933,18 +2943,14 @@ fn inject(
             unit,
             modifiers,
         } if &d == display => {
-            if unit.is_some() || modifiers != Modifiers::default() {
-                controller.scroll_v2(display, dx, dy, unit == Some(ScrollUnit::Pixel), modifiers)
-            } else {
-                controller.scroll(display, dx, dy)
-            }
+            controller.scroll_v2(display, dx, dy, unit == Some(ScrollUnit::Pixel), modifiers)
         }
         ClientMessage::Key {
             code,
             down,
             modifiers,
             physical,
-        } => controller.key_with_physical(display, &code, down, modifiers, physical),
+        } => controller.key(display, &code, down, modifiers, physical),
         ClientMessage::Modifiers { modifiers } => controller.set_modifiers(display, modifiers),
         ClientMessage::Text { text } => controller.text(display, &text),
         _ => return Err("INVALID_REQUEST"),

@@ -202,19 +202,7 @@ impl Clipboard for SystemClipboard {
     fn read_text(&self) -> Result<String, ScreenError> {
         #[cfg(target_os = "macos")]
         {
-            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-            let pasteboard = NSPasteboard::generalPasteboard();
-            // SAFETY: NSPasteboardTypeString is an immutable framework constant.
-            let Some(text) = pasteboard.stringForType(unsafe { NSPasteboardTypeString }) else {
-                return Err(ScreenError::InputFailed(
-                    "clipboard text unavailable".into(),
-                ));
-            };
-            let text = text.to_string();
-            if !clipboard_payload_within_limit(&text) {
-                return Err(ScreenError::InputFailed("clipboard text too large".into()));
-            }
-            Ok(text)
+            read_text_from_pasteboard(&objc2_app_kit::NSPasteboard::generalPasteboard())
         }
         #[cfg(not(target_os = "macos"))]
         {
