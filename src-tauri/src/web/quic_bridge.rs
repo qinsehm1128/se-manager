@@ -1193,6 +1193,7 @@ impl StreamCtx {
         *self.desktop_input.write() = Some(tx);
     }
 
+    #[cfg(test)]
     fn clear_desktop_input(&self) {
         *self.desktop_input.write() = None;
     }
@@ -2427,6 +2428,37 @@ async fn handle_ws_bridge(
     pump_ws_quic(send, recv, ws_stream, ctx, input_rx, activity).await
 }
 
+/// Pointer datagram route of one desktop stream. A stream that ends after the
+/// phone already opened its replacement must not remove the replacement's route.
+struct DesktopInputLease {
+    ctx: Arc<StreamCtx>,
+    own: mpsc::WeakSender<Bytes>,
+}
+
+impl DesktopInputLease {
+    fn install(ctx: &Arc<StreamCtx>, tx: mpsc::Sender<Bytes>) -> Self {
+        let own = tx.downgrade();
+        ctx.install_desktop_input(tx);
+        Self {
+            ctx: Arc::clone(ctx),
+            own,
+        }
+    }
+}
+
+impl Drop for DesktopInputLease {
+    fn drop(&mut self) {
+        let mut current = self.ctx.desktop_input.write();
+        let owned = self
+            .own
+            .upgrade()
+            .is_some_and(|own| current.as_ref().is_some_and(|tx| tx.same_channel(&own)));
+        if owned {
+            *current = None;
+        }
+    }
+}
+
 async fn handle_desktop_bridge(
     mut send: SendStream,
     recv: RecvStream,
@@ -2436,14 +2468,13 @@ async fn handle_desktop_bridge(
     // (lowest, matching IDR uni-streams) so reliable video frames never starve
     // `Control`/`HttpRpc` (20) or `Acp`/`Terminal` (10).
     let (tx, rx) = mpsc::channel::<Bytes>(256);
-    ctx.install_desktop_input(tx);
-    let result = if let Some(service) = ctx.direct_desktop.clone() {
+    let _input = DesktopInputLease::install(&ctx, tx);
+    if let Some(service) = ctx.direct_desktop.clone() {
         let Some(session) = ctx.auth.wait(Duration::from_secs(15)).await else {
             let payload = ControlClosePayload::new("AUTH_FAILED", "unauthenticated");
             if let Ok(frame) = Frame::close_json(&payload) {
                 let _ = write_frame(&mut send, &frame).await;
             }
-            ctx.clear_desktop_input();
             return Err("channel opened before authentication".to_string());
         };
         let principal = match ctx
@@ -2460,12 +2491,10 @@ async fn handle_desktop_bridge(
                 if let Ok(frame) = Frame::close_json(&payload) {
                     let _ = write_frame(&mut send, &frame).await;
                 }
-                ctx.clear_desktop_input();
                 return Err(format!("desktop auth rejected: {}", error.code()));
             }
         };
         let Some(carrier) = DesktopCarrierContext::new(&ctx, &session) else {
-            ctx.clear_desktop_input();
             return Err("desktop carrier unavailable".to_string());
         };
         match super::remote_desktop::spawn_in_process_session(
@@ -2501,9 +2530,25 @@ async fn handle_desktop_bridge(
             Some(rx),
         )
         .await
-    };
-    ctx.clear_desktop_input();
-    result
+    }
+}
+
+/// Time the last messages of an ended session get to reach the phone.
+const SESSION_END_FLUSH: Duration = Duration::from_secs(2);
+
+/// Runs one stream write, giving up once the session behind `session` ended
+/// and the phone still does not read.
+async fn write_while_open(
+    session: &mpsc::Sender<axum::extract::ws::Message>,
+    write: impl Future<Output = Result<(), WireError>>,
+) -> bool {
+    tokio::select! {
+        result = write => result.is_ok(),
+        () = async {
+            session.closed().await;
+            tokio::time::sleep(SESSION_END_FLUSH).await;
+        } => false,
+    }
 }
 
 /// Zero-loopback QUIC ↔ `remote_desktop` pump over in-process `mpsc` channels.
@@ -2536,6 +2581,7 @@ async fn pump_desktop_direct_quic(
     // super-clean windows; direct paths always prefer datagrams.
     let mut relay_gate = RelayDatagramGate::default();
     let mut next_observation_at = Instant::now();
+    let mut heartbeat_nonce = 0u64;
     info!(
         target: "se_manager::web::quic_bridge",
         delta_route = if ctx.delta_datagrams_enabled(&relay_gate) { "datagram" } else { "reliable" },
@@ -2561,12 +2607,20 @@ async fn pump_desktop_direct_quic(
                     }
                     FrameType::Ping => {
                         if let Some(nonce) = frame.ping_nonce() {
-                            if write_frame(&mut send, &Frame::pong(nonce)).await.is_err() {
+                            if !write_while_open(&bridge.inbound_tx, write_frame(&mut send, &Frame::pong(nonce))).await {
                                 break;
                             }
                         }
+                        if bridge.inbound_tx.send(AxumMessage::Pong(Bytes::new())).await.is_err() {
+                            break;
+                        }
                     }
-                    FrameType::Pong => {}
+                    // Tells the session that the phone itself is still there.
+                    FrameType::Pong => {
+                        if bridge.inbound_tx.send(AxumMessage::Pong(Bytes::new())).await.is_err() {
+                            break;
+                        }
+                    }
                     FrameType::Close => {
                         let _ = bridge.inbound_tx.send(AxumMessage::Close(None)).await;
                         break;
@@ -2577,7 +2631,7 @@ async fn pump_desktop_direct_quic(
                 let Some(message) = message else { break };
                 match message {
                     AxumMessage::Text(text) => {
-                        if forward_ws_text(&mut send, text.as_str(), forwarded).await.is_err() {
+                        if !write_while_open(&bridge.inbound_tx, forward_ws_text(&mut send, text.as_str(), forwarded)).await {
                             break;
                         }
                     }
@@ -2648,7 +2702,7 @@ async fn pump_desktop_direct_quic(
                                         if request_repair {
                                             let _ = bridge
                                                 .inbound_tx
-                                                .send(AxumMessage::Text(r#"{"type":"recover"}"#.into()))
+                                                .send(AxumMessage::Text(super::remote_desktop::RECOVER_REQUEST.into()))
                                                 .await;
                                         }
                                         if skip {
@@ -2667,14 +2721,20 @@ async fn pump_desktop_direct_quic(
                                         );
                                     }
                                 }
-                                if write_frame(&mut send, &Frame::binary(binary.to_vec())).await.is_err() {
+                                if !write_while_open(&bridge.inbound_tx, write_frame(&mut send, &Frame::binary(binary.to_vec()))).await {
                                     break;
                                 }
                             }
                         }
                     }
-                    AxumMessage::Ping(payload) => {
-                        let _ = bridge.inbound_tx.send(AxumMessage::Pong(payload)).await;
+                    // The phone answers, not this bridge: a local reply would
+                    // keep a session alive long after the phone is gone.
+                    AxumMessage::Ping(_) => {
+                        heartbeat_nonce = heartbeat_nonce.wrapping_add(1);
+                        let ping = Frame::ping(heartbeat_nonce.to_be_bytes());
+                        if !write_while_open(&bridge.inbound_tx, write_frame(&mut send, &ping)).await {
+                            break;
+                        }
                     }
                     AxumMessage::Pong(_) => {}
                     AxumMessage::Close(_) => break,
@@ -2682,7 +2742,7 @@ async fn pump_desktop_direct_quic(
             }
             fallback = fallback_rx.recv() => {
                 if let Some(payload) = fallback {
-                    if write_frame(&mut send, &Frame::binary(payload.to_vec())).await.is_err() {
+                    if !write_while_open(&bridge.inbound_tx, write_frame(&mut send, &Frame::binary(payload.to_vec()))).await {
                         break;
                     }
                 }
@@ -2915,7 +2975,7 @@ async fn pump_ws_quic(
                                             let (skip, request_repair) = backlog.decide_delta(now);
                                             if request_repair {
                                                 let _ = ws_stream
-                                                    .send(Message::Text(r#"{"type":"recover"}"#.into()))
+                                                    .send(Message::Text(super::remote_desktop::RECOVER_REQUEST.into()))
                                                     .await;
                                             }
                                             if skip {
@@ -3995,6 +4055,48 @@ mod tests {
             resolve_local_http_addr("[::]:55662".parse().unwrap()),
             "[::1]:55662".parse::<SocketAddr>().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn an_ending_desktop_stream_keeps_its_replacements_pointer_route() {
+        let authority = Arc::new(RemoteAccessAuthority::desktop_memory());
+        let (handle, shutdown_tx, _dir) = start_test_host(authority.clone(), Router::new()).await;
+        let (_endpoint, conn) = connect_client(&handle).await;
+        let ctx = Arc::new(StreamCtx {
+            http_addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+            app: Router::new(),
+            authority,
+            auth: AuthState::default(),
+            conn: conn.clone(),
+            datagram_sink: DatagramSink::Relay {
+                conn: conn.clone(),
+                client_id: 1,
+                limits: RelayDatagramLimits::default(),
+            },
+            peer: conn.remote_address(),
+            desktop_input: RwLock::new(None),
+            path_stats: RwLock::new(PathStats::relay()),
+            desktop_rtt: RwLock::default(),
+            desktop_video: DesktopVideoNegotiation::default(),
+            direct_desktop: None,
+        });
+        let (old_tx, mut old_rx) = mpsc::channel(1);
+        let old = DesktopInputLease::install(&ctx, old_tx);
+        let (new_tx, mut new_rx) = mpsc::channel(1);
+        let new = DesktopInputLease::install(&ctx, new_tx);
+        assert!(
+            old_rx.recv().await.is_none(),
+            "the old stream is told to end"
+        );
+
+        drop(old);
+        let route = ctx.desktop_input_tx().expect("the new route survives");
+        route.try_send(Bytes::from_static(b"pointer")).unwrap();
+        assert_eq!(new_rx.recv().await.unwrap(), Bytes::from_static(b"pointer"));
+        drop(route);
+        drop(new);
+        assert!(ctx.desktop_input_tx().is_none());
+        shutdown_tx.send(true).expect("server is still running");
     }
 
     #[tokio::test]
@@ -5978,6 +6080,21 @@ mod tests {
             .expect("fecModes array");
         assert!(fec_modes.iter().any(|v| v == "rsV2"));
         assert_eq!(reply_json["capabilities"]["relayVideoDatagram"], true);
+
+        // The session's heartbeat reaches the phone instead of being answered here.
+        let ping = timeout(Duration::from_secs(20), async {
+            loop {
+                let frame = read_frame_for(&mut desk_recv, se_transport::ChannelKind::Desktop)
+                    .await
+                    .expect("desktop frame");
+                if frame.frame_type == FrameType::Ping {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .expect("heartbeat timeout");
+        assert!(ping.ping_nonce().is_some());
 
         let _ = write_frame(
             &mut desk_send,

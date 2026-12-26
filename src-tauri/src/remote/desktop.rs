@@ -160,6 +160,8 @@ pub struct DesktopService {
     store: Option<Arc<TunnelConfigStore>>,
     state: Mutex<State>,
     stop: broadcast::Sender<()>,
+    /// `(viewer id, device id)` of every session that just authenticated.
+    sessions: broadcast::Sender<(u64, String)>,
     #[cfg(desktop)]
     activity: tokio::sync::watch::Sender<bool>,
     sink: Box<dyn Fn(DesktopState) + Send + Sync>,
@@ -292,6 +294,7 @@ impl DesktopService {
         sink: impl Fn(DesktopState) + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (stop, _) = broadcast::channel(16);
+        let (sessions, _) = broadcast::channel(16);
         Arc::new(Self {
             store,
             state: Mutex::new(State {
@@ -308,6 +311,7 @@ impl DesktopService {
                 controllers: BTreeSet::new(),
             }),
             stop,
+            sessions,
             #[cfg(desktop)]
             activity: tokio::sync::watch::channel(false).0,
             sink: Box::new(sink),
@@ -476,6 +480,17 @@ impl DesktopService {
 
     pub fn subscribe_stop(&self) -> broadcast::Receiver<()> {
         self.stop.subscribe()
+    }
+
+    pub(crate) fn subscribe_sessions(&self) -> broadcast::Receiver<(u64, String)> {
+        self.sessions.subscribe()
+    }
+
+    /// Lets older sessions of the same device check whether they are still alive.
+    pub(crate) fn announce_session(&self, id: u64, device_id: &str) {
+        if self.sessions.send((id, device_id.to_owned())).is_err() {
+            log::debug!("operation=desktop_session_announce stable_code=NO_SUBSCRIBERS");
+        }
     }
 
     fn persist(&self, view: bool, control: bool, opt_ins: DesktopOptIns) -> Result<(), String> {

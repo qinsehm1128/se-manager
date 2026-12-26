@@ -46,6 +46,16 @@ use crate::{
 };
 
 const VIDEO_QUEUE: usize = 4;
+/// Slots video never takes, so a congested link delays control messages and
+/// heartbeats instead of ending the session.
+const CONTROL_RESERVE: usize = 32;
+const HEARTBEAT: Duration = Duration::from_secs(10);
+/// Unanswered heartbeats after which the client counts as lost (~50 s).
+const MAX_UNANSWERED_HEARTBEATS: u32 = 4;
+/// Time an older session gets to answer once its device opens a new one.
+const SUPERSEDED_PROBE: Duration = Duration::from_secs(5);
+/// Picture repair the transport asks for on the client's behalf.
+pub(crate) const RECOVER_REQUEST: &str = r#"{"type":"recover","fromSeq":0}"#;
 static NEXT_VIEWER: AtomicU64 = AtomicU64::new(1);
 
 /// Live desktop loss rate in permille (0..=1000), updated from client `stats`
@@ -1426,10 +1436,24 @@ impl FrameFence {
     }
 }
 
+/// Whether the queue is below the share video may use.
+fn has_video_room(tx: &mpsc::Sender<Outbound>) -> bool {
+    tx.max_capacity() - tx.capacity() < VIDEO_QUEUE
+}
+
 fn send_json(tx: &mpsc::Sender<Outbound>, value: Value) -> bool {
     tx.try_send(Outbound::Plain(Message::Text(value.to_string().into())))
         .is_ok()
 }
+/// A full queue already proves traffic is pending; only a closed one ends the
+/// session.
+fn send_heartbeat(tx: &mpsc::Sender<Outbound>) -> bool {
+    !matches!(
+        tx.try_send(Outbound::Plain(Message::Ping(vec![].into()))),
+        Err(mpsc::error::TrySendError::Closed(_))
+    )
+}
+
 fn send_error(tx: &mpsc::Sender<Outbound>, code: &'static str) -> bool {
     send_json(tx, error_body(code, None, true))
 }
@@ -1505,6 +1529,10 @@ fn send_frame(
     epoch: u64,
     recover: impl FnOnce(bool),
 ) -> bool {
+    if !tx.is_closed() && !has_video_room(tx) {
+        recover(dropped_packet_is_repair(&bytes));
+        return true;
+    }
     match tx.try_send(Outbound::Video {
         message: Message::Binary(bytes.into()),
         epoch,
@@ -1821,7 +1849,8 @@ async fn run_with_io<S, R, E>(
     }
     let mut stops = service.subscribe_stop();
     let mut devices = authority.subscribe_devices();
-    let (tx, mut rx) = mpsc::channel(VIDEO_QUEUE);
+    let mut sessions = service.subscribe_sessions();
+    let (tx, mut rx) = mpsc::channel(VIDEO_QUEUE + CONTROL_RESERVE);
     let (close_tx, mut close_rx) = oneshot::channel::<DesktopClose>();
     let frame_fence = Arc::new(FrameFence::default());
     let writer_fence = Arc::clone(&frame_fence);
@@ -1872,8 +1901,13 @@ async fn run_with_io<S, R, E>(
     let mut last_control = service.control_enabled();
     let mut pump = tokio::time::interval(Duration::from_millis(15));
     pump.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+    let mut heartbeat = tokio::time::interval(HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
+    let mut unanswered_heartbeats = 0u32;
+    let mut last_inbound = tokio::time::Instant::now();
+    let mut hidden_since: Option<tokio::time::Instant> = None;
+    let mut end_reason = "transport_ended";
     let clipboard = clipboard_backend();
     let mut clipboard_active = false;
     let mut last_clipboard: Option<u64> = None;
@@ -1910,12 +1944,15 @@ async fn run_with_io<S, R, E>(
     {
         disconnect.cancel_pending();
     }
+    if let Some(p) = &principal {
+        service.announce_session(id, p.device_id());
+    }
     loop {
         let media_notify = stream.as_ref().map(|live| live.receiver.ready_notify());
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => { close = cancellation_close(&authority,principal.as_ref(),control_active); break; }
-            _ = stops.recv() => { close = DesktopClose::failure(AccessFailure::new(if service.view_enabled(){"DESKTOP_STOPPED"}else{"DESKTOP_DISABLED"},"screen.view")); break; }
+            _ = cancel.cancelled() => { end_reason = "cancelled"; close = cancellation_close(&authority,principal.as_ref(),control_active); break; }
+            _ = stops.recv() => { end_reason = "host_stopped"; close = DesktopClose::failure(AccessFailure::new(if service.view_enabled(){"DESKTOP_STOPPED"}else{"DESKTOP_DISABLED"},"screen.view")); break; }
             _ = &mut auth_deadline, if principal.is_none() => { close = DesktopClose::failure(AccessFailure::new("UNAUTHORIZED","screen.view")); break; }
             _ = async {
                 if let Some(notify) = &media_notify {
@@ -1979,8 +2016,20 @@ async fn run_with_io<S, R, E>(
                     if stop_session { break; }
                 }
             }
-            _ = heartbeat.tick() => {
-                if tx.try_send(Outbound::Plain(Message::Ping(vec![].into()))).is_err() { break; }
+            started = sessions.recv() => {
+                let superseded = match started {
+                    Ok((other, device)) => other != id
+                        && principal.as_ref().is_some_and(|p| p.device_id() == device),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                // A live session answers and stays; one left behind by a
+                // network switch or a suspended app ends within the window.
+                if superseded {
+                    if !send_heartbeat(&tx) { break; }
+                    unanswered_heartbeats = MAX_UNANSWERED_HEARTBEATS;
+                    heartbeat.reset_after(SUPERSEDED_PROBE);
+                }
             }
             changed = devices.changed() => {
                 if changed.is_err() { break; }
@@ -2067,12 +2116,12 @@ async fn run_with_io<S, R, E>(
                         last_control = enabled;
                         if !send_json(&tx,json!({"type":"control_state","enabled":enabled,"active":input.is_some()})) {break}
                     }
-                    if caps.host_state && host_revision_sent != Some(host.revision) && tx.capacity() > 0 {
+                    if caps.host_state && host_revision_sent != Some(host.revision) && has_video_room(&tx) {
                         let mut event = serde_json::to_value(host).expect("host state serializes");
                         event["type"] = json!("host_state");
                         if send_json(&tx,event) { host_revision_sent = Some(host.revision); }
                     }
-                    if caps.path_stats && now >= next_path && tx.capacity() > 0 {
+                    if caps.path_stats && now >= next_path && has_video_room(&tx) {
                         next_path = now + Duration::from_secs(1);
                         let mut stats = carrier.as_ref().and_then(DesktopCarrierContext::path_observation)
                             .map(|sample| serde_json::to_value(sample).expect("path observation serializes"))
@@ -2093,7 +2142,7 @@ async fn run_with_io<S, R, E>(
                     if !service.view_enabled() { close=DesktopClose::failure(AccessFailure::new("DESKTOP_DISABLED","screen.view")); break; }
                     if !visible || host_blocks_capture(host) || restore.is_some() { continue; }
                     // Skip sampling under pressure; no cursor backlog can consume the video queue.
-                    if caps.reliable_cursor() && now >= next_cursor && tx.capacity() == VIDEO_QUEUE {
+                    if caps.reliable_cursor() && now >= next_cursor && tx.capacity() == tx.max_capacity() {
                         next_cursor = now + Duration::from_millis(screen::cursor::RELIABLE_INTERVAL_MS as u64);
                         if let Some(sample) = screen::cursor::sample(&live.display) {
                             live.cursor_seq = live.cursor_seq.wrapping_add(1);
@@ -2125,7 +2174,7 @@ async fn run_with_io<S, R, E>(
                         let (epoch, status) = live.session.audio_status();
                         if matches!(status, AudioStatus::Active | AudioStatus::Unavailable)
                             && audio_notice != Some((epoch, status))
-                            && tx.capacity() > 0
+                            && has_video_room(&tx)
                         {
                             let enabled = status == AudioStatus::Active;
                             let code = (!enabled).then_some("AUDIO_UNAVAILABLE");
@@ -2234,6 +2283,10 @@ async fn run_with_io<S, R, E>(
                 }
             }
             message = source.next() => {
+                if matches!(message, Some(Ok(_))) {
+                    unanswered_heartbeats = 0;
+                    last_inbound = tokio::time::Instant::now();
+                }
                 let text = match message {
                     Some(Ok(Message::Text(text))) => text,
                     Some(Ok(Message::Binary(bytes))) => match decode_binary_json_frame(&bytes) {
@@ -2246,8 +2299,8 @@ async fn run_with_io<S, R, E>(
                     },
                     Some(Ok(Message::Ping(bytes))) => { if tx.try_send(Outbound::Plain(Message::Pong(bytes))).is_err(){break} continue },
                     Some(Ok(Message::Pong(_))) => continue,
-                    Some(Ok(Message::Close(_))) => break,
-                    None | Some(Err(_)) => { unexpected_disconnect = true; break; }
+                    Some(Ok(Message::Close(_))) => { end_reason = "client_closed"; break; }
+                    None | Some(Err(_)) => { end_reason = "read_failed"; unexpected_disconnect = true; break; }
                 };
                 if text.len() > screen::MAX_CLIPBOARD_BYTES + 16 * 1024 && !(negotiated && caps.clipboard_image) {
                     // Match the legacy transport ceiling: it terminated the
@@ -2267,6 +2320,7 @@ async fn run_with_io<S, R, E>(
                             Ok(p) => {
                                 ticket.bind_device(p.device_id());
                                 if authority.require_scope(&p, "screen.control").is_ok() { disconnect.cancel_pending(); }
+                                service.announce_session(id, p.device_id());
                                 principal=Some(p);
                             }
                             Err(e) => { close=DesktopClose::failure(AccessFailure::new(e.code(),"screen.view")); break; }
@@ -2333,6 +2387,8 @@ async fn run_with_io<S, R, E>(
                         if !caps.visibility_pause { Err("INVALID_REQUEST") }
                         else {
                             visible = requested;
+                            hidden_since = (!visible)
+                                .then(|| hidden_since.unwrap_or_else(tokio::time::Instant::now));
                             let woke = if visible && service.is_native() {
                                 tokio::task::spawn_blocking(|| {
                                     host_state::wake_display_if_needed("visibility_resume")
@@ -2716,7 +2772,7 @@ async fn run_with_io<S, R, E>(
                             }
                         }
                     }
-                    ClientMessage::Stop => { close=DesktopClose::stopped(); break; }
+                    ClientMessage::Stop => { end_reason = "client_stopped"; close=DesktopClose::stopped(); break; }
                     msg => {
                         if stream.is_some()
                             && service.is_native()
@@ -2754,8 +2810,27 @@ async fn run_with_io<S, R, E>(
                 };
                 if let Err(e)=result {if !send_access_error(&tx,AccessFailure::new(e,if is_input{"screen.control"}else{"screen.view"})){break}}
             }
+            // Last on purpose: anything already received is handled first and
+            // counts as an answer, even after the loop was busy for a while.
+            _ = heartbeat.tick() => {
+                if unanswered_heartbeats >= MAX_UNANSWERED_HEARTBEATS {
+                    end_reason = "client_lost";
+                    unexpected_disconnect = true;
+                    close.code = 1001;
+                    close.reason = "client lost";
+                    break;
+                }
+                unanswered_heartbeats += 1;
+                if !send_heartbeat(&tx) { break; }
+            }
         }
     }
+    log::info!(
+        "operation=desktop_session_end reason={end_reason} close_code={} hidden_ms={} idle_ms={}",
+        close.code,
+        hidden_since.map_or(0, |since| since.elapsed().as_millis()),
+        last_inbound.elapsed().as_millis()
+    );
     // Lease lifecycle: this viewer's virtual display ends with its session.
     frame_fence.update(true, false);
     let _ = tokio::task::spawn_blocking(move || drop(owner)).await;
@@ -3023,6 +3098,10 @@ fn decode_binary_json_frame(bytes: &[u8]) -> Result<String, &'static str> {
 #[cfg(test)]
 #[path = "remote_desktop_shutdown_tests.rs"]
 mod shutdown_tests;
+
+#[cfg(test)]
+#[path = "remote_desktop_liveness_tests.rs"]
+mod liveness_tests;
 
 #[cfg(test)]
 #[path = "remote_desktop_tests.rs"]
