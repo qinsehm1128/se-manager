@@ -1050,6 +1050,38 @@ async fn private_clipboard_is_skipped_once_and_sync_continues() {
     server.abort();
 }
 
+/// Taking control starts from the current clipboard; only later copies are
+/// sent, and never the device's own text.
+#[test]
+fn clipboard_follow_sends_only_copies_made_after_control_began() {
+    let mock = MockClipboard::new("copied before control");
+    let mut follow = ClipboardFollow::default();
+    assert_eq!(follow.poll(&mock), None, "not controlling");
+    follow.begin(&mock);
+    assert_eq!(follow.poll(&mock), None, "earlier content stays on the Mac");
+
+    mock.set("copied while controlling");
+    follow.begin(&mock);
+    assert_eq!(
+        follow.poll(&mock).as_deref(),
+        Some("copied while controlling")
+    );
+    assert_eq!(follow.poll(&mock), None);
+
+    screen::Clipboard::write_text(&mock, "from the phone").unwrap();
+    follow.known(
+        "from the phone",
+        screen::Clipboard::change_count(&mock).unwrap(),
+    );
+    assert_eq!(follow.poll(&mock), None, "no echo");
+
+    follow.stop();
+    mock.set("copied while not controlling");
+    assert_eq!(follow.poll(&mock), None);
+    follow.begin(&mock);
+    assert_eq!(follow.poll(&mock), None);
+}
+
 /// A payload above 256 KiB is rejected before it reaches the host clipboard.
 #[tokio::test]
 async fn clipboard_oversized_payload_is_rejected() {

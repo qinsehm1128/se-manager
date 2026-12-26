@@ -1637,6 +1637,92 @@ fn rebind_controller(input: &mut Option<InputController>) {
     }
 }
 
+/// Follows the host clipboard while a device controls this Mac.
+#[derive(Default)]
+struct ClipboardFollow {
+    active: bool,
+    text: Option<u64>,
+    change: Option<i64>,
+}
+
+impl ClipboardFollow {
+    /// Starts from what is on the clipboard now. Taking control must not
+    /// replace the device's own clipboard with something copied here earlier.
+    fn begin(&mut self, clipboard: &dyn screen::Clipboard) {
+        if self.active {
+            return;
+        }
+        self.active = true;
+        self.change = clipboard.change_count().ok().flatten();
+        if self.change.is_none() {
+            self.text = clipboard
+                .read_text_for_sync()
+                .ok()
+                .map(|text| screen::clipboard_fingerprint(&text));
+        }
+    }
+
+    /// The device already has `text`, so the next poll must not echo it.
+    fn known(&mut self, text: &str, change: Option<i64>) {
+        self.active = true;
+        self.text = Some(screen::clipboard_fingerprint(text));
+        self.change = change;
+    }
+
+    fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Text copied on this Mac since the last look.
+    fn poll(&mut self, clipboard: &dyn screen::Clipboard) -> Option<String> {
+        if !self.active {
+            return None;
+        }
+        let change = match clipboard.change_count() {
+            Ok(change) => change,
+            Err(error) => {
+                // This platform has no clipboard to follow.
+                log::info!(
+                    "operation=desktop_clipboard_sync stable_code={}",
+                    error.code()
+                );
+                self.stop();
+                return None;
+            }
+        };
+        if change.is_some() {
+            if change == self.change {
+                return None;
+            }
+            self.change = change;
+        }
+        match clipboard.read_text_for_sync() {
+            Ok(text) if screen::clipboard_payload_within_limit(&text) => {
+                let fingerprint = screen::clipboard_fingerprint(&text);
+                if change.is_none() && self.text == Some(fingerprint) {
+                    return None;
+                }
+                self.text = Some(fingerprint);
+                log::debug!("operation=desktop_clipboard_sync stable_code=OK");
+                Some(text)
+            }
+            Ok(_) => {
+                // Oversized host clipboard: never forward it.
+                log::debug!("operation=desktop_clipboard_sync stable_code=TOO_LARGE");
+                None
+            }
+            Err(error) => {
+                // One unreadable copy must not end synchronization.
+                log::warn!(
+                    "operation=desktop_clipboard_sync stable_code={}",
+                    error.code()
+                );
+                None
+            }
+        }
+    }
+}
+
 fn send_clipboard_sync(tx: &mpsc::Sender<Outbound>, text: &str) -> bool {
     match serde_json::to_value(ServerMessage::ClipboardSync {
         text: text.to_owned(),
@@ -1909,9 +1995,7 @@ async fn run_with_io<S, R, E>(
     let mut hidden_since: Option<tokio::time::Instant> = None;
     let mut end_reason = "transport_ended";
     let clipboard = clipboard_backend();
-    let mut clipboard_active = false;
-    let mut last_clipboard: Option<u64> = None;
-    let mut last_clipboard_change: Option<i64> = None;
+    let mut clipboard_follow = ClipboardFollow::default();
     let mut clipboard_tick = tokio::time::interval(Duration::from_secs(1));
     clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     clipboard_tick.tick().await;
@@ -2055,9 +2139,7 @@ async fn run_with_io<S, R, E>(
                         if was_active && negotiated {
                             let _ = send_json(&tx, json!({"type":"control_state","enabled":service.control_enabled(),"active":false}));
                         }
-                        clipboard_active = false;
-                        last_clipboard = None;
-                        last_clipboard_change = None;
+                        clipboard_follow.stop();
                         disconnect.cancel_pending();
                     }
                     host = updated;
@@ -2108,9 +2190,7 @@ async fn run_with_io<S, R, E>(
                     if !enabled {
                         input = None;
                         control_active = false;
-                        clipboard_active = false;
-                        last_clipboard = None;
-                        last_clipboard_change = None;
+                        clipboard_follow.stop();
                     }
                     if enabled != last_control {
                         last_control = enabled;
@@ -2224,62 +2304,15 @@ async fn run_with_io<S, R, E>(
                 }
             }
             _ = clipboard_tick.tick() => {
-                if !clipboard_active || host_state::snapshot().blocks_frames() { continue; }
-                let Some(p) = &principal else {
-                    clipboard_active = false;
-                    continue;
-                };
+                if !clipboard_follow.active || host_state::snapshot().blocks_frames() { continue; }
                 if !service.control_enabled()
-                    || authority.require_scope(p, "screen.control").is_err()
+                    || !principal.as_ref().is_some_and(|p| authority.require_scope(p, "screen.control").is_ok())
                 {
-                    clipboard_active = false;
-                    last_clipboard = None;
+                    clipboard_follow.stop();
                     continue;
                 }
-                let change_count = match clipboard.change_count() {
-                    Ok(value) => value,
-                    Err(error) => {
-                        // This platform has no clipboard to follow.
-                        log::info!(
-                            "operation=desktop_clipboard_sync stable_code={}",
-                            error.code()
-                        );
-                        clipboard_active = false;
-                        continue;
-                    }
-                };
-                if change_count.is_some() && change_count == last_clipboard_change {
-                    continue;
-                }
-                if change_count.is_some() {
-                    last_clipboard_change = change_count;
-                }
-                match clipboard.read_text_for_sync() {
-                    Ok(text) if screen::clipboard_payload_within_limit(&text) => {
-                        let fingerprint = screen::clipboard_fingerprint(&text);
-                        if change_count.is_some() || last_clipboard != Some(fingerprint) {
-                            last_clipboard = Some(fingerprint);
-                            log::debug!(
-                                "operation=desktop_clipboard_sync stable_code=OK"
-                            );
-                            if !send_clipboard_sync(&tx, &text) { break; }
-                        }
-                    }
-                    Ok(_) => {
-                        // Oversized host clipboard: never forward it.
-                        log::debug!(
-                            "desktop_clipboard_skipped stable_code=TOO_LARGE",
-
-                        );
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "desktop_clipboard_read_failed stable_code={}",
-                            error.code()
-                        );
-                        // A transient pasteboard failure must not permanently
-                        // disable automatic synchronization.
-                    }
+                if let Some(text) = clipboard_follow.poll(&*clipboard) {
+                    if !send_clipboard_sync(&tx, &text) { break; }
                 }
             }
             message = source.next() => {
@@ -2538,9 +2571,7 @@ async fn run_with_io<S, R, E>(
                             Ok(displays) if !displays.iter().any(|d|d.id==display) => Err("DISPLAY_NOT_FOUND"),
                             Ok(displays) => {
                                 drop_controller(&mut input,&mut control_active,&service,id);
-                                clipboard_active=false;
-                                last_clipboard=None;
-                                last_clipboard_change=None;
+                                clipboard_follow.stop();
                                 stop_stream(&mut stream,&service,id,"OK");
                                 frame_fence.update(!visible || host_blocks_capture(host), true);
                                 record_desktop_loss_permille(0);
@@ -2685,10 +2716,7 @@ async fn run_with_io<S, R, E>(
                         } else {
                             match clipboard.write_text(&text) {
                                 Ok(()) => {
-                                    clipboard_active=true;
-                                    // Suppress the echo the next poll would see.
-                                    last_clipboard=Some(screen::clipboard_fingerprint(&text));
-                                    last_clipboard_change = clipboard.change_count().ok().flatten();
+                                    clipboard_follow.known(&text, clipboard.change_count().ok().flatten());
                                     log::info!(
                                         "operation=desktop_clipboard_set stable_code=OK"
                                     );
@@ -2705,11 +2733,12 @@ async fn run_with_io<S, R, E>(
                         }
                     }
                     ClientMessage::ClipboardGet => {
-                        clipboard_active=true;
+                        clipboard_follow.begin(&*clipboard);
+                        // Counted before reading: a copy in between is sent again, not lost.
+                        let change = clipboard.change_count().ok().flatten();
                         match clipboard.read_text() {
                             Ok(text) if screen::clipboard_payload_within_limit(&text) => {
-                                last_clipboard=Some(screen::clipboard_fingerprint(&text));
-                                last_clipboard_change = clipboard.change_count().ok().flatten();
+                                clipboard_follow.known(&text, change);
                                 log::info!(
                                     "operation=desktop_clipboard_get stable_code=OK"
                                 );
@@ -2728,7 +2757,6 @@ async fn run_with_io<S, R, E>(
                                     "desktop_clipboard_get stable_code={}",
                                     error.code()
                                 );
-                                clipboard_active=false;
                                 Err(error.code())
                             }
                         }
@@ -2796,7 +2824,7 @@ async fn run_with_io<S, R, E>(
                         let result=inject(msg,&stream,&mut input,&authority,p,caps.input_v2);
                         if result.is_ok() && !control_active {
                             control_active=true;
-                            clipboard_active=true;
+                            clipboard_follow.begin(&*clipboard);
                             service.controller_active(id);
                             lock_proof = service.disconnect_lock_proof();
                             disconnect.controller_connected(id,p.device_id());
