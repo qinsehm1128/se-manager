@@ -346,6 +346,21 @@ describe('updater-store', () => {
       expect(useUpdaterStore.getState().error).toBe('tauri install failed')
     })
 
+    it('stays installing after success and releases the buttons after a failure', async () => {
+      useUpdaterStore.setState({ downloaded: true, error: null, isInstalling: false })
+
+      await useUpdaterStore.getState().installAndRestart()
+      expect(useUpdaterStore.getState().isInstalling).toBe(true)
+
+      vi.mocked(tauriUpdaterApi.installAndRestart).mockResolvedValue({
+        success: false,
+        error: 'relaunch failed',
+        code: 'INSTALL_FAILED'
+      })
+      await useUpdaterStore.getState().installAndRestart()
+      expect(useUpdaterStore.getState().isInstalling).toBe(false)
+    })
+
     it('asks for a forced install only from forceInstallAndRestart', async () => {
       useUpdaterStore.setState({ downloaded: true, error: null })
       vi.mocked(tauriUpdaterApi.installAndRestart).mockResolvedValue({
@@ -430,6 +445,47 @@ describe('updater-store', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    it('drops a failed update plan once the backend settles it', async () => {
+      vi.useFakeTimers()
+      try {
+        const failed = { schemaVersion: 1, targetVersion: '0.20.0', status: 'failed' }
+        vi.mocked(tauriUpdaterApi.getUpdaterState).mockResolvedValue({
+          success: true,
+          data: { ...INITIAL_UPDATER_STATE, pendingUpdatePlan: failed as never }
+        })
+        vi.mocked(tauriUpdaterApi.getAutoUpdateEnabled).mockResolvedValue({
+          success: true,
+          data: false
+        })
+        vi.mocked(tauriUpdatePlanApi.loadPendingUpdatePlan).mockResolvedValue({
+          success: true,
+          data: null
+        })
+
+        await useUpdaterStore.getState().initializeUpdater({ autoCheck: false })
+        expect(useUpdaterStore.getState().pendingUpdatePlan?.status).toBe('failed')
+
+        await vi.advanceTimersByTimeAsync(PENDING_PLAN_REFRESH_MS)
+        expect(useUpdaterStore.getState().pendingUpdatePlan).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('re-reads the saved plan when the user checks again', async () => {
+      useUpdaterStore.setState({
+        pendingUpdatePlan: { schemaVersion: 1, status: 'deferred' } as never
+      })
+      vi.mocked(tauriUpdatePlanApi.loadPendingUpdatePlan).mockResolvedValue({
+        success: true,
+        data: null
+      })
+
+      await useUpdaterStore.getState().checkForUpdates()
+
+      expect(useUpdaterStore.getState().pendingUpdatePlan).toBeNull()
     })
 
     it('does not poll a deferred or absent update plan', async () => {
