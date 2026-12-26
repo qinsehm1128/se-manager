@@ -122,6 +122,10 @@ fn api_routes(provenance: IngressProvenance) -> Router<AppState> {
         RemoteRouteClass::RemoteAttachment,
     ))
     .merge(classified_routes(
+        super::desktop_files_api::routes(),
+        RemoteRouteClass::RemoteDesktopFiles,
+    ))
+    .merge(classified_routes(
         Router::<AppState>::new()
             .route("/remote/desktop/info", get(super::remote_desktop::info))
             .route(

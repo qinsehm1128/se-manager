@@ -319,6 +319,7 @@ Conventions: `confirm=none` (read or harmless), `grant` (install-time grant is e
 | se.remote.syncChatHistory | remote_sync_chat_history `commands.rs:5128` | W | project | grant | OPEN | pushes desktop chat history into the project file; **long-running** |
 | se.remote.syncMcpRegistry | remote_sync_mcp_registry `commands.rs:5157` | W | project | grant | OPEN-REDACTED | in registry document (may hold env/header secrets) → `mcp-servers.json`; never echo |
 | se.remote.loadMcpRegistry | remote_load_mcp_registry `commands.rs:5185` | R | project | none | OPEN-REDACTED | out raw registry document; strip env/header values |
+| se.remote.desktopFiles.receive | POST/GET/PUT/DELETE `/remote/desktop/files` (`web/desktop_files_api.rs`) | W | profile | grant | OPEN | paired `screen.control` only; creates resumable upload, streams raw PUT chunks into Downloads, completes with collision-safe filename; stable errors include `CONTROL_DISABLED`, `UPLOAD_NOT_FOUND`, `OFFSET_MISMATCH`, `DOWNLOADS_DENIED`, `DISK_FULL`; never returns paths or logs names |
 
 ---
 
