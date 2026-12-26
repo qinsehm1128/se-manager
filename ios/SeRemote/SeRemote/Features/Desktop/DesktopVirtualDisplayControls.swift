@@ -59,7 +59,7 @@ struct DesktopVirtualDisplayControls: View {
                 .accessibilityIdentifier("desktop.virtualDisplay.\(mode.rawValue)")
             }
             Toggle(isOn: $moveWindows) {
-                Text("把窗口移到虚拟屏").font(SeNocturneType.font(13))
+                Text("把窗口移到虚拟屏").font(SeNocturneType.font(13)).foregroundStyle(palette.ink)
             }
             .toggleStyle(.switch)
             .disabled(!enabled)

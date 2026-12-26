@@ -363,6 +363,7 @@ struct DesktopFeatureView: View {
     private var fullscreenPage: some View {
         DesktopFullscreenPage(
             expanded: $stripExpanded,
+            controlling: acceptsInput,
             showsShortcuts: acceptsInput && shortcutBarEnabled && !keyboardVisible,
             onInput: send,
             onLandscapeChange: fullscreenRotated
@@ -373,14 +374,14 @@ struct DesktopFeatureView: View {
             HStack(spacing: 4) {
                 fullscreenButton("chevron.backward", label: String(localized: "My Macs"),
                                  id: "desktop.fullscreen.back", action: leave)
-                DesktopControlSwitchView(model: controlSwitchModel, onRequest: requestControl, onRetry: retryRemoteControl)
-                    .background { Capsule().fill(theme.sheetSurface.opacity(0.9)).padding(.vertical, 4) }
-                DesktopDisplayMenu(socket: socket).background { fullscreenButtonFill }
                 Spacer(minLength: 0)
                 fullscreenButton("arrow.down.right.and.arrow.up.left", label: String(localized: "退出全屏"),
                                  id: "desktop.fullscreen.exitTop", action: exitFullscreen)
             }
         } tools: {
+            // Not in the top bar: there they would cover the Mac's menu bar.
+            DesktopControlSwitchView(model: controlSwitchModel, onRequest: requestControl, onRetry: retryRemoteControl)
+            DesktopDisplayMenu(socket: socket)
             deckKeyboardControl(fullscreen: true)
             ForEach(DesktopDeckTool.allCases.filter { $0 != .more && ($0 != .dictation || offersDictation) }) { deckTool($0) }
             deckIconButton(
@@ -1029,10 +1030,10 @@ struct DesktopFeatureView: View {
                         }
                         .disabled(!allowsView)
                     }
-                    moreAction(String(localized: "同步剪贴板到电脑"), systemImage: "arrow.up.doc.on.clipboard",
+                    moreAction(String(localized: "同步剪贴板到电脑"), systemImage: "arrow.up.doc",
                                id: "pushClipboard") { Task { await socket.sendPhoneClipboard() } }
                         .disabled(!acceptsInput)
-                    moreAction(String(localized: "拉取电脑剪贴板"), systemImage: "arrow.down.doc.on.clipboard",
+                    moreAction(String(localized: "拉取电脑剪贴板"), systemImage: "arrow.down.doc",
                                id: "pullClipboard") { socket.requestClipboard() }
                         .disabled(!acceptsInput)
                     moreDivider
@@ -1123,7 +1124,7 @@ struct DesktopFeatureView: View {
     }
 
     private func moreToggle(_ title: String, id: String, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) { Text(title).font(SeNocturneType.font(13)) }
+        Toggle(isOn: isOn) { Text(title).font(SeNocturneType.font(13)).foregroundStyle(palette.ink) }
             .toggleStyle(.switch)
             .frame(minHeight: SeSpace.hitTarget)
             .accessibilityIdentifier(id)

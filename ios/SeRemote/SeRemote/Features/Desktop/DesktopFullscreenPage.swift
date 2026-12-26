@@ -6,6 +6,7 @@ import UIKit
 /// so both show the same canvas and offer the same tools.
 struct DesktopFullscreenPage<Stage: View, Bar: View, Tools: View, Pad: View, Keyboard: View>: View {
     @Binding var expanded: Bool
+    let controlling: Bool
     let showsShortcuts: Bool
     let onInput: (DesktopInputMessage) -> Void
     let onLandscapeChange: (Bool) -> Void
@@ -55,8 +56,14 @@ struct DesktopFullscreenPage<Stage: View, Bar: View, Tools: View, Pad: View, Key
         let center = dragStart == nil ? DesktopFloatingBallLayout.snappedCenter(for: proposed, in: size) : proposed
         let trailing = DesktopFloatingBallLayout.isTrailing(center, in: size)
         return ZStack {
-            // Opposite the ball, so neither covers the other.
+            // Opposite the ball, so neither covers the other. The open strip spans
+            // the width, and the pad would take its touches; it is hidden rather
+            // than removed, because removing it releases a locked drag.
             trackpad()
+                .opacity(expanded ? 0 : 1)
+                .allowsHitTesting(!expanded)
+                .disabled(expanded)
+                .accessibilityHidden(expanded)
                 .padding(8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trailing ? .bottomLeading : .bottomTrailing)
             if expanded {
@@ -79,6 +86,7 @@ struct DesktopFullscreenPage<Stage: View, Bar: View, Tools: View, Pad: View, Key
         Button { expanded = true } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(controlling ? palette.accent : palette.ink)
                 .frame(width: DesktopFloatingBallLayout.diameter, height: DesktopFloatingBallLayout.diameter)
                 .background(theme.sheetSurface.opacity(0.8), in: Circle())
                 .overlay(Circle().strokeBorder(palette.stroke, lineWidth: 1))
@@ -86,6 +94,7 @@ struct DesktopFullscreenPage<Stage: View, Bar: View, Tools: View, Pad: View, Key
         }
         .buttonStyle(SePressable(scale: 0.94))
         .accessibilityLabel(Text("Remote control menu"))
+        .accessibilityValue(Text(controlling ? String(localized: "控制") : String(localized: "观看")))
         .accessibilityIdentifier("desktop.fullscreen.ball")
     }
 
