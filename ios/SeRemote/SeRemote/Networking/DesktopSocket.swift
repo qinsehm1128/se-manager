@@ -7,6 +7,48 @@ nonisolated enum DesktopConnectionState: Equatable, Sendable {
     case idle, connecting, streaming, reconnecting, paused, revoked
 }
 
+nonisolated enum DesktopRecovery {
+    enum Event: String { case path, foreground, replaced, offline }
+    enum Phase: String { case stopped, offline, backoff, metadata, quic, webSocket, auth, starting, streaming }
+    enum Action { case keep, park, probe, restart }
+
+    static func action(_ event: Event, phase: Phase, valid: Bool) -> Action {
+        guard phase != .stopped else { return .keep }
+        if event == .offline {
+            // A momentary radio gap is not proof a live QUIC stream died.
+            return phase == .streaming || phase == .offline ? .keep : .park
+        }
+        if event == .replaced || !valid { return .restart }
+        return phase == .streaming ? .probe : .restart
+    }
+
+    static func probeFailed(_ result: TransportLiveness, inbound: Bool) -> Bool {
+        result.isDead || (result == .unknown && !inbound)
+    }
+
+    static let budget: Duration = .seconds(12)
+    static func handshakeSeconds(elapsed: TimeInterval) -> TimeInterval {
+        max(0, min(10, Double(budget.components.seconds) - elapsed))
+    }
+
+    static func backoff(_ retry: Int, jitter: Double) -> Duration {
+        let ceiling = 1 << min(2, max(1, retry) - 1)
+        return .seconds(Double(ceiling) * (0.75 + 0.25 * jitter))
+    }
+
+    static func keepPicture(newStream: Bool, sameDisplay: Bool) -> Bool {
+        newStream && sameDisplay
+    }
+
+    static func failure(code: String, capability: String?) -> HostError {
+        switch code {
+        case "UNAUTHORIZED", "AUTH_FAILED": .rePairingRequired("")
+        case "CLOSED": .network(String(localized: "Desktop connection interrupted."))
+        default: HostError.accessFailure(code: code, capability: capability) ?? .ipc("", code)
+        }
+    }
+}
+
 /// Ordered meta acknowledgments fence frames from earlier display subscriptions.
 /// In particular A→B→A must not accept the old A's in-flight sequence as the new stream.
 nonisolated struct DesktopDisplayFence {
@@ -247,7 +289,21 @@ final class DesktopSocket {
     @ObservationIgnored private var frameConfiguration: Task<Void, Never>?
     @ObservationIgnored private var frameGeneration = 0
     @ObservationIgnored private var connectionTask: Task<Void, Never>?
+    @ObservationIgnored private var deadlineTask: Task<Void, Never>?
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private var probeNonce: UInt64?
+    @ObservationIgnored private var receivedDuringProbe = false
+    @ObservationIgnored private var phase = DesktopRecovery.Phase.stopped
+    @ObservationIgnored private var attemptStarted = ContinuousClock.now
+    @ObservationIgnored private var recoveryStarted: ContinuousClock.Instant?
+    @ObservationIgnored private var retryCount = 0
+    @ObservationIgnored private var networkAvailable = true
+    @ObservationIgnored private var pendingCheck: DesktopRecovery.Event?
+    @ObservationIgnored private var preferWebSocketOnce = false
+    @ObservationIgnored private var lastInputDrop: ContinuousClock.Instant?
+    @ObservationIgnored private var renderedDisplay: String?
     @ObservationIgnored private var sendTask: Task<Void, Never>?
+    @ObservationIgnored private var closingReleases: [String]?
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var pointerTask: Task<Void, Never>?
     @ObservationIgnored private var statsTask: Task<Void, Never>?
@@ -262,6 +318,11 @@ final class DesktopSocket {
     @ObservationIgnored private var legacyHeld = DesktopModifiers()
     var keyboard = DesktopVirtualKeyboardState() {
         didSet {
+            if state == .reconnecting, keyboard.hasAnyActive {
+                keyboard.resetAll()
+                noteDroppedInput()
+                return
+            }
             guard oldValue.activeModifiers != keyboard.activeModifiers, controlActive else { return }
             if capabilities?.inputV2 == true {
                 sendModifiers()
@@ -294,7 +355,6 @@ final class DesktopSocket {
     @ObservationIgnored private var isOnQuic = false
     private var pairedUnlockPin: String?
     private var directChannelPin: String?
-    @ObservationIgnored private var quicReceiveTask: Task<Void, Error>?
     @ObservationIgnored private var datagramObserver: UUID?
     @ObservationIgnored private var mediaObserver: UUID?
     @ObservationIgnored private let cursorTracker = DesktopCursorTracker()
@@ -303,20 +363,14 @@ final class DesktopSocket {
 
     func configure(http: HostHTTP) { self.http = http }
 
-    /// Hand the desktop channel a live QUIC transport. A nil or not-ready
-    /// transport keeps the WebSocket path. A runtime transport loss is handled
-    /// by the QUIC receive loop (which triggers the normal reconnect), so this
-    /// never force-reopens a closing socket.
+    /// Detach observers from the carrier that registered them, not its successor.
     func attachQuic(_ transport: SeQuicTransport?) {
-        quic = transport
-        if transport == nil || transport?.isReady != true {
-            if isOnQuic || quicReceiveTask != nil {
-                disposeQuicChannel()
-                if !visible, state != .revoked {
-                    state = .idle
-                }
+        if quic !== transport || transport?.isReady != true {
+            if isOnQuic || phase == .quic || (quic != nil && phase == .metadata) {
+                revalidate(.replaced)
             }
         }
+        quic = transport
     }
 
     /// Whether an owner has asked this socket to stream. `close()` clears it,
@@ -332,6 +386,7 @@ final class DesktopSocket {
     // Deterministic, host-free state for screenshotting the real session
     // layout. Compiled out of release builds; never used by production code.
     @ObservationIgnored var onPreviewInput: (([String: Any]) -> Void)?
+    @ObservationIgnored var onPreviewNetworkEvent: ((String) -> Void)?
     func setPreviewFrame(_ preview: DesktopRenderedFrame?) {
         activeCodec = .jpeg
         publish(frame: preview)
@@ -365,6 +420,7 @@ final class DesktopSocket {
     }
 
     private func publish(frame: DesktopRenderedFrame?) {
+        renderedDisplay = frame == nil ? nil : selectedDisplay
         // Clear semantics must also empty the direct sink surfaces, otherwise a
         // stale video frame could outlive `socket.frame == nil` on the canvas.
         if frame == nil { DesktopFrameSinkRegistry.shared.deliver(.clear) }
@@ -402,13 +458,14 @@ final class DesktopSocket {
             return true
         }
         let size = frame.size
-        let firstFrame = self.frame == nil
+        let firstFrame = self.frame == nil || state == .reconnecting
         let resolutionChanged = frameSize != size
         guard firstFrame || resolutionChanged else { return false }
         // Only the shape is new; keep the newest sample buffer so a late
         // SwiftUI pass still sees the real frame for the empty-state check.
         self.frame = frame
         self.frameSize = size
+        image = nil
         imageUpdatedAt = Date()
         // `image` stays nil for video (JPEG-only contract).
         return true
@@ -452,6 +509,7 @@ final class DesktopSocket {
                         self.enqueue(DesktopSocket.recoveryMessage(recovery))
                     } else if let frame = update.frame {
                         self.deliver(frame: frame, sequence: update.sequence)
+                        self.didReceivePicture()
                         self.state = .streaming
                     }
                 }
@@ -467,6 +525,7 @@ final class DesktopSocket {
             await previous?.value
             let preview = await worker.configure(generation: token, display: display, newStream: newStream)
             guard let self, self.frameGeneration == token, display != nil else { return }
+            if DesktopRecovery.keepPicture(newStream: newStream, sameDisplay: self.renderedDisplay == display) { return }
             self.publish(frame: preview.map { .image($0) })
         }
     }
@@ -479,6 +538,7 @@ final class DesktopSocket {
     /// travels into the sink so no canvas (or late SwiftUI pass) can ever show
     /// an older frame over a newer one.
     private func deliver(frame: DesktopRenderedFrame, sequence: UInt64? = nil) {
+        renderedDisplay = selectedDisplay
         latestRenderedFrame = frame
         switch frame {
         case .sampleBuffer(let sampleBuffer, let size):
@@ -500,21 +560,158 @@ final class DesktopSocket {
         // A freshly opened stream renders; an owner that hides it later calls
         // setVisible(false), which leaves this flag untouched.
         if !isVisible { setVisible(true) }
-        guard connectionTask == nil else { return }
-        generation += 1
-        let epoch = generation
-        connectionTask = Task { [weak self] in
-            guard let self else { return }
-            await self.run(epoch: epoch)
-            if self.generation == epoch { self.connectionTask = nil }
+        if let event = pendingCheck {
+            pendingCheck = nil
+            if connectionTask != nil { revalidate(event); return }
+        }
+        guard connectionTask == nil, networkAvailable else {
+            if !networkAvailable, connectionTask == nil { phase = .offline; state = .reconnecting }
+            return
+        }
+        launchAttempt(reason: "open")
+    }
+
+    func networkChanged(available: Bool) {
+        networkAvailable = available
+        revalidate(available ? .path : .offline)
+    }
+
+    func endpointChanged() {
+        // A path race can finish after a retry already dialled the old origin.
+        // A live carrier was checked separately and need not move just for HTTP.
+        guard phase != .streaming else { return }
+        revalidate(.path)
+    }
+
+    private func revalidate(_ event: DesktopRecovery.Event) {
+        guard visible, state != .revoked, phase != .stopped else { return }
+        let valid = isOnQuic
+            ? quic?.isReady == true && quicStream?.isClosed == false && quic === http?.quicTransport
+            : socket?.state == .running
+        switch DesktopRecovery.action(event, phase: phase, valid: valid) {
+        case .keep: break
+        case .park, .restart:
+            reconnect(reason: event.rawValue, immediate: true)
+        case .probe:
+            guard isVisible, !backgrounded else { pendingCheck = event; return }
+            probeDesktop()
         }
     }
 
-    func close() {
-        clearControlIntent(reason: "socket_closed")
-        visible = false
-        setVisible(false)
+    /// Probe the desktop stream itself. A control RPC or busy PTY on the same
+    /// QUIC group cannot establish that this stream still reaches its bridge.
+    private func probeDesktop() {
+        probeTask?.cancel()
+        receivedDuringProbe = false
+        let nonce = UInt64.random(in: .min ... .max)
+        probeNonce = nonce
+        let epoch = generation
+        let timeout = Duration.seconds(4)
+        if let stream = quicStream {
+            stream.sendPing(nonce) { [weak self] in
+                Task { @MainActor in self?.finishProbe(.dead, nonce: nonce, epoch: epoch) }
+            }
+        }
+        probeTask = Task { [weak self, socket] in
+            let result: TransportLiveness
+            if let socket {
+                result = await WebSocketLiveness.probe(socket, timeout: timeout)
+            } else {
+                try? await Task.sleep(for: timeout)
+                result = .unknown
+            }
+            guard !Task.isCancelled else { return }
+            self?.finishProbe(result, nonce: nonce, epoch: epoch)
+        }
+    }
+
+    private func finishProbe(_ result: TransportLiveness, nonce: UInt64, epoch: Int) {
+        guard generation == epoch, probeNonce == nonce else { return }
+        probeNonce = nil
+        probeTask?.cancel()
+        probeTask = nil
+        guard DesktopRecovery.probeFailed(result, inbound: receivedDuringProbe) else { return }
+        preferWebSocketOnce = isOnQuic
+        reconnect(reason: result.isDead ? "probe_failed" : "probe_timeout", immediate: true)
+    }
+
+    private func launchAttempt(reason: String, delay: Duration = .zero) {
+        generation += 1
+        let epoch = generation
+        state = recoveryStarted == nil && frame == nil ? .connecting : .reconnecting
+        phase = delay == .zero ? .metadata : .backoff
+        connectionTask = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard let self, !Task.isCancelled, self.generation == epoch else { return }
+            defer { if self.generation == epoch { self.connectionTask = nil } }
+            guard self.isVisible, !self.backgrounded else { return }
+            if let started = self.recoveryStarted { self.logEvent("desktop_retry", reason, since: started) }
+            self.phase = .metadata
+            self.attemptStarted = .now
+            // A structured race waits for the losing task. Supersede its epoch
+            // instead, even if a system callback has not unwound on the old path.
+            let deadline = self.attemptStarted.advanced(by: DesktopRecovery.budget)
+            self.deadlineTask = Task { [weak self] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard let self, self.generation == epoch else { return }
+                self.preferWebSocketOnce = self.quic != nil && self.socket == nil
+                self.reconnect(reason: "deadline", immediate: false)
+            }
+            await self.run(epoch: epoch)
+        }
+    }
+
+    private func reconnect(reason: String, immediate: Bool) {
+        guard visible, state != .revoked else { return }
+        if socket?.closeCode == .policyViolation { publishRevocation(); return }
+        if phase != .backoff && phase != .offline { logEvent("desktop_disconnect", reason, since: attemptStarted) }
+        if recoveryStarted == nil { recoveryStarted = .now }
         disconnect()
+        state = .reconnecting
+        guard networkAvailable, isVisible, !backgrounded else { phase = .offline; return }
+        if !immediate { retryCount += 1 }
+        let delay = immediate ? Duration.zero : DesktopRecovery.backoff(retryCount, jitter: .random(in: 0...1))
+        launchAttempt(reason: reason, delay: delay)
+    }
+
+    private func didReceivePicture() {
+        if phase != .streaming { markConnected() }
+        if let started = recoveryStarted {
+            logEvent("desktop_recovered", "frame", since: started)
+            recoveryStarted = nil
+        }
+    }
+
+    private func markConnected() {
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        phase = .streaming
+        retryCount = 0
+    }
+
+    private func logEvent(_ operation: String, _ reason: String, since: ContinuousClock.Instant) {
+        let elapsed = since.duration(to: .now).components
+        let milliseconds = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+        HostLog.session.info("\(operation, privacy: .public) reason=\(reason, privacy: .public) phase=\(self.phase.rawValue, privacy: .public) elapsed_ms=\(milliseconds, privacy: .public)")
+        #if DEBUG
+        onPreviewNetworkEvent?(operation)
+        #endif
+    }
+
+    private func noteDroppedInput() {
+        guard state == .reconnecting else { return }
+        if let lastInputDrop, lastInputDrop.duration(to: .now) < .seconds(1) { return }
+        lastInputDrop = .now
+        logEvent("desktop_input_dropped", "reconnecting", since: recoveryStarted ?? attemptStarted)
+    }
+
+    func close() {
+        if connectionTask != nil { logEvent("desktop_disconnect", "closed", since: attemptStarted) }
+        visible = false
+        disconnect()
+        clearControlIntent(reason: "socket_closed")
+        setVisible(false)
+        publish(frame: nil)
         if state != .revoked { state = .idle }
     }
 
@@ -578,10 +775,11 @@ final class DesktopSocket {
     @ObservationIgnored private var resumedSinceStreamStart = false
 
     func revoke() {
-        clearControlIntent(reason: "socket_revoked")
+        if connectionTask != nil { logEvent("desktop_disconnect", "revoked", since: attemptStarted) }
         visible = false
-        setVisible(false)
         disconnect()
+        clearControlIntent(reason: "socket_revoked")
+        setVisible(false)
         state = .revoked
         publish(frame: nil)
         displays = []
@@ -589,7 +787,13 @@ final class DesktopSocket {
 
     func handleLifecycle(isBackground: Bool) {
         backgrounded = isBackground
-        guard isBackground else { return }
+        guard isBackground else {
+            if isVisible { revalidate(.foreground) }
+            return
+        }
+        if visible, isVisible || authenticated { pendingCheck = .foreground }
+        probeTask?.cancel()
+        probeNonce = nil
         // The workspace owns foreground visibility. Keeping this channel also
         // avoids a new handshake if the app returns to the Mac list.
         setVisible(false)
@@ -729,11 +933,12 @@ final class DesktopSocket {
     }
 
     func setControlActive(_ enabled: Bool) {
-        guard enabled != controlActive else { return }
         if !enabled {
-            suspendControl()
+            if desiredControlActive { clearControlIntent(reason: "user_watch") }
+            else { suspendControl() }
             return
         }
+        guard !controlActive else { return }
         controlActive = controlEnabled && state == .streaming
     }
 
@@ -864,7 +1069,11 @@ final class DesktopSocket {
         #if DEBUG
         if let onPreviewInput { onPreviewInput(frame); return }
         #endif
-        enqueue(frame)
+        if closingReleases != nil {
+            if let text = try? jsonText(frame) { closingReleases?.append(text) }
+        } else {
+            enqueue(frame)
+        }
     }
 
     private func sendModifiers() {
@@ -951,7 +1160,7 @@ final class DesktopSocket {
     }
 
     func send(_ message: DesktopInputMessage) {
-        guard controlActive, controlEnabled, state == .streaming else { return }
+        guard controlActive, controlEnabled, state == .streaming else { noteDroppedInput(); return }
         switch message {
         case let .pointer(display, u, v):
             guard display == selectedDisplay else { return }
@@ -1009,16 +1218,28 @@ final class DesktopSocket {
     }
 
     private func disconnect() {
+        if !visible {
+            recoveryStarted = nil
+            retryCount = 0
+            lastInputDrop = nil
+            preferWebSocketOnce = false
+        }
+        pendingCheck = nil
+        phase = .stopped
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        probeTask?.cancel()
+        probeTask = nil
+        probeNonce = nil
         generation += 1
         connectionTask?.cancel()
         connectionTask = nil
-        invalidateTransport()
-    }
-
-    private func invalidateTransport() {
-        // Release any held input state and pause live transport control without
-        // clearing `desiredControlActive`, so a transient reconnect can auto-resume.
+        // The normal send queue has lost its epoch. Collect ONLY releases, in
+        // releaseHeldInput order; never drain pending clicks, text or moves.
+        closingReleases = []
         suspendControl()
+        let releases = closingReleases ?? []
+        closingReleases = nil
         authenticated = false
         streamFeatures = []
         // Every caps-gated fact belongs to the connection that produced it.
@@ -1042,28 +1263,14 @@ final class DesktopSocket {
         heartbeatTask = nil
         statsTask?.cancel()
         statsTask = nil
-        quicReceiveTask?.cancel()
-        quicReceiveTask = nil
-        quicStream?.close()
-        quicStream = nil
-        isOnQuic = false
-        directChannelPin = nil
-        if let datagramObserver {
-            quic?.removeObserver(datagramObserver)
-            self.datagramObserver = nil
+        if !releases.isEmpty {
+            Self.finishReleases(releases, stream: quicStream, socket: socket, session: urlSession)
+            quicStream = nil
+            socket = nil
+            urlSession = nil
         }
-        if let mediaObserver {
-            quic?.removeObserver(mediaObserver)
-            self.mediaObserver = nil
-        }
-        audioRelay.set(nil)
-        cursorTracker.reset()
-        cursorDatagram = nil
-        cursorStateUpdatedAt = nil
-        cursorEpoch = 0
-        audioState = nil
-        audioEpoch = nil
-        virtualDisplayState = nil
+        disposeQuicChannel()
+        gate?.failOpen(CancellationError())
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
         gate = nil
@@ -1071,85 +1278,89 @@ final class DesktopSocket {
         urlSession = nil
     }
 
+    /// Best effort on the OLD carrier only. Never hold up the replacement for
+    /// a lost radio, or let a blocked send keep its session alive indefinitely.
+    private static func finishReleases(_ messages: [String], stream: SeQuicChannelStream?,
+                                       socket: URLSessionWebSocketTask?, session: URLSession?) {
+        func finish() {
+            stream?.close()
+            socket?.cancel(with: .normalClosure, reason: nil)
+            session?.invalidateAndCancel()
+        }
+        let cutoff = Task {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            finish()
+        }
+        Task {
+            defer { cutoff.cancel(); finish() }
+            for text in messages {
+                do {
+                    if let stream { try await stream.sendText(text) }
+                    else { try await socket?.send(.string(text)) }
+                } catch { return }
+            }
+        }
+    }
+
     private func run(epoch: Int) async {
-        var attempt = 0
-        while visible, isVisible, !backgrounded, generation == epoch, !Task.isCancelled {
-            state = attempt == 0 && frame == nil ? .connecting : .reconnecting
-            do {
-                try await connect(epoch: epoch)
-                guard generation == epoch else { return }
-                if isOnQuic {
-                    guard let receiveLoop = quicReceiveTask else { return }
-                    try await receiveLoop.value
-                    return
-                }
-                guard let socket else { return }
+        do {
+            try await connect(epoch: epoch)
+            guard generation == epoch else { return }
+            if let stream = quicStream {
+                try await quicReceiveLoop(stream: stream, epoch: epoch)
+            } else if let socket {
                 while !Task.isCancelled, generation == epoch {
                     let message = try await socket.receive()
                     guard generation == epoch else { return }
+                    receivedDuringProbe = true
                     try await receive(message, epoch: epoch)
                 }
-                return
-            } catch {
-                guard generation == epoch, !Task.isCancelled else { return }
-                if socket?.closeCode == .policyViolation {
-                    gate?.handleClose(.policyViolation)
-                    publishRevocation()
-                    return
-                }
-                if case HostError.deviceRevoked = error { publishRevocation(); return }
-                if (socket?.closeCode == .normalClosure || socket?.closeCode == .goingAway),
-                   let lastServerError {
-                    let desktopIssue = DesktopIssue(code: lastServerError.code, capability: lastServerError.capability)
-                    issue = desktopIssue
-                    if DesktopControlPersistencePolicy.Context.revokesControlIntent(desktopIssue) {
-                        clearControlIntent(reason: "server_close_\(lastServerError.code)")
-                    }
-                    invalidateTransport()
-                    state = .idle
-                    return
-                }
-                if case HostError.rePairingRequired = error {
-                    clearControlIntent(reason: "repairing_required")
-                    issue = DesktopIssue(code: "UNAUTHORIZED")
-                    invalidateTransport()
-                    state = .idle
-                    return
-                }
-                if case HostError.forbidden(let capability) = error {
-                    let desktopIssue = DesktopIssue(code: "FORBIDDEN", capability: capability)
-                    issue = desktopIssue
-                    if DesktopControlPersistencePolicy.Context.revokesControlIntent(desktopIssue) {
-                        clearControlIntent(reason: "forbidden_\(capability)")
-                    }
-                    invalidateTransport()
-                    state = .idle
-                    return
-                }
-                if case HostError.ipc(_, let code) = error {
-                    let desktopIssue = DesktopIssue(code: code)
-                    issue = desktopIssue
-                    if DesktopControlPersistencePolicy.Context.revokesControlIntent(desktopIssue) {
-                        clearControlIntent(reason: "ipc_\(code)")
-                    }
-                    invalidateTransport()
-                    state = .idle
-                    return
-                }
-                invalidateTransport()
-                state = .reconnecting
-                guard isVisible, !backgrounded else { return }
-                attempt += 1
-                try? await Task.sleep(for: .seconds(min(8, 1 << min(attempt - 1, 3))))
+            }
+        } catch {
+            guard generation == epoch, !Task.isCancelled else { return }
+            if socket?.closeCode == .policyViolation { publishRevocation(); return }
+            if case HostError.deviceRevoked = error { publishRevocation(); return }
+            let status = (socket?.response as? HTTPURLResponse)?.statusCode
+            if case HostError.rePairingRequired = error {
+                stopAfterFailure(code: "UNAUTHORIZED")
+            } else if status == 401 || status == 403 {
+                stopAfterFailure(code: status == 401 ? "UNAUTHORIZED" : "FORBIDDEN")
+            } else if case HostError.forbidden(let capability) = error {
+                stopAfterFailure(code: "FORBIDDEN", capability: capability)
+            } else if case HostError.ipc(_, let code) = error {
+                stopAfterFailure(code: code)
+            } else if let lastServerError, isOnQuic || socket?.closeCode == .normalClosure || socket?.closeCode == .goingAway {
+                stopAfterFailure(code: lastServerError.code, capability: lastServerError.capability)
+            } else {
+                reconnect(reason: "transport", immediate: false)
             }
         }
+    }
+
+    private func stopAfterFailure(code: String, capability: String? = nil) {
+        logEvent("desktop_disconnect", "rejected", since: attemptStarted)
+        let failure = DesktopIssue(code: code, capability: capability)
+        issue = failure
+        disconnect()
+        if code == "UNAUTHORIZED" || code == "FORBIDDEN" || DesktopControlPersistencePolicy.Context.revokesControlIntent(failure) {
+            clearControlIntent(reason: "access_denied")
+        }
+        recoveryStarted = nil
+        state = .idle
     }
 
     private func connect(epoch: Int) async throws {
         lastServerError = nil
         streamFeatures = []
         guard let http else { throw HostError.unexpected("Desktop transport is not configured") }
-        let metadata = try await http.desktopInfo()
+        let skipQuic = preferWebSocketOnce
+        preferWebSocketOnce = false
+        // Snapshot both sides of the Origin check for this attempt. A hybrid
+        // route change replaces the shared URL but not its immutable credentials.
+        let origin = http.origin
+        let credentials = HostCredentials(accessURL: origin, bearer: http.credentials.bearer)
+        let client = HostHTTP(origin: origin, credentials: credentials, quic: skipQuic ? nil : quic)
+        let metadata = try await client.desktopInfo()
         guard generation == epoch, !Task.isCancelled, isVisible, !backgrounded else { throw CancellationError() }
         // A JPEG fallback is sticky for this socket's lifetime: reconnect must
         // not re-request h264 just because the old cached info still lists it.
@@ -1181,29 +1392,34 @@ final class DesktopSocket {
         }
         // QUIC first on channel 0x05. An access denial from the server is
         // rethrown; only a transport-level failure falls back to the socket.
-        if let quic, quic.isReady {
+        if !skipQuic, let quic, quic.isReady {
+            phase = .quic
             do {
                 try await connectOverQuic(quic, http: http, display: display, epoch: epoch)
                 return
             } catch let error as HostError {
-                disposeQuicChannel()
                 throw error
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                HostLog.session.info("Desktop QUIC stream unavailable (\(error.localizedDescription, privacy: .public)); falling back to WebSocket")
+                guard generation == epoch, !Task.isCancelled else { throw CancellationError() }
+                logEvent("desktop_fallback", "quic_unavailable", since: attemptStarted)
                 disposeQuicChannel()
             }
         }
-        var components = URLComponents(url: http.origin, resolvingAgainstBaseURL: false)
-        components?.scheme = http.origin.scheme == "https" ? "wss" : "ws"
+        var components = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+        components?.scheme = origin.scheme == "https" ? "wss" : "ws"
         components?.path = "/remote/desktop/stream"
         components?.query = nil
         components?.fragment = nil
         guard let url = components?.url else { throw HostError.unexpected("Invalid desktop WebSocket URL") }
-        var request = URLRequest(url: url, timeoutInterval: HostTunnelSession.handshakeSeconds)
+        phase = .webSocket
+        let elapsed = attemptStarted.duration(to: .now).components
+        let timeout = DesktopRecovery.handshakeSeconds(elapsed: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+        guard timeout > 0 else { throw URLError(.timedOut) }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.assumesHTTP3Capable = false
-        request.setValue(http.credentials.originString, forHTTPHeaderField: "Origin")
+        request.setValue(credentials.originString, forHTTPHeaderField: "Origin")
         let gate = HostWebSocketOpenGate { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == epoch else { return }
@@ -1217,8 +1433,9 @@ final class DesktopSocket {
         self.urlSession = session
         self.socket = socket
         socket.resume()
-        try await gate.waitForOpen()
+        try await gate.waitForOpen(seconds: timeout)
         guard generation == epoch else { throw CancellationError() }
+        phase = .auth
         let id = UUID().uuidString
         try await write(["id": id, "type": "authenticate", "payload": ["token": http.credentials.bearer ?? ""]], to: socket)
         let response = try await Self.authenticationResponse(from: socket)
@@ -1231,6 +1448,7 @@ final class DesktopSocket {
         if let code = object["code"] as? String {
             try throwFailure(code: code, capability: object["capability"] as? String)
         }
+        if object["success"] as? Bool == false { throw HostError.rePairingRequired("") }
         guard object["id"] as? String == id, object["success"] as? Bool == true else {
             throw HostError.network(String(localized: "Desktop connection interrupted."))
         }
@@ -1239,6 +1457,7 @@ final class DesktopSocket {
         await frameConfiguration?.value
         guard generation == epoch else { throw CancellationError() }
         authenticated = true
+        phase = .starting
         // Opt in to the v1 capability contract (if the host advertises it)
         // right after authentication and before the first `start`. The answer
         // is consumed on the receive loop; nothing here waits on it, so the
@@ -1262,14 +1481,15 @@ final class DesktopSocket {
     /// chunks and pointer moves additionally use QUIC datagrams.
     private func connectOverQuic(_ transport: SeQuicTransport, http: HostHTTP, display: String, epoch: Int) async throws {
         let stream = try await transport.openChannel(.desktop)
-        guard generation == epoch else { throw CancellationError() }
+        guard generation == epoch else { stream.close(); throw CancellationError() }
+        phase = .auth
         quicStream = stream
         isOnQuic = true
         directChannelPin = Self.isPinnedDirectCarrier(descriptor: transport.descriptor, candidate: transport.candidateKind)
             ? transport.descriptor.normalizedPin : nil
         // New host desktop stream => sequence numbers restart at 0.
         transport.resetDesktopFrameSequencing()
-        subscribeDatagrams(transport)
+        subscribeDatagrams(transport, epoch: epoch)
         let id = UUID().uuidString
         let auth: [String: Any] = [
             "id": id,
@@ -1284,10 +1504,16 @@ final class DesktopSocket {
                 throw HostError.network(String(localized: "Desktop connection interrupted."))
             }
             guard let frame = try await stream.receiveFrame(timeout: remaining) else { continue }
+            guard generation == epoch else { throw CancellationError() }
+            if frame.type == .close {
+                let object = SeWireJSON.object(from: frame.payload)
+                try throwFailure(code: object?["code"] as? String ?? "CLOSED", capability: object?["capability"] as? String)
+            }
             guard frame.type == .text, let object = SeWireJSON.object(from: frame.payload) else { continue }
             if let code = object["code"] as? String {
                 try throwFailure(code: code, capability: object["capability"] as? String)
             }
+            if object["success"] as? Bool == false { throw HostError.rePairingRequired("") }
             if object["id"] as? String == id, object["success"] as? Bool == true { break }
         }
         guard generation == epoch else { throw CancellationError() }
@@ -1295,14 +1521,11 @@ final class DesktopSocket {
         await frameConfiguration?.value
         guard generation == epoch else { throw CancellationError() }
         authenticated = true
+        phase = .starting
         beginNegotiation(epoch: epoch)
         startStream(display: display)
         applyVisibilityToHost()
         startStats(epoch: epoch)
-        quicReceiveTask = Task { [weak self] in
-            guard let self else { return }
-            try await self.quicReceiveLoop(stream: stream, epoch: epoch)
-        }
         issue = nil
     }
 
@@ -1361,6 +1584,7 @@ final class DesktopSocket {
                 throw HostError.network(String(localized: "Desktop connection interrupted."))
             }
             guard self.quicStream === stream, generation == epoch else { return }
+            if frame.type != .pong { receivedDuringProbe = true }
             switch frame.type {
             case .binary:
                 if frame.payload.count > 0 {
@@ -1376,15 +1600,13 @@ final class DesktopSocket {
                 do { try await stream.sendFrame(.pong, payload: frame.payload) }
                 catch { throw HostError.network(String(localized: "Desktop connection interrupted.")) }
             case .pong:
-                continue
+                if let nonce = SeQuicTransport.pingNonce(from: frame.payload) {
+                    finishProbe(.alive, nonce: nonce, epoch: epoch)
+                }
             case .close:
                 let object = SeWireJSON.object(from: frame.payload)
                 let code = object?["code"] as? String ?? "CLOSED"
-                if code == "DEVICE_REVOKED" {
-                    publishRevocation()
-                    return
-                }
-                throw HostError.ipc(object?["message"] as? String ?? "", code)
+                try throwFailure(code: code, capability: object?["capability"] as? String)
             }
         }
     }
@@ -1393,7 +1615,7 @@ final class DesktopSocket {
     /// pipeline as streamed binary frames. T14/T15 media datagrams ride the
     /// same carrier through a separate observer so the reassembler never sees
     /// them; the cursor is sequenced here and published on the main actor.
-    private func subscribeDatagrams(_ transport: SeQuicTransport) {
+    private func subscribeDatagrams(_ transport: SeQuicTransport, epoch: Int) {
         if let datagramObserver {
             transport.removeObserver(datagramObserver)
         }
@@ -1401,7 +1623,7 @@ final class DesktopSocket {
             // Timestamp here, not on MainActor: a hop can queue behind a frame.
             self?.frameWorker.recordArrival(data, atMs: Self.nowMs())
             Task { @MainActor in
-                guard let self, self.isOnQuic, self.authenticated else { return }
+                guard let self, self.generation == epoch, self.isOnQuic, self.authenticated else { return }
                 if data.count > 0 { self.onFrameWireBytes?(data.count) }
                 self.frameWorker.submit(data, generation: self.frameGeneration)
             }
@@ -1417,7 +1639,7 @@ final class DesktopSocket {
                 // sample of a new epoch or a newer seq survives the hop.
                 guard let sample = self.cursorTracker.accept(packet, expectedEpoch: self.cursorEpochValue()) else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.capabilities?.separateCursor == true, self.isVisible else { return }
+                    guard let self, self.generation == epoch, self.capabilities?.separateCursor == true, self.isVisible else { return }
                     self.cursorDatagram = sample
                 }
             case .audio(let packet):
@@ -1433,8 +1655,6 @@ final class DesktopSocket {
 
     /// Drop the QUIC channel but leave the socket path (and lifecycle) intact.
     private func disposeQuicChannel() {
-        quicReceiveTask?.cancel()
-        quicReceiveTask = nil
         quicStream?.close()
         quicStream = nil
         isOnQuic = false
@@ -1653,6 +1873,7 @@ final class DesktopSocket {
             if let current = hostState, current.revision > next.revision { return }
             hostState = next
             if next.blocksFrames {
+                markConnected()
                 // The desktop is locked/asleep: no input can be applied and no
                 // frame will arrive. Clear persisted intent and release what this device holds.
                 clearControlIntent(reason: "host_blocks_frames")
@@ -1682,6 +1903,7 @@ final class DesktopSocket {
                   let next = DesktopCapabilities.virtualDisplayState(from: object) else { return }
             virtualDisplayState = next
         case "meta":
+            markConnected()
             if let list = object["displays"], let bytes = try? JSONSerialization.data(withJSONObject: list),
                let parsed = try? JSONDecoder().decode([DesktopDisplay].self, from: bytes) { displays = parsed }
             // Old hosts omit codec; their stream is always JPEG.
@@ -1728,6 +1950,7 @@ final class DesktopSocket {
         case "error":
             let code = object["code"] as? String ?? "CAPTURE_FAILED"
             let capability = object["capability"] as? String
+            if code == "UNAUTHORIZED" || code == "AUTH_FAILED" { throw HostError.rePairingRequired("") }
             if code == "DEVICE_REVOKED" {
                 lastServerError = (code, capability)
                 publishRevocation(); return
@@ -1760,11 +1983,9 @@ final class DesktopSocket {
     }
 
     private func throwFailure(code: String, capability: String?) throws {
-        if let failure = HostError.accessFailure(code: code, capability: capability) {
-            if let http { failure.publishAccessFailure(origin: http.origin) }
-            throw failure
-        }
-        throw HostError.ipc("", code)
+        let failure = DesktopRecovery.failure(code: code, capability: capability)
+        if case .forbidden = failure, let http { failure.publishAccessFailure(origin: http.origin) }
+        throw failure
     }
 
     /// Error codes that end the session regardless of what was in flight. A
@@ -1772,7 +1993,7 @@ final class DesktopSocket {
     nonisolated static func isSessionEndingError(_ object: [String: Any]) -> Bool {
         guard let code = object["code"] as? String else { return false }
         return code == "DEVICE_REVOKED" || HostError.accessFailure(code: code, capability: object["capability"] as? String) != nil
-            || code == "UNAUTHORIZED"
+            || code == "UNAUTHORIZED" || code == "AUTH_FAILED"
     }
 
     private func publishRevocation() {
@@ -1796,7 +2017,10 @@ final class DesktopSocket {
             if self.isOnQuic {
                 guard let stream = self.quicStream else { return }
                 do { try await stream.sendText(text) }
-                catch { self.disposeQuicChannel() }
+                catch {
+                    guard self.generation == epoch, self.quicStream === stream else { return }
+                    stream.close()
+                }
                 return
             }
             guard let socket = self.socket else { return }

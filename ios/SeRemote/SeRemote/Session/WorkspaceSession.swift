@@ -630,8 +630,8 @@ final class WorkspaceSession {
     /// Point every application channel at `transport` WITHOUT closing the
     /// previous one. `TerminalSocket.attachQuic` only swaps the pointer a
     /// future connect uses: a live PTY's QUIC stream is left untouched, so a
-    /// rebind never kills or recreates a live PTY. `HostHTTP`, `AcpSocket`
-    /// and `DesktopSocket` follow the same pattern.
+    /// rebind never kills or recreates a live PTY. Only the desktop needs
+    /// to replace an existing stream and its carrier-specific observers.
     private func rebindChannels(to transport: SeQuicTransport) {
         http.bindQuic(transport)
         acp.attachQuic(transport)
@@ -748,10 +748,11 @@ final class WorkspaceSession {
             knownEndpoints + [RemoteEndpoint(kind: endpointKind, originURL: normalized)]
         )
         guard normalized != origin else { return }
-        HostLog.session.info("Switching active origin to \(routeKind.displayName, privacy: .public) (\(normalized.host() ?? "", privacy: .public))")
+        HostLog.session.info("Switching active origin after route selection")
         origin = normalized
         credentials = HostCredentials(accessURL: normalized, bearer: credentials.bearer)
         http.bindOrigin(normalized)
+        desktopSocket.endpointChanged()
         terminals.attach(socket: terminalSocket, origin: normalized, credentials: credentials)
         onEndpointsLearned?(nil, normalized)
     }
@@ -1588,6 +1589,7 @@ final class WorkspaceSession {
         if let stale = http.quicTransport, !stale.isReady {
             stale.cancel()
             http.bindQuic(nil)
+            desktopSocket.attachQuic(nil)
         }
         await establishQuicIfAvailable(fastTimeout: .milliseconds(1200), epoch: startEpoch)
         if http.quicTransport?.isReady == true {
@@ -1667,16 +1669,22 @@ final class WorkspaceSession {
     /// (Wi-Fi ↔ cellular, VPN up/down) that can strand both WebSockets.
     private func startPathMonitor() {
         guard pathMonitor == nil else { return }
+        let monitor = makePathMonitor()
+        pathMonitor = monitor
+        monitor.start(queue: DispatchQueue(label: "\(HostLog.subsystem).session.path"))
+    }
+
+    nonisolated private func makePathMonitor() -> NWPathMonitor {
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             let satisfied = path.status == .satisfied
             let signature = Self.pathSignature(path)
             Task { @MainActor in
-                self?.handlePathUpdate(satisfied: satisfied, signature: signature)
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
+                self.handlePathUpdate(satisfied: satisfied, signature: signature)
             }
         }
-        monitor.start(queue: DispatchQueue(label: "\(HostLog.subsystem).session.path"))
-        pathMonitor = monitor
+        return monitor
     }
 
     /// Stable identity of a path: the ordered interface names and types plus
@@ -1705,6 +1713,8 @@ final class WorkspaceSession {
         let previousSignature = lastPathSignature
         lastPathWasSatisfied = satisfied
         guard satisfied else {
+            http.quicTransport?.notePathEvent(.viable(false))
+            desktopSocket.networkChanged(available: false)
             HostLog.session.info("Network path unavailable")
             return
         }
@@ -1719,6 +1729,9 @@ final class WorkspaceSession {
         // Stale HTTP/1.1 Keep-Alive sockets outlive a path change and hang the
         // next request for the full timeout. Flush the pool before we retry.
         HostURLSession.resetPool(reason: "path_change")
+        http.quicTransport?.notePathEvent(wasSatisfied == false ? .viable(true) : .betterPath)
+        // Do not serialize desktop recovery behind ACP, PTY or the route race.
+        desktopSocket.networkChanged(available: true)
         HostLog.session.info("Network path changed")
         // Phase 3B: an interface change (e.g. cellular -> home Wi-Fi) is an
         // immediate, free upgrade attempt; never wait for the 30 s cadence.
