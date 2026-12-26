@@ -143,7 +143,7 @@ impl HostServices {
         Ok(json!({"accepted":true,"coalesced":coalesced}))
     }
     pub(crate) fn request_wake(&self, id: &str, generation: &str, input: &Value) -> Result<Value> {
-        let mut state = self.state.try_lock().map_err(|_| busy())?;
+        let mut state = self.state.lock().map_err(|_| busy())?;
         Self::wake_locked(&mut state, id, generation, input)
     }
     pub(crate) fn with_web<T>(
@@ -271,7 +271,7 @@ impl HostServices {
         generation: &str,
         request: &ServiceRequest,
     ) -> Result<Value> {
-        let mut state = self.state.try_lock().map_err(|_| busy())?;
+        let mut state = self.state.lock().map_err(|_| busy())?;
         let _ = Self::snapshot_locked(&mut state);
         let manifest = state
             .leases
@@ -918,6 +918,47 @@ mod tests {
             method: method.into(),
             input,
         }
+    }
+    /// The delivery tick, UI snapshots and publications all hold the state briefly.
+    /// A plugin call that fails instead of waiting loses its resync marker, so the
+    /// plugin stays stale until an unrelated event arrives.
+    #[test]
+    fn plugin_calls_wait_for_brief_host_state_contention() {
+        let root = tempfile::tempdir().unwrap();
+        let host = HostServices::new(root.path().into(), GENERATION.into());
+        let mut value = serde_json::to_value(manifest()).unwrap();
+        value["services"]["requires"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"se.host.wake","version":1}));
+        let manifest: Manifest = serde_json::from_value(value).unwrap();
+        host.begin(&manifest, GENERATION).unwrap();
+        host.activate(&manifest.id, GENERATION).unwrap();
+        publish(&host);
+        let during_contention = |call: &dyn Fn() -> Result<Value>| {
+            let held = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _state = host.state.lock().unwrap();
+                    held.wait();
+                    std::thread::sleep(Duration::from_millis(50));
+                });
+                held.wait();
+                call()
+            })
+        };
+        let snapshot = during_contention(&|| {
+            host.call(
+                &manifest.id,
+                GENERATION,
+                &request("se.host.context", "snapshot", json!({"scope":"window"})),
+            )
+        })
+        .expect("snapshot waits for the state");
+        assert_eq!(snapshot["context"]["activeProject"]["id"], "p1");
+        let wake = during_contention(&|| host.request_wake(&manifest.id, GENERATION, &json!({})))
+            .expect("wake waits for the state");
+        assert_eq!(wake["accepted"], true);
     }
     #[test]
     fn web_publication_matches_subscriptions_without_consuming_native_delivery() {
