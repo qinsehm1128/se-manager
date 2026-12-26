@@ -374,6 +374,8 @@ struct HostHTTP: Sendable {
         }
         if statusCode == 401 || statusCode == 403,
            let accessError = responseError(statusCode: statusCode, data: data) { return accessError }
+        // A 5xx without the host's own code came from a gateway or tunnel.
+        if statusCode >= 500, object?["code"] == nil { return .network("HTTP \(statusCode)") }
         return .ipc(object?["error"] as? String ?? code, code)
     }
 

@@ -84,6 +84,57 @@ struct DesktopSocketTests {
         #expect(LinkOpenRetry.shouldRetry(DesktopRecovery.failure(code: "CLOSED", capability: nil)))
     }
 
+    /// The host answers these and keeps the session open, so losing the stream
+    /// afterwards is a network loss and must reconnect by itself.
+    @Test(arguments: ["INPUT_FAILED", "CAPTURE_FAILED"])
+    func dropAfterToleratedHostErrorStillReconnects(code: String) async throws {
+        let socket = DesktopSocket()
+        await socket.open()
+        socket.setPreviewState(.streaming)
+        try await socket.receivePreviewControl(["type": "error", "code": code])
+        socket.endPreviewConnection(HostError.network("lost"), onQuic: true)
+        #expect(socket.state == .reconnecting)
+        socket.close()
+    }
+
+    @Test(arguments: ["DESKTOP_STOPPED", "DESKTOP_DISABLED", "CONTROL_DISABLED"])
+    func dropAfterHostEndedTheSessionStaysStopped(code: String) async throws {
+        let socket = DesktopSocket()
+        await socket.open()
+        socket.setPreviewState(.streaming)
+        try await socket.receivePreviewControl(["type": "error", "code": code])
+        socket.endPreviewConnection(HostError.network("closed"), onQuic: true)
+        #expect(socket.state == .idle)
+        #expect(socket.issue == DesktopIssue(code: code))
+        socket.close()
+    }
+
+    @Test func attemptDeadlineOnlyCoversAHostThatNeverAnswered() async throws {
+        let silent = DesktopSocket()
+        await silent.open()
+        silent.expirePreviewAttempt()
+        #expect(silent.state == .reconnecting)
+        silent.close()
+
+        let answered = DesktopSocket()
+        await answered.open()
+        try await answered.receivePreviewControl(["type": "error", "code": "CAPTURE_FAILED"])
+        answered.expirePreviewAttempt()
+        #expect(answered.state == .idle)
+        #expect(answered.issue == .captureFailed)
+        answered.close()
+    }
+
+    @Test func busyHostAndGatewayErrorsAreRetried() {
+        #expect(LinkOpenRetry.shouldRetry(DesktopRecovery.failure(code: "TOO_MANY_CONNECTIONS", capability: nil)))
+        for status in [502, 503, 504] {
+            let gateway = HostHTTP.desktopResponseError(statusCode: status, data: Data("<html></html>".utf8))
+            #expect(LinkOpenRetry.shouldRetry(gateway))
+        }
+        let refused = HostHTTP.desktopResponseError(statusCode: 500, data: Data(#"{"code":"CAPTURE_FAILED"}"#.utf8))
+        #expect(!LinkOpenRetry.shouldRetry(refused))
+    }
+
     @Test func pathChangeSupersedesAttemptAndPreservesLastPicture() async throws {
         let socket = DesktopSocket()
         let image = try #require(UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }.cgImage)

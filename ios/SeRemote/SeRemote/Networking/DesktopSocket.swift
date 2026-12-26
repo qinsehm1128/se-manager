@@ -40,10 +40,21 @@ nonisolated enum DesktopRecovery {
         newStream && sameDisplay
     }
 
+    /// Codes the host sends right before it closes. Every other error is an
+    /// answer on a session that stays open, so a later drop is a network loss.
+    static func hostEndsSession(code: String, capability: String?) -> Bool {
+        switch code {
+        case "DESKTOP_STOPPED", "DESKTOP_DISABLED", "CONTROL_DISABLED": true
+        case "FORBIDDEN": capability != "screen.control"
+        default: false
+        }
+    }
+
     static func failure(code: String, capability: String?) -> HostError {
         switch code {
         case "UNAUTHORIZED", "AUTH_FAILED": .rePairingRequired("")
-        case "CLOSED": .network(String(localized: "Desktop connection interrupted."))
+        // A full host frees a slot once it reaps the stream this one replaces.
+        case "CLOSED", "TOO_MANY_CONNECTIONS": .network(String(localized: "Desktop connection interrupted."))
         default: HostError.accessFailure(code: code, capability: capability) ?? .ipc("", code)
         }
     }
@@ -413,6 +424,19 @@ final class DesktopSocket {
     func setPreviewVisible(_ shown: Bool) {
         isVisible = shown
     }
+
+    func receivePreviewControl(_ object: [String: Any]) async throws {
+        try await handleControlJSON(WireJSON.data(from: object), epoch: generation)
+    }
+
+    func endPreviewConnection(_ error: Error, onQuic: Bool) {
+        isOnQuic = onQuic
+        connectionEnded(error)
+    }
+
+    func expirePreviewAttempt() {
+        attemptTimedOut(epoch: generation)
+    }
     #endif
 
     func setPairedUnlockPin(_ pin: String?) {
@@ -653,12 +677,16 @@ final class DesktopSocket {
             let deadline = self.attemptStarted.advanced(by: DesktopRecovery.budget)
             self.deadlineTask = Task { [weak self] in
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                guard let self, self.generation == epoch else { return }
-                self.preferWebSocketOnce = self.quic != nil && self.socket == nil
-                self.reconnect(reason: "deadline", immediate: false)
+                self?.attemptTimedOut(epoch: epoch)
             }
             await self.run(epoch: epoch)
         }
+    }
+
+    private func attemptTimedOut(epoch: Int) {
+        guard generation == epoch, phase != .streaming else { return }
+        preferWebSocketOnce = quic != nil && socket == nil
+        reconnect(reason: "deadline", immediate: false)
     }
 
     private func reconnect(reason: String, immediate: Bool) {
@@ -1318,22 +1346,26 @@ final class DesktopSocket {
             }
         } catch {
             guard generation == epoch, !Task.isCancelled else { return }
-            if socket?.closeCode == .policyViolation { publishRevocation(); return }
-            if case HostError.deviceRevoked = error { publishRevocation(); return }
-            let status = (socket?.response as? HTTPURLResponse)?.statusCode
-            if case HostError.rePairingRequired = error {
-                stopAfterFailure(code: "UNAUTHORIZED")
-            } else if status == 401 || status == 403 {
-                stopAfterFailure(code: status == 401 ? "UNAUTHORIZED" : "FORBIDDEN")
-            } else if case HostError.forbidden(let capability) = error {
-                stopAfterFailure(code: "FORBIDDEN", capability: capability)
-            } else if case HostError.ipc(_, let code) = error {
-                stopAfterFailure(code: code)
-            } else if let lastServerError, isOnQuic || socket?.closeCode == .normalClosure || socket?.closeCode == .goingAway {
-                stopAfterFailure(code: lastServerError.code, capability: lastServerError.capability)
-            } else {
-                reconnect(reason: "transport", immediate: false)
-            }
+            connectionEnded(error)
+        }
+    }
+
+    private func connectionEnded(_ error: Error) {
+        if socket?.closeCode == .policyViolation { publishRevocation(); return }
+        if case HostError.deviceRevoked = error { publishRevocation(); return }
+        let status = (socket?.response as? HTTPURLResponse)?.statusCode
+        if case HostError.rePairingRequired = error {
+            stopAfterFailure(code: "UNAUTHORIZED")
+        } else if status == 401 || status == 403 {
+            stopAfterFailure(code: status == 401 ? "UNAUTHORIZED" : "FORBIDDEN")
+        } else if case HostError.forbidden(let capability) = error {
+            stopAfterFailure(code: "FORBIDDEN", capability: capability)
+        } else if case HostError.ipc(_, let code) = error {
+            stopAfterFailure(code: code)
+        } else if let lastServerError, isOnQuic || socket?.closeCode == .normalClosure || socket?.closeCode == .goingAway {
+            stopAfterFailure(code: lastServerError.code, capability: lastServerError.capability)
+        } else {
+            reconnect(reason: "transport", immediate: false)
         }
     }
 
@@ -1963,8 +1995,10 @@ final class DesktopSocket {
             // and control session must survive it.
             if code == "INVALID_REQUEST", capability != "screen.control" { return }
             // Recorded only for errors that end the session, so a tolerated
-            // INVALID_REQUEST cannot later surface as the close reason (RV-007).
-            lastServerError = (code, capability)
+            // one cannot later surface as the close reason (RV-007).
+            if DesktopRecovery.hostEndsSession(code: code, capability: capability) {
+                lastServerError = (code, capability)
+            }
             let desktopIssue = DesktopIssue(code: code, capability: capability)
             issue = desktopIssue
             if code == "CONTROL_DISABLED" {
@@ -1976,6 +2010,8 @@ final class DesktopSocket {
                 suspendControl()
             }
             if !["CONTROL_DISABLED", "INPUT_PERMISSION_REQUIRED"].contains(code), capability != "screen.control" {
+                // The host answered: the attempt is over even without a picture.
+                markConnected()
                 state = .idle
             }
         default: break
