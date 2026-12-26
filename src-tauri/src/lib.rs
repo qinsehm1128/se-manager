@@ -3575,12 +3575,12 @@ pub fn run() {
     // A development binary must not end up among the login items.
     #[cfg(all(desktop, not(debug_assertions)))]
     {
-        use tauri_plugin_autostart::MacosLauncher;
-        builder = builder.plugin(
-            tauri_plugin_autostart::Builder::new()
-                .macos_launcher(MacosLauncher::LaunchAgent)
-                .build(),
-        );
+        let autostart = tauri_plugin_autostart::Builder::new();
+        // Only macOS offers a choice of launcher.
+        #[cfg(target_os = "macos")]
+        let autostart =
+            autostart.macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent);
+        builder = builder.plugin(autostart.build());
     }
 
     // MCP Bridge in all builds
