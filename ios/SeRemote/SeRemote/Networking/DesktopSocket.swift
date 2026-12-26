@@ -2088,6 +2088,16 @@ final class DesktopSocket {
             if let failure = HostError.accessFailure(code: code, capability: capability), let http {
                 failure.publishAccessFailure(origin: http.origin)
             }
+            // The Mac clipboard holds no usable text. That answers the request
+            // and says nothing about control.
+            if clipboardPullPending, capability == "screen.control", ["INPUT_FAILED", "INVALID_REQUEST"].contains(code) {
+                clipboardPullPending = false
+                clipboardNotice = code == "INPUT_FAILED"
+                    ? String(localized: "No text on the Mac clipboard", table: "DesktopControl")
+                    : String(localized: "Clipboard is too large to send", table: "DesktopControl")
+                HostLog.session.info("desktop clipboard request refused stable_code=\(code, privacy: .public)")
+                return
+            }
             // Older hosts reject `reconfigure` / `clipboard_*` as INVALID_REQUEST.
             // That only means the optional feature is unavailable; the stream
             // and control session must survive it.

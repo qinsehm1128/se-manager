@@ -97,6 +97,22 @@
         }
       }
     },
+    "No text on the Mac clipboard" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No text on the Mac clipboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑剪贴板中没有文字"
+          }
+        }
+      }
+    },
     "Phone clipboard is empty" : {
       "localizations" : {
         "en" : {

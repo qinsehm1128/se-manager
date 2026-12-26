@@ -133,6 +133,25 @@ struct DesktopClipboardTests {
         #expect(pasteboard.string == "电脑")
     }
 
+    @Test(arguments: ["INPUT_FAILED", "INVALID_REQUEST"])
+    func askingForAMacClipboardWithoutTextKeepsControl(_ code: String) async throws {
+        let (socket, pasteboard, _) = session()
+        defer { socket.close() }
+        let refusal = ["type": "error", "code": code, "capability": "screen.control"]
+        pasteboard.string = "手机"
+        socket.requestClipboard()
+        try await socket.receivePreviewControl(refusal)
+        #expect(socket.controlActive)
+        #expect(socket.desiredControlActive)
+        #expect(socket.issue == nil)
+        #expect(socket.clipboardNotice != nil)
+        #expect(pasteboard.string == "手机")
+
+        // Only the answer to the request is tolerated, not later refusals.
+        try await socket.receivePreviewControl(refusal)
+        #expect(!socket.controlActive)
+    }
+
     @Test func largePhotosAreScaledAndKeepTheirOrientation() async throws {
         let width = 1_400, height = 700
         var generator = SystemRandomNumberGenerator()
