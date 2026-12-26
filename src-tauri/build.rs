@@ -35,7 +35,28 @@ fn main() {
     build_desktop_host_bridge();
     build_media_bridges();
 
-    tauri_build::build()
+    tauri_build::try_build(tauri_attributes()).expect("failed to run tauri-build");
+}
+
+/// `tauri-build` embeds the Common Controls v6 manifest in binaries only. Test
+/// executables link the same dialog code and exit with
+/// `STATUS_ENTRYPOINT_NOT_FOUND` without it, so debug builds for Windows embed
+/// the manifest through the linker, which covers every target. Release builds
+/// keep Tauri's own embedding; using both would define the resource twice.
+fn tauri_attributes() -> tauri_build::Attributes {
+    let is = |name: &str, value: &str| std::env::var(name).as_deref() == Ok(value);
+    if !is("CARGO_CFG_TARGET_OS", "windows")
+        || !is("CARGO_CFG_TARGET_ENV", "msvc")
+        || !is("PROFILE", "debug")
+    {
+        return tauri_build::Attributes::new();
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("windows-debug-manifest.xml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    tauri_build::Attributes::new()
+        .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest())
 }
 
 /// Compiles the Desktop media bridges that need AVFAudio/AppKit at runtime.
