@@ -734,6 +734,7 @@ struct ConnectedShellScreen: View {
             store: store,
             session: session,
             currentLink: link,
+            canOpenCurrent: link.allows("screen.view") && session.desktopSupported != false,
             onPairNewMac: { showsRemotePairing = true },
             onOpenSettings: onOpenSettings,
             onDisconnectCurrent: {

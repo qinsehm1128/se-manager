@@ -41,6 +41,7 @@ final class RemoteControlPreferences {
     static let showKeyboardOnOpenKey = "se.desktop.showKeyboardOnOpen"
     static let dictationButtonVisibleKey = "se.desktop.dictationButtonVisible"
     nonisolated static let clipboardSyncKey = "se.desktop.clipboardSync"
+    nonisolated static let startInControlKey = "se.desktop.startInControl"
 
     private let defaults: UserDefaults
 
@@ -56,6 +57,7 @@ final class RemoteControlPreferences {
         showKeyboardOnOpen = defaults.bool(forKey: Self.showKeyboardOnOpenKey)
         dictationButtonVisible = defaults.object(forKey: Self.dictationButtonVisibleKey) as? Bool ?? true
         clipboardSync = Self.syncsClipboard(defaults)
+        startInControl = defaults.object(forKey: Self.startInControlKey) as? Bool ?? true
     }
 
     static func syncsClipboard(_ defaults: UserDefaults = .standard) -> Bool {
@@ -88,6 +90,9 @@ final class RemoteControlPreferences {
     }
     var clipboardSync: Bool {
         didSet { defaults.set(clipboardSync, forKey: Self.clipboardSyncKey) }
+    }
+    var startInControl: Bool {
+        didSet { defaults.set(startInControl, forKey: Self.startInControlKey) }
     }
 }
 

@@ -928,14 +928,20 @@ final class DesktopSocket {
         await deliverClipboard(content)
     }
 
-    /// Puts the phone clipboard on the Mac, then presses Command-V there.
-    func pastePhoneClipboard() async {
-        guard canUseClipboard else { return }
+    /// Puts the phone clipboard on the Mac, whether or not it changed.
+    @discardableResult
+    func sendPhoneClipboard() async -> Bool {
+        guard canUseClipboard else { return false }
         guard let content = clipboard.takeCurrent() else {
             clipboardNotice = String(localized: "Phone clipboard is empty", table: "DesktopControl")
-            return
+            return false
         }
-        guard await deliverClipboard(content) else { return }
+        return await deliverClipboard(content)
+    }
+
+    /// Puts the phone clipboard on the Mac, then presses Command-V there.
+    func pastePhoneClipboard() async {
+        guard await sendPhoneClipboard() else { return }
         let command = DesktopModifiers(meta: true)
         send(.key(code: "v", down: true, modifiers: command))
         send(.key(code: "v", down: false, modifiers: command))

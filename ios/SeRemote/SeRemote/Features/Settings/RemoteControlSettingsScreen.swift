@@ -38,7 +38,6 @@ struct RemoteControlSettingsScreen: View {
             VStack(alignment: .leading, spacing: SeSpace.section) {
                 displayGroup
                 controlGroup
-                toolbarGroup
                 securityGroup
                 availabilityGroup
                 diagnosticsGroup
@@ -100,6 +99,12 @@ struct RemoteControlSettingsScreen: View {
 
     private var controlGroup: some View {
         group(String(localized: "Control")) {
+            SeRowItem(title: String(localized: "Start in control", table: "DesktopControl")) {
+                SeToggle(isOn: $preferences.startInControl, label: String(localized: "Start in control", table: "DesktopControl"))
+            }
+            SeRowItem(title: String(localized: "Clipboard sync")) {
+                SeToggle(isOn: $preferences.clipboardSync, label: String(localized: "Clipboard sync"))
+            }
             SeRowItem(title: String(localized: "Keyboard")) {
                 picker(
                     RemoteControlPreferences.KeyboardMode.allCases.map { SeSegment($0.rawValue, $0.title) },
@@ -108,10 +113,10 @@ struct RemoteControlSettingsScreen: View {
                     if let value = RemoteControlPreferences.KeyboardMode(rawValue: raw) { preferences.keyboardMode = value }
                 }
             }
-            SeRowItem(title: String(localized: "Inertial scroll"), detail: String(localized: "Keeps gliding after your fingers lift")) {
+            SeRowItem(title: String(localized: "Inertial scroll")) {
                 SeToggle(isOn: $preferences.inertialScroll, label: String(localized: "Inertial scroll"))
             }
-            SeRowItem(title: String(localized: "Pointer loupe"), detail: String(localized: "Magnifies around the real pointer")) {
+            SeRowItem(title: String(localized: "Pointer loupe")) {
                 SeToggle(isOn: $preferences.loupeEnabled, label: String(localized: "Pointer loupe"))
             }
             SeRowItem(title: String(localized: "Show keyboard on open")) {
@@ -120,19 +125,7 @@ struct RemoteControlSettingsScreen: View {
             SeRowItem(title: String(localized: "Shortcut bar")) {
                 SeToggle(isOn: $preferences.shortcutBar, label: String(localized: "Shortcut bar"))
             }
-        }
-    }
-
-    // MARK: Toolbar
-
-    private var toolbarGroup: some View {
-        group(String(localized: "Toolbar")) {
-            SeRowItem(
-                icon: .viewfinder,
-                title: String(localized: "Screenshot"),
-                detail: String(localized: "Always available")
-            ) { EmptyView() }
-            SeRowItem(title: String(localized: "Dictation button"), detail: String(localized: "On-device speech into the current terminal")) {
+            SeRowItem(title: String(localized: "Dictation button")) {
                 SeToggle(isOn: $preferences.dictationButtonVisible, label: String(localized: "Dictation button"))
             }
         }
