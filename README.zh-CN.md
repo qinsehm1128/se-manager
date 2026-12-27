@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/github/license/qinsehm1128/se-manager)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/qinsehm1128/se-manager?include_prereleases)](https://github.com/qinsehm1128/se-manager/releases)
 
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/se-manager/releases)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/se-manager/releases)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev)
@@ -29,7 +29,7 @@ _由 [qinsehm1128](https://github.com/qinsehm1128) 独立维护与演进的开�
 
 项目基于 **Tauri 2.0**、**17 个模块化 Rust 子 Crate** 与 **React 18 + TypeScript** 构建。同一套共享 Rust 宿主服务同时驱动四种形态，并通过自动化一致性测试（`parity-checklist.test.ts`）确保跨端对等：
 
-1. **桌面客户端**（macOS Apple Silicon / Intel、Windows x64、Linux x64）
+1. **桌面客户端**（macOS Apple Silicon / Intel、Linux x64）
 2. **桌面 Shared-Live 远程宿主**（浏览器与手机实时附着同一桌面活跃会话）
 3. **独立无头服务端 `se-server`**（单文件内置完整 Web 前端，面向 Linux 服务器自托管）
 4. **原生 iOS 伴侣端 `SeRemote`**（纯 SwiftUI + `SwiftTerm` 编写，零 WebView 套壳）
@@ -111,7 +111,7 @@ _由 [qinsehm1128](https://github.com/qinsehm1128) 独立维护与演进的开�
 
 ## 下载与安装
 
-官方 GitHub Releases 构建覆盖 **macOS（Apple Silicon 与 Intel）**、**Windows（x64）** 以及 **Linux（x64 桌面安装包与独立无头 `se-server`）**。所有发布资产与自动更新清单均经过 minisign（公钥 ID `B7E0282B828EF719`）签名校验，macOS 安装包均已完成 Apple Developer ID 签名与公证（Notarization）。
+官方 GitHub Releases 构建覆盖 **macOS（Apple Silicon）** 与 **Linux（x64 独立无头 `se-server`）**。Windows 端已停止支持，`v0.22.0` 是最后一个提供 Windows 安装包的版本。所有发布资产与自动更新清单均经过 minisign（公钥 ID `B7E0282B828EF719`）签名校验，macOS 安装包均已完成 Apple Developer ID 签名与公证（Notarization）。
 
 ### macOS 与 Linux（一键安装脚本）
 
@@ -120,10 +120,6 @@ curl -fsSL https://raw.githubusercontent.com/qinsehm1128/se-manager/main/scripts
 ```
 
 > macOS 用户推荐优先通过上述 `curl` 脚本安装，可避免浏览器直接下载 `.dmg` 触发的 Gatekeeper 隔离弹窗。
-
-### Windows
-
-前往 [GitHub Releases](https://github.com/qinsehm1128/se-manager/releases) 下载最新的 `.msi` 或 `.exe` 安装程序即可。
 
 ### Linux 独立无头服务端（`se-server`）
 
@@ -139,18 +135,13 @@ curl -fsSL https://raw.githubusercontent.com/qinsehm1128/se-manager/main/scripts
 | [Rust](https://www.rust-lang.org/tools/install) | `1.89+` | 编译 Tauri 2 宿主、ACP 1.3（Rust 2024 Edition）及 17 个工作区子 Crate |
 
 <details>
-<summary>各操作系统底层编译依赖（macOS / Windows / Linux）</summary>
+<summary>各操作系统底层编译依赖（macOS / Linux）</summary>
 
 **macOS**
 
 ```bash
 xcode-select --install
 ```
-
-**Windows**
-
-- Microsoft Visual C++ Build Tools（包含在 Visual Studio 2022 中）
-- [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)（Windows 10/11 已预装）
 
 **Linux (Debian / Ubuntu)**
 
@@ -196,7 +187,6 @@ bun run build
 # 指定目标平台桌面打包
 bun run build:tauri:mac-arm    # macOS (Apple Silicon)
 bun run build:tauri:mac-x64    # macOS (Intel)
-bun run build:tauri:win        # Windows (x64)
 bun run build:tauri:linux      # Linux (x64)
 
 # 单独编译无头服务端 se-server

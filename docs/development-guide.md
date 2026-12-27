@@ -16,11 +16,6 @@ Se Manager is developed as a Tauri-first desktop application. Day-to-day develop
 
 ### Platform Requirements
 
-#### Windows
-
-- Visual Studio 2022 / MSVC build tools
-- WebView2 runtime
-
 #### macOS
 
 - Xcode Command Line Tools

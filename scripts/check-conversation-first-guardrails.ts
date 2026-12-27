@@ -135,8 +135,6 @@ const SYNC_STEP_NAME = 'Synchronize stamped root lock entry'
 const SYNC_RUN =
   'python3 scripts/sync-stamped-root-lock.py --manifest src-tauri/Cargo.toml --lockfile src-tauri/Cargo.lock --package se-manager\n' +
   'cargo metadata --locked --manifest-path src-tauri/Cargo.toml --format-version 1 --no-deps'
-const WINDOWS_TOKEN_SECURITY_RUN =
-  'cargo test --locked web::auth::tests::windows_token_descriptor_rejects_foreign_owner_null_dacl_and_broad_allow_ace -- --exact'
 
 function normalizePath(path: string): string {
   return path.split(sep).join('/')
@@ -1489,7 +1487,7 @@ function checkNativeCi(findings: GuardFinding[], validation: ParsedWorkflow): vo
           .filter((value): value is string => typeof value === 'string')
       : []
   )
-  for (const platform of ['linux', 'macos', 'windows']) {
+  for (const platform of ['linux', 'macos']) {
     if (!platforms.has(platform)) {
       findings.push({
         rule: 'native-ci-wiring',
@@ -1514,8 +1512,7 @@ function checkNativeCi(findings: GuardFinding[], validation: ParsedWorkflow): vo
     'cargo test --locked -p se-agent-session native_durability_tests',
     'cargo test --locked --test conversation_first_guardrails',
     'cargo build --locked --bin se-server --features standalone-server',
-    'cargo clippy --locked --bin se-server --features standalone-server -- -D warnings',
-    WINDOWS_TOKEN_SECURITY_RUN
+    'cargo clippy --locked --bin se-server --features standalone-server -- -D warnings'
   ]) {
     if (!exactRuns.has(required)) {
       findings.push({
@@ -1525,19 +1522,6 @@ function checkNativeCi(findings: GuardFinding[], validation: ParsedWorkflow): vo
         message: `locked native/semantic CI wiring is missing exact run ${required}`
       })
     }
-  }
-
-  const windowsSteps = validation.steps.filter(
-    (step) => !step.disabled && step.job === 'rust-windows-check'
-  )
-  if (!windowsSteps.some((step) => step.runScalar && step.run === WINDOWS_TOKEN_SECURITY_RUN)) {
-    findings.push({
-      rule: 'native-ci-wiring',
-      file: validation.file,
-      line: 1,
-      message:
-        'rust-windows-check must execute the cfg(windows) token owner/DACL/reparse security test'
-    })
   }
 }
 

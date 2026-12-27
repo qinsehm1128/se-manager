@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/github/license/qinsehm1128/se-manager)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/qinsehm1128/se-manager?include_prereleases)](https://github.com/qinsehm1128/se-manager/releases)
 
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/se-manager/releases)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20iOS-blue)](https://github.com/qinsehm1128/se-manager/releases)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev)
@@ -29,7 +29,7 @@ _An independent open-source project maintained by [qinsehm1128](https://github.c
 
 Built on **Tauri 2.0**, a **17-crate Rust workspace**, and a **React 18 + TypeScript** frontend, the exact same Rust service layer powers four synchronized surfaces:
 
-1. **Desktop App** (macOS, Windows, and Linux)
+1. **Desktop App** (macOS and Linux)
 2. **Desktop Shared-Live Remote Host** (attach a phone or browser to your live desktop session)
 3. **Standalone `se-server`** (headless Linux binary embedding the full web client)
 4. **Native iOS Companion (`SeRemote`)** (100% SwiftUI + SwiftTerm, zero WebView)
@@ -111,7 +111,7 @@ Built on **Tauri 2.0**, a **17-crate Rust workspace**, and a **React 18 + TypeSc
 
 ## Installation
 
-Official release builds target **macOS (Apple Silicon & Intel)**, **Windows (x64)**, and **Linux (`x86_64` desktop packages + standalone `se-server`)**. All release artifacts and `latest.json` manifests are signed with minisign (`B7E0282B828EF719`), and macOS bundles are Developer ID signed and notarized.
+Official release builds target **macOS (Apple Silicon)** and **Linux (standalone `se-server`, x64)**. Windows is no longer supported; `v0.22.0` is the last release with Windows installers. All release artifacts and `latest.json` manifests are signed with minisign (`B7E0282B828EF719`), and macOS bundles are Developer ID signed and notarized.
 
 ### macOS & Linux (Installer Script)
 
@@ -120,10 +120,6 @@ curl -fsSL https://raw.githubusercontent.com/qinsehm1128/se-manager/main/scripts
 ```
 
 > On macOS, using the `curl` installer is recommended over manual browser `.dmg` downloads to avoid Gatekeeper quarantine friction.
-
-### Windows
-
-Download and run the latest `.msi` or `.exe` NSIS installer from [GitHub Releases](https://github.com/qinsehm1128/se-manager/releases).
 
 ### Standalone Headless Server (`se-server` on Linux x64)
 
@@ -139,18 +135,13 @@ Download the `se-server` asset from [GitHub Releases](https://github.com/qinsehm
 | [Rust](https://www.rust-lang.org/tools/install) | `1.89+` | Required for Tauri 2, ACP 1.3 (Rust 2024 edition), and workspace crates |
 
 <details>
-<summary>Platform-Specific System Dependencies (Windows / macOS / Linux)</summary>
+<summary>Platform-Specific System Dependencies (macOS / Linux)</summary>
 
 **macOS**
 
 ```bash
 xcode-select --install
 ```
-
-**Windows**
-
-- Microsoft Visual C++ Build Tools (Visual Studio 2022)
-- [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (pre-installed on Windows 10/11)
 
 **Linux (Debian / Ubuntu)**
 
@@ -196,7 +187,6 @@ bun run build
 # Cross-target desktop builds
 bun run build:tauri:mac-arm    # macOS (Apple Silicon)
 bun run build:tauri:mac-x64    # macOS (Intel)
-bun run build:tauri:win        # Windows (x64)
 bun run build:tauri:linux      # Linux (x64)
 
 # Build standalone headless se-server (from src-tauri/)

@@ -107,7 +107,6 @@ jobs:
         include:
           - platform: linux
           - platform: macos
-          - platform: windows
     steps:
       - run: cargo test --locked -p se-agent-session native_durability_tests
   rust-checks:
@@ -117,9 +116,6 @@ jobs:
     steps:
       - run: cargo build --locked --bin se-server --features standalone-server
       - run: cargo clippy --locked --bin se-server --features standalone-server -- -D warnings
-  rust-windows-check:
-    steps:
-      - run: cargo test --locked web::auth::tests::windows_token_descriptor_rejects_foreign_owner_null_dacl_and_broad_allow_ace -- --exact
 ${extra}`
 }
 

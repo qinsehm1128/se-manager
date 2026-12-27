@@ -16,15 +16,12 @@ import {
  * when a build target silently stops producing artifacts, so it must track the
  * build matrix in `.github/workflows/release.yml` exactly.
  *
- * Desktop targets are Apple Silicon and Windows x64. The Intel-macOS
- * (`darwin-x86_64*`) and desktop-Linux (`linux-x86_64`, `-appimage`, `-deb`,
- * `-rpm`) keys were removed with those matrix entries — note this is NOT the
- * same as the server key below.
+ * The only desktop target is Apple Silicon. The Windows (`windows-x86_64*`),
+ * Intel-macOS (`darwin-x86_64*`) and desktop-Linux (`linux-x86_64`, `-appimage`,
+ * `-deb`, `-rpm`) keys were removed with those matrix entries — note this is
+ * NOT the same as the server key below.
  */
 export const requiredPlatformKeys = [
-  'windows-x86_64',
-  'windows-x86_64-msi',
-  'windows-x86_64-nsis',
   'darwin-aarch64',
   'darwin-aarch64-app',
   // Standalone `se-server` binary (linux-x64 only today) — a headless
@@ -225,11 +222,7 @@ export async function mergeUpdaterManifests({
     }
   }
 
-  const requiredKeys =
-    channel === 'nightly' || channel === 'insider'
-      ? requiredPlatformKeys.filter((key) => key !== 'windows-x86_64-msi')
-      : requiredPlatformKeys
-  const missing = requiredKeys.filter((key) => !platforms[key])
+  const missing = requiredPlatformKeys.filter((key) => !platforms[key])
   if (missing.length > 0) {
     throw new Error(`Missing required updater platforms: ${missing.join(', ')}`)
   }

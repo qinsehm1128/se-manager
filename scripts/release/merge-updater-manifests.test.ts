@@ -263,7 +263,7 @@ describe('mergeUpdaterManifests', () => {
     const first = join(dir, 'first.json')
     const second = join(dir, 'second.json')
     await writeManifest(first, completePlatforms(), version, completeAssetNames())
-    await writeManifest(second, { 'windows-x86_64': record('different') }, version, [
+    await writeManifest(second, { [sampleKey]: record('different') }, version, [
       assetName('different'),
       `${assetName('different')}.sig`
     ])
@@ -276,7 +276,7 @@ describe('mergeUpdaterManifests', () => {
         notes: 'notes',
         pubDate: '2026-01-01T00:00:00.000Z'
       })
-    ).rejects.toThrow('Conflicting duplicate updater record for windows-x86_64')
+    ).rejects.toThrow(`Conflicting duplicate updater record for ${sampleKey}`)
   })
 
   test.each([
@@ -381,40 +381,6 @@ describe('mergeUpdaterManifests', () => {
         `https://github.com/qinsehm1128/se-manager/releases/download/nightly/${assetName('linux-x86_64-server')}`
       )
       expect(JSON.parse(await readFile(outputPath, 'utf8'))).toEqual(merged)
-    })
-
-    test('accepts a nightly manifest without windows-x86_64-msi (NSIS-only build)', async () => {
-      const dir = await fixtureDir()
-      const nightlyVersion = '0.0.0-nightly.20260807.abc1234'
-      const nightlyKeys = requiredPlatformKeys.filter((key: string) => key !== 'windows-x86_64-msi')
-      const nightlyAssetNames = nightlyKeys.flatMap((key: string) => [
-        assetName(key),
-        `${assetName(key)}.sig`
-      ])
-      const nightlyPlatforms = Object.fromEntries(
-        nightlyKeys.map((key: string) => [
-          key,
-          {
-            url: `https://github.com/qinsehm1128/se-manager/releases/download/nightly/${assetName(key)}`,
-            signature: `signature-${key}`
-          }
-        ])
-      )
-      const input = join(dir, 'manifest.json')
-      await writeManifest(input, nightlyPlatforms, nightlyVersion, nightlyAssetNames)
-
-      const outputPath = join(dir, 'latest-nightly.json')
-      const merged = await mergeUpdaterManifests({
-        inputPaths: [input],
-        outputPath,
-        version: nightlyVersion,
-        notes: 'nightly nsis-only notes',
-        pubDate: '2026-08-07T00:00:00.000Z',
-        channel: 'nightly'
-      })
-
-      expect(merged.platforms['windows-x86_64-nsis']).toBeDefined()
-      expect(merged.platforms['windows-x86_64-msi']).toBeUndefined()
     })
 
     test('rejects a nightly manifest that targets the versioned tag instead of the nightly tag', async () => {

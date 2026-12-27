@@ -43,5 +43,4 @@
 - [PR Template](../.github/PULL_REQUEST_TEMPLATE.md) — Required pull request sections enforced by `scripts/validate-pr-body.ts`
 - [PR Validation](../.github/workflows/pr-validation.yml) — Biome, TypeScript, Vitest, Rust clippy/tests, and `check-brand-residue.sh`
 - [Release Pipeline](../.github/workflows/release.yml) — Multi-platform Tauri bundler, `se-server` build, notarization, and `latest.json` publisher
-- [Ghostty Native Preflight](../.github/workflows/ghostty-native-preflight.yml) — Cross-platform `ghostty-vt` native toolchain verification
 - [Code Review](../.github/workflows/code-review.yml) — Automated PR review targeting `main`

@@ -55,7 +55,7 @@ The reusable Homebrew workflow resolves authoritative GitHub release metadata be
 The workflow order is:
 
 1. Generate the changelog, normalize the tag, and create/update a draft release.
-2. Build Windows x64, Linux x64, macOS arm64, and macOS Intel locally with `tauri-action` **without** `tagName`, `releaseId`, or other upload identifiers.
+2. Build macOS arm64 locally with `tauri-action` **without** `tagName`, `releaseId`, or other upload identifiers.
 3. Verify both macOS `.app` bundles and DMGs with `codesign`, `spctl`, and `stapler`, and reject non-portable Mach-O dependency or `LC_RPATH` entries before collecting them.
 4. Convert each platform's Tauri artifact output into an isolated workflow artifact containing release assets and a platform updater manifest.
 5. Build the standalone Linux server as a workflow artifact after creating the embedded browser bundle.
@@ -69,17 +69,9 @@ No matrix/platform build job or standalone-server job is permitted to upload Git
 
 The centralized merge validates the conventions used by Tauri and the historical v0.4.8 manifest:
 
-- `windows-x86_64`
-- `windows-x86_64-msi`
-- `windows-x86_64-nsis`
-- `linux-x86_64`
-- `linux-x86_64-appimage`
-- `linux-x86_64-deb`
-- `linux-x86_64-rpm`
 - `darwin-aarch64`
 - `darwin-aarch64-app`
-- `darwin-x86_64`
-- `darwin-x86_64-app`
+- `linux-x86_64-server`
 
 Every record must have a nonempty URL and minisign signature. Missing keys, malformed records, version mismatches, and conflicting duplicate records fail before upload.
 
@@ -88,10 +80,6 @@ Every record must have a nonempty URL and minisign signature. Missing keys, malf
 ### Linux and Browser Bundle
 
 Linux desktop and standalone-server builds preserve the current `ubuntu-22.04` dependency setup, including WebKitGTK, appindicator, SVG, D-Bus, and `patchelf`. Both build paths create and validate `dist-web/index.html` before Rust compilation so the in-process browser client is embedded rather than relying on files outside the installation.
-
-### Windows
-
-Windows releases target `x86_64-pc-windows-msvc` and collect both MSI and NSIS updater records and signatures.
 
 ### macOS Portability, Signing, and Notarization
 
