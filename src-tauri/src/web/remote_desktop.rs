@@ -38,12 +38,17 @@ use crate::{
         wake_target::discover_wake_target,
     },
     screen::{
-        self, host_state, image_clipboard,
+        self,
+        clipboard_follow::{clipboard_backend, ClipboardFollow},
+        host_state, image_clipboard,
         macos_actions::{self, SystemKey},
         AudioStatus, CaptureOptions, ImageFormat, InputController, Modifiers, MouseButton,
         StreamCodec, StreamConfig, StreamEvent, StreamReceiver, StreamSession,
     },
 };
+
+#[cfg(test)]
+use crate::screen::clipboard_follow::set_test_clipboard;
 
 const VIDEO_QUEUE: usize = 4;
 /// Slots video never takes, so a congested link delays control messages and
@@ -90,30 +95,6 @@ thread_local! {
 #[cfg(test)]
 fn set_test_capture(capture: TestCapture) {
     TEST_CAPTURE.with(|slot| *slot.borrow_mut() = Some(capture));
-}
-
-/// Test-only clipboard override, mirroring the capture hook. The run loop is
-/// driven by the current-thread test runtime, so a thread-local is enough.
-#[cfg(test)]
-type TestClipboard = Box<dyn screen::Clipboard>;
-
-#[cfg(test)]
-thread_local! {
-    static TEST_CLIPBOARD: std::cell::RefCell<Option<TestClipboard>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn set_test_clipboard(clipboard: TestClipboard) {
-    TEST_CLIPBOARD.with(|slot| *slot.borrow_mut() = Some(clipboard));
-}
-
-fn clipboard_backend() -> Arc<dyn screen::Clipboard> {
-    #[cfg(test)]
-    if let Some(clipboard) = TEST_CLIPBOARD.with(|slot| slot.borrow_mut().take()) {
-        return Arc::from(clipboard);
-    }
-    Arc::new(screen::SystemClipboard)
 }
 
 /// Starts a capture session, honoring the test-only fake capture if installed.
@@ -1634,92 +1615,6 @@ fn rebind_controller(input: &mut Option<InputController>) {
             "operation=desktop_display_rebind_failed stable_code={}",
             error.code()
         );
-    }
-}
-
-/// Follows the host clipboard while a device controls this Mac.
-#[derive(Default)]
-struct ClipboardFollow {
-    active: bool,
-    text: Option<u64>,
-    change: Option<i64>,
-}
-
-impl ClipboardFollow {
-    /// Starts from what is on the clipboard now. Taking control must not
-    /// replace the device's own clipboard with something copied here earlier.
-    fn begin(&mut self, clipboard: &dyn screen::Clipboard) {
-        if self.active {
-            return;
-        }
-        self.active = true;
-        self.change = clipboard.change_count().ok().flatten();
-        if self.change.is_none() {
-            self.text = clipboard
-                .read_text_for_sync()
-                .ok()
-                .map(|text| screen::clipboard_fingerprint(&text));
-        }
-    }
-
-    /// The device already has `text`, so the next poll must not echo it.
-    fn known(&mut self, text: &str, change: Option<i64>) {
-        self.active = true;
-        self.text = Some(screen::clipboard_fingerprint(text));
-        self.change = change;
-    }
-
-    fn stop(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Text copied on this Mac since the last look.
-    fn poll(&mut self, clipboard: &dyn screen::Clipboard) -> Option<String> {
-        if !self.active {
-            return None;
-        }
-        let change = match clipboard.change_count() {
-            Ok(change) => change,
-            Err(error) => {
-                // This platform has no clipboard to follow.
-                log::info!(
-                    "operation=desktop_clipboard_sync stable_code={}",
-                    error.code()
-                );
-                self.stop();
-                return None;
-            }
-        };
-        if change.is_some() {
-            if change == self.change {
-                return None;
-            }
-            self.change = change;
-        }
-        match clipboard.read_text_for_sync() {
-            Ok(text) if screen::clipboard_payload_within_limit(&text) => {
-                let fingerprint = screen::clipboard_fingerprint(&text);
-                if change.is_none() && self.text == Some(fingerprint) {
-                    return None;
-                }
-                self.text = Some(fingerprint);
-                log::debug!("operation=desktop_clipboard_sync stable_code=OK");
-                Some(text)
-            }
-            Ok(_) => {
-                // Oversized host clipboard: never forward it.
-                log::debug!("operation=desktop_clipboard_sync stable_code=TOO_LARGE");
-                None
-            }
-            Err(error) => {
-                // One unreadable copy must not end synchronization.
-                log::warn!(
-                    "operation=desktop_clipboard_sync stable_code={}",
-                    error.code()
-                );
-                None
-            }
-        }
     }
 }
 

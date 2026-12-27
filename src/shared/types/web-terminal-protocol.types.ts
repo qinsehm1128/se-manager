@@ -269,6 +269,8 @@ export type WebTerminalEventPayload =
       cols: number
       rows: number
     }
+  /** Text copied on the host. Sent only after a `follow_clipboard` request. */
+  | { type: 'clipboard_copied'; text: string }
 
 export interface WebTerminalEventFrame {
   type: 'event'

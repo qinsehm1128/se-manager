@@ -34,6 +34,7 @@ use tracing::{info, warn};
 use crate::conversation::ConversationId;
 use crate::conversation::TerminalSpawnIntentV1;
 use crate::pty::manager::{TerminalReplay, TerminalResumeRequest};
+use crate::screen::clipboard_follow::{clipboard_backend, ClipboardFollow};
 use crate::trackers::TerminalDisplayMode;
 use crate::web::auth::{
     auth_error_response, RemoteAccessAuthority, RemoteAuthError, RemotePrincipal,
@@ -41,6 +42,9 @@ use crate::web::auth::{
 use crate::web::upgraded_connections::{UpgradedConnectionKind, UpgradedConnectionRegistry};
 use crate::web::ws::AppState;
 
+/// How soon a copy on this host reaches a viewer. Each look only compares the
+/// clipboard's change counter.
+const CLIPBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(300);
 const MAX_RECONNECT_FRAMES: usize = 64;
 const ATTACH_GENERATION_CHECK_MS: u64 = 250;
 const BINARY_SUBPROTOCOL: &str = "se-terminal-v2.binary";
@@ -403,6 +407,8 @@ async fn run(
     });
 
     let mut ctx = ConnectionContext::new(authorized.clone(), binary_output);
+    let mut clipboard_tick = tokio::time::interval(CLIPBOARD_POLL_INTERVAL);
+    clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         if principal
@@ -466,6 +472,25 @@ async fn run(
                     );
                     break;
                 }
+            }
+            _ = clipboard_tick.tick(), if ctx.clipboard_follow.active => {
+                let Some(text) = ctx.next_host_copy() else { continue };
+                // The scope may have been withdrawn since the viewer asked.
+                let allowed = principal.as_ref().is_some_and(|principal| {
+                    authority
+                        .require_scope(principal, terminal_request_scope("follow_clipboard"))
+                        .is_ok()
+                });
+                if !allowed {
+                    info!("[terminal-ws] clipboard follow ended code=FORBIDDEN");
+                    ctx.clipboard_follow.stop();
+                    continue;
+                }
+                let copied = json!({
+                    "type": "event",
+                    "payload": { "type": "clipboard_copied", "text": text }
+                });
+                if send_json(&tx, copied).await.is_err() { break; }
             }
             frame = stream.next() => {
                 let Some(frame) = frame else { break };
@@ -609,6 +634,11 @@ struct ConnectionContext {
     /// desktop with no output when the phone leaves), so every remote viewer
     /// that opens a stream gets its own Core connection.
     core_viewer: Option<Arc<crate::core::TerminalCoreClient>>,
+    /// Host copies this viewer asked for with `follow_clipboard`. Programs in a
+    /// terminal usually copy through the host clipboard (`pbcopy`), which never
+    /// shows up in the PTY output.
+    clipboard_follow: ClipboardFollow,
+    clipboard: Option<Arc<dyn crate::screen::Clipboard>>,
 }
 
 impl ConnectionContext {
@@ -623,7 +653,28 @@ impl ConnectionContext {
             binary_output,
             phone_fit: HashSet::new(),
             core_viewer: None,
+            clipboard_follow: ClipboardFollow::default(),
+            clipboard: None,
         }
+    }
+
+    /// Starts or stops following host copies. False when this host has no
+    /// clipboard to follow.
+    fn follow_clipboard(&mut self, enabled: bool) -> bool {
+        self.clipboard_follow.stop();
+        if !enabled {
+            return false;
+        }
+        let clipboard = self.clipboard.get_or_insert_with(clipboard_backend);
+        if clipboard.change_count().is_err() {
+            return false;
+        }
+        self.clipboard_follow.begin(&**clipboard);
+        true
+    }
+
+    fn next_host_copy(&mut self) -> Option<String> {
+        self.clipboard_follow.poll(&**self.clipboard.as_ref()?)
     }
 
     /// The Core client that owns this connection's output streams.
@@ -1525,6 +1576,12 @@ async fn handle(
                 .remove_renderer_ref(terminal_id, string_field(&request.payload, "rendererId")?)
                 .map(|_| Value::Null)
                 .map_err(|error| ("TERMINAL_NOT_FOUND", error))
+        }
+        "follow_clipboard" => {
+            let enabled = request.payload["enabled"].as_bool().unwrap_or(true);
+            let following = ctx.follow_clipboard(enabled);
+            info!("[terminal-ws] clipboard follow enabled={enabled} following={following}");
+            Ok(json!({ "following": following }))
         }
         "set_protected" => {
             let terminal_id = string_field(&request.payload, "terminalId")?;
@@ -3368,9 +3425,10 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let server_profile = profile.path().to_path_buf();
         let program = crate::terminal_program();
-        let server = tokio::spawn(async move {
-            crate::core::run_terminal_core(server_profile, program).await
-        });
+        let server =
+            tokio::spawn(
+                async move { crate::core::run_terminal_core(server_profile, program).await },
+            );
         let endpoint = CoreEndpoint::for_profile(profile.path(), CoreRole::TerminalCore);
         let client = {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -3519,9 +3577,10 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let server_profile = profile.path().to_path_buf();
         let program = crate::terminal_program();
-        let server = tokio::spawn(async move {
-            crate::core::run_terminal_core(server_profile, program).await
-        });
+        let server =
+            tokio::spawn(
+                async move { crate::core::run_terminal_core(server_profile, program).await },
+            );
         let endpoint = CoreEndpoint::for_profile(profile.path(), CoreRole::TerminalCore);
         let client = {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -4173,12 +4232,19 @@ mod tests {
 
         /// Serve both upgrade routes on loopback, admitting into `registry`.
         async fn serve(registry: Arc<UpgradedConnectionRegistry>) -> SocketAddr {
+            serve_with(registry, terminal_authority()).await
+        }
+
+        async fn serve_with(
+            registry: Arc<UpgradedConnectionRegistry>,
+            authority: Arc<RemoteAccessAuthority>,
+        ) -> SocketAddr {
             let app = axum::Router::new()
                 .route("/terminal/ws", axum::routing::get(terminal_ws_upgrade))
                 .route("/ws", axum::routing::get(crate::web::ws::ws_upgrade))
                 .with_state(terminal_test_state())
                 .layer(Extension(IngressProvenance::LocalOperator))
-                .layer(Extension(terminal_authority()))
+                .layer(Extension(authority))
                 .layer(Extension(registry));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -4232,6 +4298,174 @@ mod tests {
             })
             .await;
             assert!(next.is_ok(), "the server left the socket open");
+        }
+
+        #[derive(Clone)]
+        struct HostClipboard(Arc<parking_lot::Mutex<(i64, String)>>);
+
+        impl HostClipboard {
+            fn holding(text: &str) -> Self {
+                Self(Arc::new(parking_lot::Mutex::new((1, text.to_owned()))))
+            }
+
+            fn copy(&self, text: &str) {
+                let mut state = self.0.lock();
+                *state = (state.0 + 1, text.to_owned());
+            }
+        }
+
+        impl crate::screen::Clipboard for HostClipboard {
+            fn read_text(&self) -> Result<String, crate::screen::ScreenError> {
+                Ok(self.0.lock().1.clone())
+            }
+
+            fn write_text(&self, text: &str) -> Result<(), crate::screen::ScreenError> {
+                self.copy(text);
+                Ok(())
+            }
+
+            fn change_count(&self) -> Result<Option<i64>, crate::screen::ScreenError> {
+                Ok(Some(self.0.lock().0))
+            }
+        }
+
+        async fn send_request(client: &mut Client, type_: &str, payload: Value) {
+            let request = json!({ "id": type_, "type": type_, "payload": payload });
+            client
+                .send(tokio_tungstenite::tungstenite::Message::text(
+                    request.to_string(),
+                ))
+                .await
+                .unwrap();
+        }
+
+        /// Next JSON frame `accept` takes, or `None` when the socket stays quiet.
+        async fn next_frame(
+            client: &mut Client,
+            wait: std::time::Duration,
+            accept: impl Fn(&Value) -> bool,
+        ) -> Option<Value> {
+            tokio::time::timeout(wait, async {
+                while let Some(Ok(message)) = client.next().await {
+                    let Ok(text) = message.to_text() else {
+                        continue;
+                    };
+                    let Ok(frame) = serde_json::from_str::<Value>(text) else {
+                        continue;
+                    };
+                    if accept(&frame) {
+                        return Some(frame);
+                    }
+                }
+                None
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+
+        async fn reply_to(client: &mut Client, type_: &str) -> Value {
+            next_frame(client, std::time::Duration::from_secs(5), |frame| {
+                frame["id"] == type_
+            })
+            .await
+            .expect("the host replies")
+        }
+
+        async fn next_copy(client: &mut Client, wait: std::time::Duration) -> Option<String> {
+            next_frame(client, wait, |frame| {
+                frame["payload"]["type"] == "clipboard_copied"
+            })
+            .await
+            .and_then(|frame| frame["payload"]["text"].as_str().map(str::to_owned))
+        }
+
+        const QUIET: std::time::Duration = std::time::Duration::from_millis(900);
+        const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+
+        #[tokio::test]
+        async fn a_viewer_gets_only_clipboard_copies_made_while_it_follows() {
+            let clipboard = HostClipboard::holding("copied earlier");
+            crate::screen::clipboard_follow::set_test_clipboard(Box::new(clipboard.clone()));
+            let addr = serve(Arc::new(UpgradedConnectionRegistry::new())).await;
+            let mut client = connect(addr, "/terminal/ws", ORIGIN).await.unwrap();
+            send_request(
+                &mut client,
+                "authenticate",
+                json!({ "token": "terminal-access-token" }),
+            )
+            .await;
+            assert_eq!(reply_to(&mut client, "authenticate").await["success"], true);
+
+            clipboard.copy("before following");
+            assert_eq!(next_copy(&mut client, QUIET).await, None, "not asked for");
+
+            send_request(&mut client, "follow_clipboard", json!({ "enabled": true })).await;
+            let reply = reply_to(&mut client, "follow_clipboard").await;
+            assert_eq!(reply["data"]["following"], true, "{reply}");
+            assert_eq!(
+                next_copy(&mut client, QUIET).await,
+                None,
+                "earlier content stays on the host"
+            );
+
+            clipboard.copy("from pbcopy");
+            assert_eq!(
+                next_copy(&mut client, SOON).await.as_deref(),
+                Some("from pbcopy")
+            );
+            assert_eq!(next_copy(&mut client, QUIET).await, None, "sent once");
+
+            send_request(&mut client, "follow_clipboard", json!({ "enabled": false })).await;
+            let reply = reply_to(&mut client, "follow_clipboard").await;
+            assert_eq!(reply["data"]["following"], false, "{reply}");
+            clipboard.copy("after leaving");
+            assert_eq!(next_copy(&mut client, QUIET).await, None);
+        }
+
+        #[tokio::test]
+        async fn withdrawing_terminal_input_ends_clipboard_following() {
+            let authority = terminal_authority();
+            let paired = authority
+                .pair_device(crate::web::devices::PairRequest {
+                    code: authority.issue_pairing_code().unwrap().code,
+                    name: "Phone".into(),
+                    platform: "test".into(),
+                })
+                .unwrap();
+            let clipboard = HostClipboard::holding("");
+            crate::screen::clipboard_follow::set_test_clipboard(Box::new(clipboard.clone()));
+            let addr = serve_with(
+                Arc::new(UpgradedConnectionRegistry::new()),
+                Arc::clone(&authority),
+            )
+            .await;
+            let mut client = connect(addr, "/terminal/ws", ORIGIN).await.unwrap();
+            send_request(
+                &mut client,
+                "authenticate",
+                json!({ "token": paired.device_token }),
+            )
+            .await;
+            assert_eq!(reply_to(&mut client, "authenticate").await["success"], true);
+            authority
+                .set_device_scopes(
+                    &paired.device_id,
+                    vec!["view".into(), "terminal.input".into()],
+                )
+                .unwrap();
+            send_request(&mut client, "follow_clipboard", json!({ "enabled": true })).await;
+            let reply = reply_to(&mut client, "follow_clipboard").await;
+            assert_eq!(reply["data"]["following"], true, "{reply}");
+
+            authority
+                .set_device_scopes(&paired.device_id, vec!["view".into()])
+                .unwrap();
+            clipboard.copy("no longer allowed");
+            assert_eq!(next_copy(&mut client, QUIET).await, None);
+            send_request(&mut client, "follow_clipboard", json!({ "enabled": true })).await;
+            let reply = reply_to(&mut client, "follow_clipboard").await;
+            assert_eq!(reply["code"], "FORBIDDEN", "{reply}");
         }
 
         #[tokio::test]

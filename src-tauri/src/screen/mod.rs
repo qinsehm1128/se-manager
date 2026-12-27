@@ -6,6 +6,7 @@
 #![allow(dead_code, unused_imports)] // Consumed by the separately delivered host adapters.
 
 pub(crate) mod audio;
+pub(crate) mod clipboard_follow;
 mod codec;
 pub(crate) mod cursor;
 mod h264;
