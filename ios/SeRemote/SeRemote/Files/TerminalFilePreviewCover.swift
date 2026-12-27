@@ -159,7 +159,8 @@ struct TerminalFilePreviewCover: View {
                         availableHeight: proxy.size.height,
                         mode: previewMode,
                         filePath: request.path,
-                        hostHTTP: session.http
+                        hostHTTP: session.http,
+                        onRetry: { Task { await session.files.refresh() } }
                     )
                     .id(request.path)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -168,6 +169,7 @@ struct TerminalFilePreviewCover: View {
                     .padding(.bottom, chromeVisible ? 104 : 24)
                 }
                 .scrollIndicators(.hidden)
+                .refreshable { await session.files.refresh() }
                 .simultaneousGesture(
                     TapGesture().onEnded { chromeVisible.toggle() }
                 )
@@ -382,6 +384,7 @@ struct FilePreviewBody: View {
     let mode: PreviewMode
     let filePath: String?
     let hostHTTP: HostHTTP?
+    var onRetry: (() -> Void)?
 
     @State private var imageScale: CGFloat = 1
     @GestureState private var imagePinch: CGFloat = 1
@@ -394,7 +397,17 @@ struct FilePreviewBody: View {
     var body: some View {
         Group {
             if let failure {
-                message(FilePanelPresentation.message(for: failure))
+                VStack(alignment: .leading, spacing: 4) {
+                    message(FilePanelPresentation.message(for: failure))
+                    // Size, binary and format limits do not change on a retry.
+                    if failure == .unavailable, let onRetry {
+                        Button("Retry", action: onRetry)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .seHitTarget()
+                            .accessibilityIdentifier("file-preview-retry")
+                    }
+                }
             } else if let kind {
                 switch kind {
                 case .markdown:

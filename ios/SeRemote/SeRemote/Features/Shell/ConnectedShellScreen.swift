@@ -57,10 +57,13 @@ struct ConnectedShellScreen: View {
     @State private var openChain: Task<Bool, Never>?
     @State private var landingNotice: String?
     @State private var refreshingHub = false
+    /// Only a refresh somebody asked for shows progress, not the 15 s poll.
+    @State private var showsHubProgress = false
     @State private var hubRefreshTask: Task<Void, Never>?
     @State private var hubQuery = TerminalHubIndex.Query()
     @State private var switcherQuery = TerminalHubIndex.Query()
     @State private var showsSwitcher = false
+    @State private var switcherEdits = TerminalHubEdits()
     @State private var newTerminalRoute: TerminalsHubScreen.NewTerminalRoute?
     @State private var didBootstrap = false
     init(
@@ -563,7 +566,7 @@ struct ConnectedShellScreen: View {
                                         themeIcon: themeIcon,
                                         lastTerminalID: navigation.openRequest?.terminalID,
                                         allowsCreate: link.allows("terminal.create"),
-                                        isRefreshing: refreshingHub,
+                                        isRefreshing: showsHubProgress,
                                         notice: landingNotice,
                                         query: $hubQuery,
                                         onRefresh: { await refreshHub() },
@@ -734,7 +737,6 @@ struct ConnectedShellScreen: View {
             store: store,
             session: session,
             currentLink: link,
-            canOpenCurrent: link.allows("screen.view") && session.desktopSupported != false,
             onPairNewMac: { showsRemotePairing = true },
             onOpenSettings: onOpenSettings,
             onDisconnectCurrent: {
@@ -756,13 +758,25 @@ struct ConnectedShellScreen: View {
             }
         )
         .safeAreaInset(edge: .top) {
-            if case .failed = session.phase {
-                Button("Reconnect") { Task { await session.retry() } }.seHitTarget()
+            if case .failed(let message) = session.phase {
+                SeErrorBanner(message: message, retryTitle: String(localized: "Reconnect")) {
+                    Task { await session.retry() }
+                }
+                .padding(.horizontal, SeSpace.md)
             } else if link.allows("screen.view") && session.desktopSupported == nil {
                 if session.desktopSupportProbeFailed {
-                    Button("Retry") { Task { await session.refreshDesktopSupport() } }.seHitTarget()
+                    SeErrorBanner(message: String(localized: "No response", table: "Connection")) {
+                        Task { await session.refreshDesktopSupport() }
+                    }
+                    .padding(.horizontal, SeSpace.md)
                 } else {
-                    ProgressView()
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(verbatim: session.telemetry.attempt?.status ?? String(localized: "Reading display info…", table: "Connection"))
+                            .font(SeNocturneType.font(12))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
@@ -846,6 +860,10 @@ struct ConnectedShellScreen: View {
 
     // MARK: - Workbench
 
+    private func quickRecord(_ id: String) -> QuickTerminalRecordWire? {
+        session.quickTerminals.records.first(where: { $0.id == id })
+    }
+
     /// The in-terminal switcher: the hub's own list, searchable and filterable
     /// across every project, with the current shell highlighted.
     private var switcherSheet: some View {
@@ -854,6 +872,9 @@ struct ConnectedShellScreen: View {
             query: $switcherQuery,
             selectedTerminalID: terminalModel.activeID,
             isLoading: TerminalsHubScreen.isLoading(state: hub.state, summaryCount: hub.summaries.count),
+            errorMessage: switcherEdits.errorMessage,
+            loadError: hub.errorMessage,
+            onDismissError: { switcherEdits.errorMessage = nil },
             actions: TerminalHubActions(
                 openShell: { shell in
                     showsSwitcher = false
@@ -878,48 +899,11 @@ struct ConnectedShellScreen: View {
                     showsSwitcher = false
                     newTerminalRoute = .init(projectID: id)
                 },
-                renameQuick: { _ in },
-                closeQuick: { id in
-                    Task {
-                        let activeID = terminalModel.activeID
-                        let record = session.quickTerminals.records.first(where: { $0.id == id })
-                        // Closing the quick terminal that owns the visible shell
-                        // must leave the workbench before the host ends its PTY.
-                        if let activeID, let record,
-                           record.terminalId == activeID || record.terminalIds.contains(activeID) {
-                            closeWorkbench()
-                            await terminalModel.back()
-                        }
-                        do {
-                            try await session.quickTerminals.close(id: id)
-                        } catch {
-                            landingNotice = error.localizedDescription
-                            HostLog.session.error("Closing quick terminal from switcher failed")
-                        }
-                        await refreshHub()
-                    }
-                },
-                deleteQuick: { _ in },
+                renameQuick: { id in switcherEdits.beginRename(quickRecord(id)) },
+                closeQuick: { id in switcherEdits.pending = quickRecord(id).map { .closeQuick($0) } },
+                deleteQuick: { id in switcherEdits.pending = quickRecord(id).map { .deleteQuick($0) } },
                 closeShell: { shell in
-                    Task {
-                        if shell.id == terminalModel.activeID {
-                            closeWorkbench()
-                            await terminalModel.back()
-                        }
-                        do {
-                            if let quickID = shell.quickID {
-                                try await session.quickTerminals.closeTerminal(id: quickID, terminalId: shell.id)
-                            } else {
-                                // A plain project/workspace shell: terminate the
-                                // host PTY directly, taking a scope if needed.
-                                try await session.terminalSocket.terminate(terminalId: shell.id)
-                            }
-                        } catch {
-                            landingNotice = error.localizedDescription
-                            HostLog.session.error("Closing shell from switcher failed")
-                        }
-                        await refreshHub()
-                    }
+                    switcherEdits.pending = .closeShell(shell.quickID.flatMap(quickRecord), shell)
                 },
                 openPort: { port in
                     guard let url = session.previewURL(for: port) else { return }
@@ -945,6 +929,12 @@ struct ConnectedShellScreen: View {
             }
             .padding(.top, 8)
         }
+        .terminalHubDialogs(switcherEdits, session: session, willEnd: { ending in
+            // Leave the workbench before the host ends the shell it shows.
+            guard let activeID = terminalModel.activeID, ending.contains(activeID) else { return }
+            closeWorkbench()
+            await terminalModel.back()
+        }, onDone: { await refreshHub() })
         .background(mode.sheetSurface.ignoresSafeArea())
         .presentationDetents([.large, .medium])
         .presentationDragIndicator(.visible)
@@ -1117,7 +1107,11 @@ struct ConnectedShellScreen: View {
                         HStack {
                             Text(saved.title).foregroundStyle(palette.ink)
                             Spacer()
-                            if saved.id == link.id { Text("Current").font(SeNocturneType.font(9, mono: true)) }
+                            if saved.id == link.id {
+                                Text("Current").font(SeNocturneType.font(9, mono: true))
+                            } else if saved.isRevoked {
+                                Text("Pairing needed").font(SeNocturneType.font(11)).foregroundStyle(palette.inkTertiary)
+                            }
                         }
                         .frame(minHeight: 44)
                     }
@@ -1251,7 +1245,7 @@ struct ConnectedShellScreen: View {
                     isConnected: session.phase == .connected,
                     isBackgrounded: session.isBackgrounded
                 ) else { continue }
-                await refreshHub()
+                await refreshHub(showsProgress: false)
             }
         }
     }
@@ -1260,17 +1254,20 @@ struct ConnectedShellScreen: View {
     /// live shell ids are the exclusion set that keeps those shells out of the
     /// project groups, and a shell spawned on the host or by `open` must be
     /// picked up by the same poll (and by the manual refresh button).
-    private func refreshHub() async {
+    private func refreshHub(showsProgress: Bool = true) async {
         // A manual refresh, a poll tick and a deep-link route can overlap; one
         // in-flight list already owns the result, and a second would double the
         // host traffic for the same fifteen seconds.
-        guard session.phase == .connected, !refreshingHub else { return }
+        guard session.phase == .connected else { return }
+        if showsProgress { showsHubProgress = true }
+        guard !refreshingHub else { return }
         refreshingHub = true
         await session.quickTerminals.refresh()
         await hub.refresh(projects: session.projects.projects)
         await session.liveAgents.refreshHookStates(activeTerminalID: terminalModel.activeID)
         await session.refreshWorktreePorts(extraPaths: hub.summaries.compactMap(\.cwd))
         refreshingHub = false
+        showsHubProgress = false
     }
 
     /// Reopen the terminal that was open when the app last left this host. A

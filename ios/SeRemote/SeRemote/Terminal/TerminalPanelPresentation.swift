@@ -2,9 +2,8 @@ import Foundation
 
 /// What the more sheet's close action means for the surface it is closing.
 ///
-/// Quick terminals have a host close route, so their shell really ends.
-/// Workspace terminals have no kill route on the phone: closing only
-/// disconnects this view and the shell keeps running on the host.
+/// Closing an attached terminal ends its shell on the host. Without a live
+/// attachment only this view disconnects and the shell keeps running.
 nonisolated enum TerminalClosePolicy: Equatable, Sendable {
     case closeShell
     case disconnect
@@ -87,13 +86,15 @@ nonisolated struct TerminalPanelPresentation: Equatable, Sendable {
         permissionCount: Int,
         subtitle: String? = nil,
         fitActive: Bool = true,
-        standaloneAttached: Bool = true
+        standaloneAttached: Bool = true,
+        closeEndsShell: Bool? = nil
     ) -> TerminalPanelPresentation {
         let isStandalone = request?.attach.isStandalone ?? false
         // The host close route only exists for a quick terminal this surface is
         // actually attached to. Without a live attachment the honest action is
         // a view disconnect that leaves the shell running.
-        let closeShell = isStandalone && standaloneAttached
+        // `closeEndsShell` is the model's own answer and wins when given.
+        let closeShell = closeEndsShell ?? (isStandalone && standaloneAttached)
 
         let activeIndex = items.firstIndex(where: { $0.id == activeID })
         let counter: String

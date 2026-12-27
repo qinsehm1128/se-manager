@@ -23,6 +23,9 @@ struct HomeView: View {
         store.savedLinks.sorted { activityDate(for: $0) > activityDate(for: $1) }
     }
 
+    /// A scan that failed, kept so it can be retried without scanning again.
+    @State private var failedLink: RemoteLink?
+
     private func activityDate(for link: RemoteLink) -> Date {
         if let connected = activity.connectedDate(for: link) { return connected }
         if let opened = activity.date(for: link) { return opened }
@@ -35,6 +38,17 @@ struct HomeView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         pageTop
+                        if store.isPairing {
+                            ProgressView("Pairing device…")
+                                .font(SeNocturneType.font(12))
+                                .padding(.horizontal, 22)
+                                .padding(.top, 12)
+                        }
+                        if let error = store.errorMessage {
+                            SeErrorBanner(message: error, retry: retryScan)
+                                .padding(.horizontal, 18)
+                                .padding(.top, 12)
+                        }
                         if !store.savedLinks.isEmpty {
                             SeGroupLabel(title: String(localized: "Recent hosts"), count: String(format: "%02d", store.savedLinks.count))
                         }
@@ -59,17 +73,6 @@ struct HomeView: View {
                                 }
                             }
                             .padding(.horizontal, 18)
-                        }
-
-                        if store.isPairing {
-                            ProgressView("Pairing device…")
-                                .font(SeNocturneType.font(12))
-                                .padding(.horizontal, 22)
-                        }
-                        if let error = store.errorMessage {
-                            SeErrorBanner(message: error)
-                                .padding(.horizontal, 18)
-                                .padding(.top, 8)
                         }
 
                     }
@@ -179,7 +182,7 @@ struct HomeView: View {
             latency: nil,
             // Pre-connection there is no active link, so `activeLink == link`
             // is always false here and would paint every saved host offline.
-            online: nil,
+            online: link.isRevoked ? false : nil,
             onTap: { open(link) },
             onMore: { actionLink = link }
         )
@@ -200,6 +203,7 @@ struct HomeView: View {
     }
 
     private func pair() {
+        failedLink = nil
         store.dismissError()
         showPairing = true
     }
@@ -229,6 +233,7 @@ struct HomeView: View {
     }
 
     private func meta(for link: RemoteLink) -> String {
+        if link.isRevoked { return String(localized: "Pairing needed") }
         if let date = activity.connectedDate(for: link) {
             return String(localized: "Last connected") + " " + relative(date)
         }
@@ -255,6 +260,7 @@ struct HomeView: View {
     private func open(_ link: RemoteLink) {
         // A rescan folds into the saved record it belongs to, so record the open
         // against the record that survives rather than the freshly parsed link.
+        failedLink = nil
         let stored = store.connect(link: link)
         activity.recordOpen(stored)
     }
@@ -262,11 +268,23 @@ struct HomeView: View {
     private func connectPendingLink() {
         guard let link = pendingLink else { store.cancelPairing(); return }
         pendingLink = nil
+        connectScanned(link)
+    }
+
+    private var retryScan: (() -> Void)? {
+        guard let failedLink else { return nil }
+        return { connectScanned(failedLink) }
+    }
+
+    private func connectScanned(_ link: RemoteLink) {
+        failedLink = nil
+        store.dismissError()
         Task {
             do {
                 let stored = try await store.connectScanned(link)
                 activity.recordOpen(stored)
             } catch {
+                failedLink = link
                 store.errorMessage = error.localizedDescription
             }
         }
@@ -275,6 +293,7 @@ struct HomeView: View {
     private func consumePairingRequest() {
         guard store.pairingRequested else { return }
         store.pairingRequested = false
+        failedLink = nil
         store.dismissError()
         showPairing = true
     }

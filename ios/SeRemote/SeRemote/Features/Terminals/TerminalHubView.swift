@@ -26,6 +26,8 @@ struct TerminalHubView<Header: View>: View {
     var isLoading = false
     var notice: String?
     var errorMessage: String?
+    /// The list itself could not be loaded, so an empty list proves nothing.
+    var loadError: String?
     var onDismissNotice: (() -> Void)?
     var onDismissError: (() -> Void)?
     let actions: TerminalHubActions
@@ -65,6 +67,10 @@ struct TerminalHubView<Header: View>: View {
             }
             if let errorMessage {
                 NocturneNotice(message: errorMessage, isError: true, onDismiss: onDismissError)
+                    .hubRow(top: 10)
+            }
+            if let loadError, !index.isEmpty(in: query.segment) {
+                SeErrorBanner(message: loadError, retry: reload)
                     .hubRow(top: 10)
             }
 
@@ -176,7 +182,7 @@ struct TerminalHubView<Header: View>: View {
             if index.showsGroupHeaders {
                 groupHeader(group).hubRow(top: 6)
             }
-            if !collapsedGroups.contains(group.id) {
+            if !isCollapsed(group) {
                 ForEach(group.projects) { project in
                     if project.shells.count == 1, let shell = project.shells.first {
                         singleTerminalProjectCard(project, shell: shell)
@@ -218,8 +224,17 @@ struct TerminalHubView<Header: View>: View {
         .hubRow()
     }
 
+    private func reload() {
+        Task { await actions.refresh() }
+    }
+
+    /// Matches are never hidden inside a collapsed group.
+    private func isCollapsed(_ group: TerminalHubIndex.GroupSection) -> Bool {
+        !query.isFiltering && collapsedGroups.contains(group.id)
+    }
+
     func groupHeader(_ group: TerminalHubIndex.GroupSection) -> some View {
-        let collapsed = collapsedGroups.contains(group.id)
+        let collapsed = isCollapsed(group)
         return Button {
             if collapsed { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) }
         } label: {
@@ -235,13 +250,16 @@ struct TerminalHubView<Header: View>: View {
                     .padding(.vertical, 1)
                     .background(mode.insetFill, in: Capsule(style: .continuous))
                 Spacer(minLength: 0)
-                SeIconView(icon: .chevronDown, size: 11, stroke: 1.6, color: palette.inkTertiary)
-                    .rotationEffect(.degrees(collapsed ? -90 : 0))
+                if !query.isFiltering {
+                    SeIconView(icon: .chevronDown, size: 11, stroke: 1.6, color: palette.inkTertiary)
+                        .rotationEffect(.degrees(collapsed ? -90 : 0))
+                }
             }
             .padding(.horizontal, 4)
             .seHitTarget()
         }
         .buttonStyle(SePressable())
+        .allowsHitTesting(!query.isFiltering)
         .accessibilityLabel(Text(verbatim: group.name))
         .accessibilityValue(Text(collapsed ? hubText("Collapsed") : hubText("Expanded")))
         .accessibilityAddTraits(.isHeader)
@@ -767,8 +785,8 @@ struct TerminalHubView<Header: View>: View {
             .accessibilityLabel(
                 Text(
                     verbatim: isSingle
-                        ? "Open \(first.processName) on port \(first.port)"
-                        : "Show \(ports.count) listening ports"
+                        ? hubText("Open \(first.processName) on port \(String(first.port))")
+                        : hubText("Show \(ports.count) listening ports")
                 )
             )
         }
@@ -848,7 +866,7 @@ struct TerminalHubView<Header: View>: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(SePressable())
-                        .accessibilityLabel(Text(verbatim: "Open \(port.processName) on port \(port.port)"))
+                        .accessibilityLabel(Text(verbatim: hubText("Open \(port.processName) on port \(String(port.port))")))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -917,6 +935,24 @@ struct TerminalHubView<Header: View>: View {
                 Text(verbatim: hubText("Loading terminals…"))
                     .font(SeNocturneType.font(15))
                     .foregroundStyle(palette.inkSecondary)
+            } else if let loadError {
+                SeIconView(icon: .terminal, size: 20, stroke: 1.6, color: palette.inkTertiary)
+                Text(verbatim: hubText("Could not load terminals"))
+                    .font(SeNocturneType.font(15, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                Text(verbatim: loadError)
+                    .font(SeNocturneType.font(12))
+                    .foregroundStyle(palette.inkSecondary)
+                    .multilineTextAlignment(.center)
+                Button(action: reload) {
+                    Text("Retry")
+                        .font(SeNocturneType.font(13, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 14)
+                        .seHitTarget()
+                }
+                .buttonStyle(SePressable())
+                .accessibilityIdentifier("terminalHub.retry")
             } else if query.isFiltering {
                 SeIconView(icon: .search, size: 20, stroke: 1.6, color: palette.inkTertiary)
                 Text(verbatim: hubText("No matching terminals"))
@@ -1224,9 +1260,9 @@ struct AgentSignalIndicator: View {
     private var accessibilityText: String {
         switch signal {
         case .needsYou: TerminalHubIndex.StatusFilter.needsYou.title
-        case .working: "Working"
-        case .doneUnread: "Done"
-        case .idle: "Idle"
+        case .working: String(localized: "Working")
+        case .doneUnread: String(localized: "Done")
+        case .idle: String(localized: "Idle")
         }
     }
 

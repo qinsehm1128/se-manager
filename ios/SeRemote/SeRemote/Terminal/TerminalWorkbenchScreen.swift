@@ -502,6 +502,20 @@ struct TerminalWorkbenchScreen: View {
                 Text("Attaching to the host shell…")
                     .font(SeNocturneType.font(10, mono: true))
                     .foregroundStyle(palette.inkSecondary)
+            } else if model.openFailed {
+                SeIconView(icon: .terminal, size: 22, stroke: 1.6, color: palette.inkTertiary)
+                Text("Could not open this terminal")
+                    .font(SeNocturneType.headline)
+                    .foregroundStyle(palette.ink)
+                Button(action: reloadActiveTerminal) {
+                    Text("Retry")
+                        .font(SeNocturneType.font(13, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 14)
+                        .seHitTarget()
+                }
+                .buttonStyle(SePressable())
+                .accessibilityIdentifier("terminal-open-retry")
             } else {
                 SeIconView(icon: .terminal, size: 22, stroke: 1.6, color: palette.inkTertiary)
                 Text("No live terminal")
@@ -563,7 +577,7 @@ struct TerminalWorkbenchScreen: View {
                         // A failed kill leaves the surface mounted so its error
                         // banner is visible; every other outcome leaves the
                         // workbench.
-                        if result == .disconnectedView, model.request != nil { return }
+                        if result == .disconnectedView, model.request != nil || model.openFailed { return }
                         onBack()
                     }
                 }
@@ -604,7 +618,11 @@ struct TerminalWorkbenchScreen: View {
             case .git:
                 GitFeatureView(session: session)
             case .screenText:
-                ScreenFeatureView(session: session)
+                ScreenFeatureView(
+                    session: session,
+                    terminalID: model.activeID,
+                    terminalTitle: model.panelPresentation.title
+                )
             case .search:
                 SearchFeatureView(session: session, onOpenFile: {
                     let path = session.files.currentPreviewPath

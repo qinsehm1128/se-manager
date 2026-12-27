@@ -34,13 +34,15 @@ struct PreviewModeToggle: View {
                             mode == option ? palette.ink : Color.clear,
                             in: Capsule(style: .continuous)
                         )
-                        .contentShape(Capsule())
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(mode == option ? .isSelected : [])
             }
         }
-        .padding(2)
+        .padding(.horizontal, 2)
+        .padding(.vertical, -7)
         .background(palette.cardAlt, in: Capsule(style: .continuous))
         .overlay {
             Capsule(style: .continuous).stroke(palette.stroke, lineWidth: 1)

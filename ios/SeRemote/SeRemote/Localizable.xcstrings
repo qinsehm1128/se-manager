@@ -1148,7 +1148,14 @@
       }
     },
     "All groups" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部分组"
+          }
+        }
+      }
     },
     "All terminals for this shortcut were closed." : {
       "extractionState" : "stale",
@@ -1772,6 +1779,16 @@
         }
       }
     },
+    "Catching up" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在同步"
+          }
+        }
+      }
+    },
     "Changes" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1875,7 +1892,14 @@
       }
     },
     "Choose a file" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择文件"
+          }
+        }
+      }
     },
     "Choose a file to view its read-only contents." : {
       "extractionState" : "stale",
@@ -2275,7 +2299,14 @@
       }
     },
     "Composing" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在输入"
+          }
+        }
+      }
     },
     "Computer keyboard" : {
       "localizations" : {
@@ -2503,7 +2534,14 @@
       }
     },
     "Connection telemetry" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接状态"
+          }
+        }
+      }
     },
     "Context" : {
       "extractionState" : "stale",
@@ -2866,6 +2904,16 @@
         }
       }
     },
+    "Could not open this terminal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打不开这个终端"
+          }
+        }
+      }
+    },
     "Could not share the screenshot. Check host screen recording permission and connection, then try again." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2969,6 +3017,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在主机上创建…"
+          }
+        }
+      }
+    },
+    "Disabled" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已停用"
           }
         }
       }
@@ -3487,7 +3545,14 @@
       }
     },
     "Desktop stream telemetry" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "桌面画面状态"
+          }
+        }
+      }
     },
     "Detach" : {
       "extractionState" : "stale",
@@ -4478,7 +4543,14 @@
       }
     },
     "Function keys" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "功能键"
+          }
+        }
+      }
     },
     "Git" : {
       "localizations" : {
@@ -4544,10 +4616,24 @@
       }
     },
     "Group filter" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分组筛选"
+          }
+        }
+      }
     },
     "Groups" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分组"
+          }
+        }
+      }
     },
     "Handle" : {
       "localizations" : {
@@ -5226,7 +5312,14 @@
       }
     },
     "Larger text" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大文字"
+          }
+        }
+      }
     },
     "Larger Text" : {
       "localizations" : {
@@ -5291,7 +5384,14 @@
       }
     },
     "Latency" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "延迟"
+          }
+        }
+      }
     },
     "Leave the title empty to clear it and use the fallback title." : {
       "extractionState" : "stale",
@@ -5442,7 +5542,14 @@
       }
     },
     "Loading plugins…" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载插件…"
+          }
+        }
+      }
     },
     "Loading quick terminals…" : {
       "extractionState" : "stale",
@@ -5456,7 +5563,14 @@
       }
     },
     "Loading snapshot…" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载快照…"
+          }
+        }
+      }
     },
     "Loading task details…" : {
       "extractionState" : "stale",
@@ -5649,7 +5763,14 @@
       }
     },
     "Main keyboard" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主键盘"
+          }
+        }
+      }
     },
     "Manage host" : {
       "localizations" : {
@@ -6222,7 +6343,14 @@
       }
     },
     "No internet connection." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有网络连接。"
+          }
+        }
+      }
     },
     "No live terminal" : {
       "localizations" : {
@@ -6275,7 +6403,14 @@
       }
     },
     "No matching projects" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的项目"
+          }
+        }
+      }
     },
     "No matching terminals" : {
 
@@ -6323,7 +6458,14 @@
       }
     },
     "No project" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无项目"
+          }
+        }
+      }
     },
     "No project selected" : {
       "extractionState" : "stale",
@@ -6451,7 +6593,14 @@
       }
     },
     "No snapshot text available" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有可用的快照文字"
+          }
+        }
+      }
     },
     "No staged changes" : {
       "extractionState" : "stale",
@@ -6732,6 +6881,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未启动"
+          }
+        }
+      }
+    },
+    "Not supported" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持"
           }
         }
       }
@@ -7558,6 +7717,16 @@
         }
       }
     },
+    "Out of sync" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未同步"
+          }
+        }
+      }
+    },
     "Overlap" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -7658,7 +7827,14 @@
       }
     },
     "Paired keys" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "成对按键"
+          }
+        }
+      }
     },
     "Pairing code expired. Scan a new QR code on the host." : {
       "localizations" : {
@@ -8130,7 +8306,14 @@
       }
     },
     "Preview" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览"
+          }
+        }
+      }
     },
     "Preview mode" : {
       "localizations" : {
@@ -8319,7 +8502,14 @@
       }
     },
     "Quick" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快捷"
+          }
+        }
+      }
     },
     "Quick action" : {
       "extractionState" : "stale",
@@ -8597,7 +8787,14 @@
       }
     },
     "Recent" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近"
+          }
+        }
+      }
     },
     "Recent desks" : {
       "extractionState" : "stale",
@@ -8714,7 +8911,14 @@
       }
     },
     "Reconnects" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重连次数"
+          }
+        }
+      }
     },
     "Refresh" : {
       "localizations" : {
@@ -9449,7 +9653,14 @@
       }
     },
     "Save as quick terminal" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存为快捷终端"
+          }
+        }
+      }
     },
     "Save the new title on the host. An empty title restores the default name." : {
       "extractionState" : "stale",
@@ -9848,7 +10059,14 @@
       }
     },
     "Search projects" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索项目"
+          }
+        }
+      }
     },
     "Search projects, terminals, branches" : {
 
@@ -10368,7 +10586,14 @@
       }
     },
     "Shift key" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shift 键"
+          }
+        }
+      }
     },
     "Shift modifier" : {
       "extractionState" : "stale",
@@ -10569,7 +10794,14 @@
       }
     },
     "Smaller text" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小文字"
+          }
+        }
+      }
     },
     "Smaller Text" : {
       "localizations" : {
@@ -10757,6 +10989,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开始时间"
+          }
+        }
+      }
+    },
+    "Starting" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动"
           }
         }
       }
@@ -10968,7 +11210,14 @@
       }
     },
     "Switch to computer keyboard" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到电脑键盘"
+          }
+        }
+      }
     },
     "Switch to Control to use the trackpad." : {
       "localizations" : {
@@ -11014,7 +11263,14 @@
       }
     },
     "Switch to phone keyboard" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到手机键盘"
+          }
+        }
+      }
     },
     "System" : {
       "extractionState" : "stale",
@@ -11117,7 +11373,14 @@
       }
     },
     "Tap to latch Shift for the next key (e.g. Shift+Tab), or hold while tapping." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点后下一个按键带 Shift（例如 Shift+Tab），也可以按住再点其他键。"
+          }
+        }
+      }
     },
     "Tap to latch the next key, or hold while typing a key." : {
       "localizations" : {
@@ -11445,7 +11708,14 @@
       }
     },
     "That file is empty." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个文件是空的。"
+          }
+        }
+      }
     },
     "That file is not an image." : {
       "extractionState" : "stale",
@@ -11634,13 +11904,34 @@
       }
     },
     "The file could not be sent." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件没有发送成功。"
+          }
+        }
+      }
     },
     "The file is empty." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件是空的。"
+          }
+        }
+      }
     },
     "The file is larger than 25 MiB." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件超过 25 MiB。"
+          }
+        }
+      }
     },
     "The file may be untracked or unchanged. The host returned no diff." : {
       "extractionState" : "stale",
@@ -11675,7 +11966,14 @@
       }
     },
     "The host could not be reached." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连不上主机。"
+          }
+        }
+      }
     },
     "The host could not open this file preview." : {
       "localizations" : {
@@ -11688,7 +11986,14 @@
       }
     },
     "The host could not stage the file." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主机没能暂存这个文件。"
+          }
+        }
+      }
     },
     "The host could not stage the image." : {
       "extractionState" : "stale",
@@ -12138,10 +12443,24 @@
       }
     },
     "The page could not be loaded." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页面加载失败。"
+          }
+        }
+      }
     },
     "The page took too long to load." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页面加载超时。"
+          }
+        }
+      }
     },
     "The password is stored only in this iPhone's keychain. After you confirm with Face ID it is sent over the encrypted direct link to this Mac; it is never relayed." : {
       "localizations" : {
@@ -12235,7 +12554,14 @@
       }
     },
     "The photo could not be read." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取这张照片。"
+          }
+        }
+      }
     },
     "The request appears on the host; confirm the device name and location." : {
       "extractionState" : "stale",
@@ -12611,7 +12937,14 @@
       }
     },
     "This device needs terminal input permission to send files." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备需要终端输入权限才能发送文件。"
+          }
+        }
+      }
     },
     "This device needs terminal input permission to send images." : {
       "extractionState" : "stale",
@@ -12697,7 +13030,14 @@
       }
     },
     "This file type can't be sent." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不能发送这种类型的文件。"
+          }
+        }
+      }
     },
     "This folder is empty." : {
       "extractionState" : "stale",
@@ -12979,10 +13319,24 @@
       }
     },
     "This preview resource could not be loaded." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览资源加载失败。"
+          }
+        }
+      }
     },
     "This project has no host folder, so it cannot be saved as a quick terminal." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个项目在主机上没有文件夹，不能存为快捷终端。"
+          }
+        }
+      }
     },
     "This removes the saved host and its access secret from this device. It does not change your desktop." : {
       "extractionState" : "stale",
@@ -13199,7 +13553,14 @@
       }
     },
     "Transport" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "传输方式"
+          }
+        }
+      }
     },
     "Trigger" : {
       "extractionState" : "stale",
@@ -13349,7 +13710,14 @@
       }
     },
     "Ungrouped" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未分组"
+          }
+        }
+      }
     },
     "Unified diff" : {
       "extractionState" : "stale",

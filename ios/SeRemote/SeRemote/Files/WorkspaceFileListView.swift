@@ -40,10 +40,7 @@ struct WorkspaceFileListView: View {
                     if entries.isEmpty && !isLoading {
                         SeEmptyState(
                             title: hasError ? String(localized: "Folder unavailable") : String(localized: "No files"),
-                            systemImage: hasError ? "folder.badge.questionmark" : "folder",
-                            message: hasError
-                                ? String(localized: "Use Refresh above to load this folder again.")
-                                : nil
+                            systemImage: hasError ? "folder.badge.questionmark" : "folder"
                         )
                         .frame(maxWidth: .infinity, minHeight: 160)
                     } else if filteredEntries.isEmpty && !isLoading {

@@ -4,34 +4,24 @@ import VisionKit
 @MainActor
 struct ScannerView: View {
     var onScan: (String) -> Void
+    var onPasteInstead: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sePalette) private var palette
-    @State private var cameraError: String?
+    @Environment(\.openURL) private var openURL
+    @State private var cameraFailed = false
 
     var body: some View {
         ZStack {
             Color(hex: 0x12101A).ignoresSafeArea()
 
             Group {
-                if let cameraError {
-                    ContentUnavailableView(
-                        "Camera unavailable",
-                        systemImage: "camera.fill",
-                        description: Text(cameraError)
-                    )
-                    .foregroundStyle(.white)
-                } else if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
+                if !cameraFailed, DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
                     ZStack {
-                        DataScannerRepresentable(onScan: onScan, onError: { cameraError = $0 })
+                        DataScannerRepresentable(onScan: onScan, onError: { cameraFailed = true })
                         ScannerFrameOverlay()
                     }
                 } else {
-                    ContentUnavailableView(
-                        "Camera unavailable",
-                        systemImage: "qrcode.viewfinder",
-                        description: Text("Camera access may be off in iOS Settings. Close this and paste the access link instead.")
-                    )
-                    .foregroundStyle(.white)
+                    cameraUnavailable
                 }
             }
 
@@ -63,7 +53,28 @@ struct ScannerView: View {
         }
         .tint(palette.accent)
         .duoVerticalBarDisabled()
-        .seHaptic(.error, trigger: cameraError)
+        .seHaptic(.error, trigger: cameraFailed)
+    }
+
+    private var cameraUnavailable: some View {
+        ContentUnavailableView {
+            Label("Camera unavailable", systemImage: "camera.fill")
+        } actions: {
+            Button(action: onPasteInstead) {
+                Text("Paste link").font(.body.bold()).frame(maxWidth: 240, minHeight: 48)
+            }
+            .buttonStyle(SePrimaryButtonStyle())
+            .accessibilityIdentifier("scanner.paste")
+            // Settings cannot help a device that has no scanner at all.
+            if DataScannerViewController.isSupported, let settings = URL(string: UIApplication.openSettingsURLString) {
+                Button { openURL(settings) } label: {
+                    Text("Open Settings", tableName: "Connection").frame(maxWidth: 240, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("scanner.settings")
+            }
+        }
+        .foregroundStyle(.white)
     }
 }
 
@@ -185,7 +196,7 @@ private struct CornerBrackets: Shape {
 @MainActor
 private struct DataScannerRepresentable: UIViewControllerRepresentable {
     var onScan: (String) -> Void
-    var onError: (String) -> Void
+    var onError: () -> Void
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(
@@ -226,11 +237,11 @@ private struct DataScannerRepresentable: UIViewControllerRepresentable {
     @MainActor
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         var onScan: (String) -> Void
-        var onError: (String) -> Void
+        var onError: () -> Void
         weak var controller: DataScannerViewController?
         var handled = false
 
-        init(onScan: @escaping (String) -> Void, onError: @escaping (String) -> Void) {
+        init(onScan: @escaping (String) -> Void, onError: @escaping () -> Void) {
             self.onScan = onScan
             self.onError = onError
         }
@@ -249,7 +260,7 @@ private struct DataScannerRepresentable: UIViewControllerRepresentable {
             guard !handled else { return }
             handled = true
             DispatchQueue.main.async { [weak self] in
-                self?.onError(String(localized: "Camera access may be off in iOS Settings. Close this and paste the access link instead."))
+                self?.onError()
             }
         }
 

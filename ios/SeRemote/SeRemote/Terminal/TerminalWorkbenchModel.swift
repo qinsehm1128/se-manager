@@ -211,8 +211,23 @@ final class TerminalWorkbenchModel {
             permissionCount: agentPermissionCount,
             subtitle: session.currentTerminalProjectName,
             fitActive: session.terminals.displayMode == .phone,
-            standaloneAttached: activeBackend?.isLiveAttached ?? false
+            standaloneAttached: activeBackend?.isLiveAttached ?? false,
+            closeEndsShell: closeEndsShell
         )
+    }
+
+    /// What `closeActiveTerminal` does to the shell on the host.
+    private var closeEndsShell: Bool {
+        switch request?.attach {
+        case .workspace: true
+        case .standalone: activeBackend?.isLiveAttached ?? false
+        case nil: false
+        }
+    }
+
+    /// The last open failed and left no surface; `reloadActiveTerminal` retries it.
+    var openFailed: Bool {
+        activeBackend == nil && request == nil && !isOpening && failedOpenRequest != nil
     }
 
     var canvasHost: (any TerminalSurfaceCanvasHost)? {
@@ -471,22 +486,21 @@ final class TerminalWorkbenchModel {
             let record = session.quickTerminals.records.first {
                 $0.terminalId == terminalID || $0.terminalIds.contains(terminalID)
             }
-            if let record {
-                do {
-                    _ = try await session.quickTerminals.closeTerminal(id: record.id, terminalId: terminalID)
-                    return .closedQuickTerminal
-                } catch {
-                    errorMessage = error.localizedDescription
-                    return .closedQuickTerminal
-                }
-            }
-            // No quick record owns this shell: the only remaining route is the
-            // generic terminal kill.
             do {
-                try await terminateTerminal(terminalID)
+                if let record {
+                    _ = try await session.quickTerminals.closeTerminal(id: record.id, terminalId: terminalID)
+                } else {
+                    // No quick record owns this shell: the only remaining route
+                    // is the generic terminal kill.
+                    try await terminateTerminal(terminalID)
+                }
                 return .closedQuickTerminal
             } catch {
-                errorMessage = error.localizedDescription
+                // The shell still runs, so show it again together with the reason.
+                let reason = error.localizedDescription
+                HostLog.session.error("Quick terminal close failed; reopening its surface")
+                await open(request)
+                errorMessage = reason
                 return .disconnectedView
             }
         }
@@ -496,7 +510,12 @@ final class TerminalWorkbenchModel {
     /// keyboard input recovers without leaving the workbench. The PTY keeps
     /// running: this only drops the view's watch/attach and takes it again.
     func reloadActiveTerminal() async {
-        guard let request else { return }
+        guard let request else {
+            guard let failedOpenRequest else { return }
+            clearError()
+            await open(failedOpenRequest)
+            return
+        }
         panelExpanded = false
         sheetAction = nil
         clearError()

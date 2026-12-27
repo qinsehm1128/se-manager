@@ -180,7 +180,7 @@ struct GitFeatureView: View {
         let marker = marker(presentation)
         return NocturneSessionCard(
             title: change.path,
-            subtitle: [presentation.title,
+            subtitle: [presentation.localizedTitle,
                        change.staged ? String(localized: "staged") : String(localized: "unstaged")]
                 .joined(separator: " · "),
             spine: spine(presentation),

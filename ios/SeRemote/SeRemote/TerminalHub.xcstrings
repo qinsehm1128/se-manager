@@ -144,6 +144,16 @@
         }
       }
     },
+    "Could not load terminals" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能加载终端"
+          }
+        }
+      }
+    },
     "Delete" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -342,6 +352,16 @@
         }
       }
     },
+    "Open %@ on port %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 %1$@（端口 %2$@）"
+          }
+        }
+      }
+    },
     "Opens the terminal" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -459,6 +479,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索项目、终端、分支"
+          }
+        }
+      }
+    },
+    "Show %lld listening ports" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看 %lld 个监听端口"
           }
         }
       }

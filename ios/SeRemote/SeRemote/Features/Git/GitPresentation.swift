@@ -4,7 +4,10 @@ import Foundation
 /// columns. Preserve unfamiliar codes instead of silently calling them modified.
 struct GitChangePresentation: Equatable, Sendable {
     let symbol: String
+    /// Stable English name, also the localization key.
     let title: String
+
+    var localizedTitle: String { String(localized: String.LocalizationValue(title)) }
 
     static func status(_ raw: String, staged: Bool) -> Self {
         let word = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

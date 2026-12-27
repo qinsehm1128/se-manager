@@ -12,8 +12,6 @@ struct RemoteMacsView: View {
     @Bindable var store: ConnectionStore
     let session: WorkspaceSession?
     let currentLink: RemoteLink?
-    /// False when this host cannot share its desktop or does not allow it.
-    var canOpenCurrent = true
     let onPairNewMac: () -> Void
     let onOpenSettings: () -> Void
     let onDisconnectCurrent: () -> Void
@@ -44,6 +42,10 @@ struct RemoteMacsView: View {
         let isCurrent: Bool
         /// True only when this host's session has completed a handshake.
         let isOnline: Bool
+        /// The current host is still being opened.
+        let isConnecting: Bool
+        /// The host removed this device, so only a new scan helps.
+        let needsPairing: Bool
         /// Path badge from real telemetry; `unknown` when unproven.
         let path: DesktopCapabilities.PathStats.Kind
         /// Measured RTT in ms, or nil ("—") when not measured.
@@ -163,7 +165,7 @@ struct RemoteMacsView: View {
                 Spacer(minLength: 8)
                 connectButton(mac)
             }
-            badges(mac)
+            if mac.path != .unknown || mac.rttMs != nil || mac.resolution != nil || isStreaming(mac) { badges(mac) }
         }
         .padding(14)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -185,6 +187,8 @@ struct RemoteMacsView: View {
             case .ready, .unknown: break
             }
         }
+        if mac.needsPairing { return String(localized: "Pairing needed") }
+        if mac.isConnecting { return String(localized: "Connecting") }
         if mac.isOnline { return String(localized: "Online") }
         return String(localized: "Not connected")
     }
@@ -201,14 +205,12 @@ struct RemoteMacsView: View {
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(SePressable())
-            .disabled(!canOpenCurrent)
-            .opacity(canOpenCurrent ? 1 : 0.5)
             .accessibilityLabel(Text(String(localized: "Open the session for \(mac.title)")))
         } else if let link = store.savedLinks.first(where: { RemoteMacsPresentation.identity(of: $0) == mac.id }) {
             Button {
                 store.connectForRemoteControl(to: link)
             } label: {
-                Text(String(localized: "Connect"))
+                Text(link.isRevoked ? String(localized: "Pair again", table: "Connection") : String(localized: "Connect"))
                     .font(SeNocturneType.font(12.5, weight: .semibold))
                     .foregroundStyle(palette.onAccent)
                     .padding(.horizontal, 16)
@@ -216,18 +218,22 @@ struct RemoteMacsView: View {
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(SePressable())
-            .disabled(link.isRevoked)
-            .opacity(link.isRevoked ? 0.5 : 1)
-            .accessibilityLabel(Text(String(localized: "Connect to \(mac.title)")))
+            .accessibilityLabel(Text(link.isRevoked
+                ? String(localized: "Pair \(mac.title) again", table: "Connection")
+                : String(localized: "Connect to \(mac.title)")))
         }
+    }
+
+    private func isStreaming(_ mac: MacPresentation) -> Bool {
+        mac.isCurrent && session?.desktopSocket.state == .streaming
     }
 
     private func badges(_ mac: MacPresentation) -> some View {
         HStack(spacing: 6) {
-            badge(pathBadge(for: mac))
-            badge(mac.rttMs.map { "\($0) ms" } ?? String(localized: "RTT —"))
+            if mac.path != .unknown { badge(RemoteMacsPresentation.pathLabel(mac.path)) }
+            if let rtt = mac.rttMs { badge("\(rtt) ms") }
             if let resolution = mac.resolution { badge(resolution) }
-            if mac.isCurrent, session?.desktopSocket.state == .streaming {
+            if isStreaming(mac) {
                 Button(action: onDisconnectCurrent) {
                     Text(String(localized: "Disconnect"))
                         .font(SeNocturneType.font(9, mono: true))
@@ -238,16 +244,6 @@ struct RemoteMacsView: View {
                 .accessibilityLabel(Text(String(localized: "Disconnect from this Mac")))
             }
         }
-    }
-
-    /// Path badge keeps LAN / Tailnet / P2P / Relay from the live candidate
-    /// kind; other Macs honestly show `—` (no measured sample).
-    private func pathBadge(for mac: MacPresentation) -> String {
-        guard mac.isCurrent else { return String(localized: "Path —") }
-        return RemoteMacsPresentation.pathBadge(
-            telemetry: session?.activePathTelemetry,
-            pathStats: session?.desktopSocket.pathStats
-        )
     }
 
     private func badge(_ text: String) -> some View {
@@ -267,15 +263,21 @@ struct RemoteMacsView: View {
             Image(systemName: "desktopcomputer")
                 .font(.system(size: 28))
                 .foregroundStyle(palette.inkTertiary)
-            Text(String(localized: "No Macs yet"))
+            Text(filter == .online
+                ? String(localized: "No Macs online", table: "Connection")
+                : String(localized: "No Macs yet"))
                 .font(SeNocturneType.font(16, weight: .semibold))
                 .foregroundStyle(palette.ink)
-            Text(String(localized: "Open Se on the Mac, allow Remote Control, then scan the pairing code with this iPhone. It reconnects automatically on the same network."))
-                .font(SeNocturneType.font(11))
-                .foregroundStyle(palette.inkSecondary)
-                .multilineTextAlignment(.center)
-            SeSolidButton(title: String(localized: "Scan to pair"), icon: .scan, action: onPairNewMac)
-                .frame(maxWidth: 240)
+            if filter == .online {
+                Button { filter = .all } label: {
+                    Text("Show all", tableName: "Connection")
+                        .font(SeNocturneType.font(13, weight: .medium))
+                        .foregroundStyle(palette.accent)
+                        .frame(minWidth: 88, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(SeSpace.xl)
         .frame(maxWidth: .infinity)
@@ -372,6 +374,8 @@ enum RemoteMacsPresentation {
                 host: link.originHost,
                 isCurrent: isCurrent,
                 isOnline: isOnline,
+                isConnecting: isCurrent && phase == .connecting && !link.isRevoked,
+                needsPairing: link.isRevoked,
                 path: pathKind,
                 rttMs: rtt,
                 resolution: resolution,

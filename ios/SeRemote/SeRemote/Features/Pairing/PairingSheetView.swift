@@ -26,6 +26,7 @@ struct PairingSheetView: View {
     @State private var draft = ShellPairingDraft()
     @State private var showScanner = false
     @State private var scannedValue: String?
+    @State private var pastesInstead = false
     @State private var failureCount = 0
     @FocusState private var urlFocused: Bool
     @FocusState private var hostFocused: Bool
@@ -78,10 +79,16 @@ struct PairingSheetView: View {
         }
         .seHaptic(.error, trigger: failureCount)
         .fullScreenCover(isPresented: $showScanner, onDismiss: acceptScan) {
-            ScannerView { raw in
-                scannedValue = raw
-                showScanner = false
-            }
+            ScannerView(
+                onScan: { raw in
+                    scannedValue = raw
+                    showScanner = false
+                },
+                onPasteInstead: {
+                    pastesInstead = true
+                    showScanner = false
+                }
+            )
         }
     }
 
@@ -210,6 +217,10 @@ struct PairingSheetView: View {
     }
 
     private func acceptScan() {
+        if pastesInstead {
+            pastesInstead = false
+            method = .paste
+        }
         guard let raw = scannedValue else { return }
         scannedValue = nil
         draft.url = raw

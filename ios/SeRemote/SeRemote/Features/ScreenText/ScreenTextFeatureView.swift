@@ -10,7 +10,13 @@ struct ScreenTextFeatureView: View {
     @Environment(\.sePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    struct Origin: Identifiable {
+        let id: String
+        let title: String
+    }
+
     let session: WorkspaceSession
+    var origin: Origin?
     @Binding var selectedId: String?
 
     @State private var reply: HostScreenReadReply?
@@ -44,8 +50,12 @@ struct ScreenTextFeatureView: View {
 
     // MARK: Data
 
-    private var terminal: LiveTerminal? {
-        session.terminals.terminals.first(where: { $0.id == selectedId })
+    private var choices: [Origin] {
+        let listed = session.terminals.terminals.map {
+            Origin(id: $0.id, title: $0.title.isEmpty ? $0.id : $0.title)
+        }
+        guard let origin, !listed.contains(where: { $0.id == origin.id }) else { return listed }
+        return [origin] + listed
     }
 
     /// The single gate: a non-nil appliedSeq and a ready observation. `text` is
@@ -61,7 +71,7 @@ struct ScreenTextFeatureView: View {
     private var content: some View {
         intro
 
-        if session.terminals.terminals.isEmpty {
+        if choices.isEmpty {
             NocturneEmptyState(
                 systemImage: "terminal",
                 title: String(localized: "No terminals"),
@@ -126,17 +136,17 @@ struct ScreenTextFeatureView: View {
 
     private var terminalPicker: some View {
         Menu {
-            ForEach(session.terminals.terminals) { terminal in
+            ForEach(choices) { choice in
                 Button {
-                    selectedId = terminal.id
+                    selectedId = choice.id
                 } label: {
-                    Text(verbatim: terminal.title.isEmpty ? terminal.id : terminal.title)
+                    Text(verbatim: choice.title)
                 }
             }
         } label: {
             HStack(spacing: 10) {
                 SeIconView(icon: .terminal, size: 14, stroke: 1.6, color: palette.inkTertiary)
-                Text(verbatim: terminal.map { $0.title.isEmpty ? $0.id : $0.title }
+                Text(verbatim: choices.first(where: { $0.id == selectedId })?.title
                      ?? String(localized: "Choose a terminal"))
                     .font(SeNocturneType.font(12, weight: .medium))
                     .foregroundStyle(palette.ink)
@@ -171,7 +181,7 @@ struct ScreenTextFeatureView: View {
         NocturneCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    NocturnePill(text: reply.status.state.rawValue.capitalized,
+                    NocturnePill(text: ScreenTextPresentation.title(reply.status.state),
                                  tone: ScreenTextPresentation.semanticStatus(reply.status.state) == .completed ? .live
                                      : (ScreenTextPresentation.semanticStatus(reply.status.state) == .working ? .blue : .wait))
                     Spacer(minLength: 8)

@@ -10,6 +10,17 @@ enum ScreenTextPresentation {
         }
     }
 
+    static func title(_ state: HostScreenObservation.State) -> String {
+        switch state {
+        case .ready: String(localized: "Ready")
+        case .starting: String(localized: "Starting")
+        case .catchingUp: String(localized: "Catching up")
+        case .degraded: String(localized: "Out of sync")
+        case .disabled: String(localized: "Disabled")
+        case .unsupported: String(localized: "Not supported")
+        }
+    }
+
     static func explanation(_ state: HostScreenObservation.State) -> String {
         switch state {
         case .ready: String(localized: "The host confirmed a consistent terminal screen.")

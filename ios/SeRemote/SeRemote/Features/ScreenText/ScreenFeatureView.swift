@@ -6,11 +6,20 @@ struct ScreenFeatureView: View {
     @Environment(\.dismiss) private var dismiss
 
     let session: WorkspaceSession
+    /// The terminal this page was opened from. A quick terminal is not part of
+    /// the project list, so it brings its own title.
+    private let origin: ScreenTextFeatureView.Origin?
 
     @State private var selectedTerminalId: String?
 
+    init(session: WorkspaceSession, terminalID: String? = nil, terminalTitle: String? = nil) {
+        self.session = session
+        origin = terminalID.map { .init(id: $0, title: terminalTitle ?? $0) }
+        _selectedTerminalId = State(initialValue: terminalID)
+    }
+
     var body: some View {
-        ScreenTextFeatureView(session: session, selectedId: $selectedTerminalId)
+        ScreenTextFeatureView(session: session, origin: origin, selectedId: $selectedTerminalId)
             .background(palette.canvas.ignoresSafeArea())
             .foregroundStyle(palette.ink)
             .navigationBarBackButtonHidden(true)
@@ -54,7 +63,10 @@ struct ScreenFeatureView: View {
     private var subtitle: String {
         let host = session.origin.host() ?? String(localized: "Host")
         guard let terminal = session.terminals.terminals.first(where: { $0.id == selectedTerminalId })
-        else { return host }
+        else {
+            guard let origin, origin.id == selectedTerminalId else { return host }
+            return "\(host) · \(origin.title)"
+        }
         let title = terminal.title.isEmpty ? terminal.id : terminal.title
         return "\(host) · \(title)"
     }

@@ -37,9 +37,7 @@ struct TerminalsHubScreen: View {
     var usesSystemChrome = false
 
     @State private var newTerminal: NewTerminalRoute?
-    @State private var renaming: QuickTerminalRecordWire?
-    @State private var renameTitle = ""
-    @State private var pendingDestruction: Destruction?
+    @State private var edits = TerminalHubEdits()
     @State private var busy = false
     @State private var localNotice: String?
     @State private var localError: String?
@@ -47,20 +45,6 @@ struct TerminalsHubScreen: View {
     struct NewTerminalRoute: Identifiable {
         let projectID: String?
         var id: String { projectID ?? "__any__" }
-    }
-
-    private enum Destruction: Identifiable {
-        case closeQuick(QuickTerminalRecordWire)
-        case deleteQuick(QuickTerminalRecordWire)
-        case closeShell(QuickTerminalRecordWire?, TerminalHubIndex.Shell)
-
-        var id: String {
-            switch self {
-            case .closeQuick(let record): "close-\(record.id)"
-            case .deleteQuick(let record): "delete-\(record.id)"
-            case .closeShell(_, let shell): "shell-\(shell.id)"
-            }
-        }
     }
 
     private var index: TerminalHubIndex {
@@ -88,7 +72,7 @@ struct TerminalsHubScreen: View {
     }
 
     private var displayedNotice: String? { localNotice ?? notice }
-    private var displayedError: String? { localError ?? store.errorMessage }
+    private var displayedError: String? { edits.errorMessage ?? localError }
 
     /// True until the first host answer lands: `idle`/`loading` with an empty
     /// list means "unknown", and must not render a "no running terminals" claim.
@@ -109,11 +93,15 @@ struct TerminalsHubScreen: View {
             isLoading: isLoading,
             notice: displayedNotice,
             errorMessage: displayedError,
+            loadError: store.errorMessage,
             onDismissNotice: {
                 localNotice = nil
                 onDismissNotice?()
             },
-            onDismissError: { localError = nil },
+            onDismissError: {
+                localError = nil
+                edits.errorMessage = nil
+            },
             actions: actions
         ) {
             header(index)
@@ -133,22 +121,7 @@ struct TerminalsHubScreen: View {
             .presentationDetents(route.projectID == nil ? [.large, .medium] : [.medium])
             .presentationDragIndicator(.visible)
         }
-        .alert(hubText("Rename quick terminal"), isPresented: renameBinding) {
-            TextField(hubText("Title"), text: $renameTitle)
-            Button(hubText("Cancel"), role: .cancel) { renaming = nil }
-            Button(hubText("Rename")) { rename() }
-        }
-        .confirmationDialog(
-            pendingDestruction.map(destructionTitle) ?? "",
-            isPresented: destructionBinding,
-            titleVisibility: .visible,
-            presenting: pendingDestruction
-        ) { item in
-            Button(destructionAction(item), role: .destructive) { Task { await destroy(item) } }
-            Button(hubText("Cancel"), role: .cancel) { pendingDestruction = nil }
-        } message: { item in
-            Text(verbatim: destructionMessage(item))
-        }
+        .terminalHubDialogs(edits, session: session, onDone: onRefresh)
     }
 
     private func header(_ index: TerminalHubIndex) -> some View {
@@ -263,18 +236,10 @@ struct TerminalsHubScreen: View {
             },
             newTerminal: { newTerminal = NewTerminalRoute(projectID: nil) },
             newTerminalInProject: { id in newTerminal = NewTerminalRoute(projectID: id) },
-            renameQuick: beginRename,
-            closeQuick: { id in
-                guard let record = record(id) else { return }
-                pendingDestruction = .closeQuick(record)
-            },
-            deleteQuick: { id in
-                guard let record = record(id) else { return }
-                pendingDestruction = .deleteQuick(record)
-            },
-            closeShell: { shell in
-                pendingDestruction = .closeShell(shell.quickID.flatMap { record($0) }, shell)
-            },
+            renameQuick: { edits.beginRename(record($0)) },
+            closeQuick: { edits.pending = record($0).map { .closeQuick($0) } },
+            deleteQuick: { edits.pending = record($0).map { .deleteQuick($0) } },
+            closeShell: { edits.pending = .closeShell($0.quickID.flatMap { record($0) }, $0) },
             openPort: { port in
                 guard let url = session.previewURL(for: port) else { return }
                 openURL(url)
@@ -284,7 +249,7 @@ struct TerminalsHubScreen: View {
     }
 
     private func open(_ make: @escaping () async throws -> TerminalOpenRequest) {
-        guard !busy else { return }
+        guard !busy, !edits.busy else { return }
         busy = true
         localError = nil
         // `busy` stays set until the host answers, so a double tap cannot open
@@ -302,88 +267,5 @@ struct TerminalsHubScreen: View {
 
     private func record(_ id: String) -> QuickTerminalRecordWire? {
         session.quickTerminals.records.first(where: { $0.id == id })
-    }
-
-    private func beginRename(_ id: String) {
-        guard let record = record(id) else { return }
-        renameTitle = record.title ?? ""
-        renaming = record
-    }
-
-    private func rename() {
-        guard let record = renaming else { return }
-        renaming = nil
-        Task {
-            busy = true
-            localError = nil
-            defer { busy = false }
-            do {
-                let title = renameTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                try await session.quickTerminals.rename(id: record.id, title: title.isEmpty ? nil : title)
-                await onRefresh()
-            } catch {
-                localError = error.localizedDescription
-            }
-        }
-    }
-
-    private func destroy(_ item: Destruction) async {
-        pendingDestruction = nil
-        busy = true
-        localError = nil
-        defer { busy = false }
-        do {
-            switch item {
-            case .closeQuick(let record):
-                try await session.quickTerminals.close(id: record.id)
-            case .deleteQuick(let record):
-                try await session.quickTerminals.delete(id: record.id)
-            case .closeShell(let record, let shell):
-                if let record {
-                    try await session.quickTerminals.closeTerminal(id: record.id, terminalId: shell.id)
-                } else {
-                    try await session.terminalSocket.terminate(terminalId: shell.id)
-                }
-            }
-            await onRefresh()
-        } catch {
-            localError = error.localizedDescription
-            HostLog.session.error("Terminal hub destructive action failed")
-        }
-    }
-
-    private var renameBinding: Binding<Bool> {
-        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
-    }
-
-    private var destructionBinding: Binding<Bool> {
-        Binding(get: { pendingDestruction != nil }, set: { if !$0 { pendingDestruction = nil } })
-    }
-
-    private func destructionTitle(_ item: Destruction) -> String {
-        switch item {
-        case .closeQuick: hubText("Close its running shells?")
-        case .deleteQuick: hubText("Delete this quick terminal?")
-        case .closeShell: hubText("Close this shell?")
-        }
-    }
-
-    private func destructionAction(_ item: Destruction) -> String {
-        switch item {
-        case .closeQuick: hubText("Close shells")
-        case .deleteQuick: hubText("Delete")
-        case .closeShell: hubText("Close shell")
-        }
-    }
-
-    private func destructionMessage(_ item: Destruction) -> String {
-        switch item {
-        case .closeQuick(let record):
-            hubText("End all running shells for \(QuickTerminalPresentation.title(record))? Unsaved work may be lost. The shortcut and folder are kept.")
-        case .deleteQuick(let record):
-            hubText("Delete \(QuickTerminalPresentation.title(record)) and end all its running shells? The host folder is kept.")
-        case .closeShell(_, let shell):
-            hubText("End \(shell.title) on the host? Unsaved work may be lost.")
-        }
     }
 }

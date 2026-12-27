@@ -209,7 +209,8 @@ private struct TerminalInspectorSegmentControl: View {
                                     .matchedGeometryEffect(id: "inspector-segment-pill", in: pillNamespace)
                             }
                         }
-                        .contentShape(Capsule())
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!enabled)
@@ -217,7 +218,8 @@ private struct TerminalInspectorSegmentControl: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(2)
+        .padding(.horizontal, 2)
+        .padding(.vertical, -5)
         .background(palette.cardAlt, in: Capsule(style: .continuous))
         .overlay {
             Capsule(style: .continuous).stroke(palette.stroke, lineWidth: 1)
