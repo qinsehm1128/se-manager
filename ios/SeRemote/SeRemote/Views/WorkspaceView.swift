@@ -194,99 +194,18 @@ struct WorkspaceView: View {
     }
 
     private var connectingState: some View {
-        VStack(spacing: 16) {
-            SeStatusBadge(status: .connecting)
-            Text("Connecting to host…")
-                .font(SeTheme.display)
-            Text(link.title)
-                .font(.body)
-                .foregroundStyle(.secondary)
-            Button {
-                store.disconnect()
-            } label: {
-                Text("Cancel")
-                    .frame(minWidth: 120, minHeight: 44)
-            }
-            .buttonStyle(.bordered)
-            .padding(.top, 12)
-            .accessibilityIdentifier("connecting-cancel")
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SeTheme.canvas.ignoresSafeArea())
-        .accessibilityIdentifier("connecting")
+        ConnectingView(hostName: link.title, attempt: session.telemetry.attempt) { store.disconnect() }
     }
 
     private func failedState(_ message: String) -> some View {
-        let needsRePairing = session.needsRePairing
-        return VStack(spacing: 16) {
-            SeStatusBadge(status: .failed)
-            Text(needsRePairing
-                ? String(localized: "Pairing needed")
-                : String(localized: "Could not open this desk"))
-                .font(SeTheme.display)
-                .multilineTextAlignment(.center)
-            Text(needsRePairing
-                ? String(localized: "This host answers at a different address or no longer accepts this device. Scan its QR code once to pair again.")
-                : message)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 10) {
-                if needsRePairing {
-                    // A retry re-dials the same dead origin with the same
-                    // rejected credential. The scan is the recovery, so it is
-                    // the primary action, not a footnote.
-                    Button {
-                        store.requestRePairing()
-                    } label: {
-                        Text("Scan the QR code again")
-                            .font(.body.bold())
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 48)
-                    }
-                    .buttonStyle(SePrimaryButtonStyle())
-                    .accessibilityIdentifier("connect-repair")
-                } else {
-                    Button {
-                        Task { await session.retry() }
-                    } label: {
-                        Text("Retry")
-                            .font(.body.bold())
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 48)
-                    }
-                    .buttonStyle(SePrimaryButtonStyle())
-                }
-                Button {
-                    if needsRePairing {
-                        Task { await session.retry() }
-                    } else {
-                        store.disconnect()
-                    }
-                } label: {
-                    Text(needsRePairing ? String(localized: "Retry anyway") : String(localized: "Back"))
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                if needsRePairing {
-                    Button {
-                        store.disconnect()
-                    } label: {
-                        Text("Back")
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            .frame(maxWidth: 280)
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SeTheme.canvas.ignoresSafeArea())
-        .accessibilityIdentifier("connect-error")
+        ConnectFailedView(
+            message: message,
+            needsRePairing: session.needsRePairing,
+            attempt: session.telemetry.attempt,
+            onRetry: { Task { await session.retry() } },
+            onRePair: { store.requestRePairing() },
+            onBack: { store.disconnect() }
+        )
     }
 
     private var alertBinding: Binding<Bool> {

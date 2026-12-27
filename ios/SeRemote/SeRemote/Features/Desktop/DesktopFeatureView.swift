@@ -1421,6 +1421,9 @@ private struct DesktopSessionChromeView: View {
         let kbps = session.telemetry.desktopBitrateKbps
         let summaryParts: [String] = {
             var items: [String] = []
+            if !streaming, let link = DesktopSessionCaption.link(route: session.telemetry.activeRouteKind, carrier: socket.carrier) {
+                return [link]
+            }
             if let pathLabel { items.append(pathLabel) }
             if streaming { items.append("\(fps)fps") }
             if let rttMs { items.append("\(rttMs)ms") }
@@ -1502,7 +1505,7 @@ private struct DesktopSessionChromeView: View {
             ? "\(session.telemetry.desktopBitrateKbps) kbps (\(ConnectionTelemetry.formatByteRate(session.telemetry.desktopBytesPerSec)))"
             : "0 kbps"
         return VStack(alignment: .leading, spacing: 8) {
-            desktopStatRow(String(localized: "链路"), "\(pathLabel ?? "—") · \(session.telemetry.transport.rawValue)")
+            desktopStatRow(String(localized: "链路"), [pathLabel, socket.carrier.title].compactMap { $0 }.joined(separator: " · "))
             desktopStatRow(String(localized: "编码"), "\(codecName) · \(resolution)")
             desktopStatRow(String(localized: "帧率"), "\(session.telemetry.desktopFPS) fps")
             desktopStatRow(String(localized: "码率"), bitrateText)
@@ -1669,7 +1672,12 @@ private struct DesktopCanvasStageView: View {
 
     private var reconnectingBadge: some View {
         VStack {
-            Label("Reconnecting… Last frame", systemImage: "arrow.clockwise")
+            VStack(spacing: 3) {
+                Label("Reconnecting… Last frame", systemImage: "arrow.clockwise")
+                if let connectionDetail {
+                    Text(verbatim: connectionDetail).foregroundStyle(palette.inkSecondary)
+                }
+            }
                 .font(SeNocturneType.font(12))
                 .padding(10)
                 .background(theme.sheetSurface.opacity(0.95), in: Capsule())
@@ -1685,13 +1693,21 @@ private struct DesktopCanvasStageView: View {
             if socket.state == .connecting || socket.state == .reconnecting { ProgressView() }
             else { Image(systemName: "display").font(.system(size: 34)).accessibilityHidden(true) }
             Text(statusTitle).font(SeNocturneType.font(18, weight: .semibold))
-            Text("Your desktop appears here when the host starts sharing.")
+            Text(verbatim: connectionDetail ?? String(localized: "Your desktop appears here when the host starts sharing."))
+                .accessibilityIdentifier("desktop.connection")
                 .font(SeNocturneType.font(13))
                 .foregroundStyle(palette.inkSecondary)
                 .multilineTextAlignment(.center)
         }
         .padding(28)
         .allowsHitTesting(false)
+    }
+
+    private var connectionDetail: String? {
+        guard socket.state == .connecting || socket.state == .reconnecting else { return nil }
+        let link = DesktopSessionCaption.link(route: session.telemetry.activeRouteKind, carrier: socket.carrier)
+        let parts = [link, DesktopSessionCaption.step(socket.phase)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
     private var statusTitle: String {

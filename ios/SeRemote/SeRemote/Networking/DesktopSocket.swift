@@ -306,7 +306,9 @@ final class DesktopSocket {
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var probeNonce: UInt64?
     @ObservationIgnored private var receivedDuringProbe = false
-    @ObservationIgnored private var phase = DesktopRecovery.Phase.stopped
+    private(set) var phase = DesktopRecovery.Phase.stopped
+    /// Protocol of the current attempt; `.connecting` until one is picked.
+    private(set) var carrier = ConnectionTelemetry.TransportKind.connecting
     @ObservationIgnored private var attemptStarted = ContinuousClock.now
     @ObservationIgnored private var recoveryStarted: ContinuousClock.Instant?
     @ObservationIgnored private var retryCount = 0
@@ -411,6 +413,8 @@ final class DesktopSocket {
 
     func setPreviewState(_ preview: DesktopConnectionState) {
         state = preview
+        phase = preview == .streaming ? .streaming : .auth
+        carrier = .quic
     }
 
     func setPreviewDisplays(_ preview: [DesktopDisplay]) {
@@ -670,6 +674,7 @@ final class DesktopSocket {
         let epoch = generation
         state = recoveryStarted == nil && frame == nil ? .connecting : .reconnecting
         phase = delay == .zero ? .metadata : .backoff
+        carrier = .connecting
         connectionTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self, !Task.isCancelled, self.generation == epoch else { return }
@@ -1529,6 +1534,7 @@ final class DesktopSocket {
         // rethrown; only a transport-level failure falls back to the socket.
         if !skipQuic, let quic, quic.isReady {
             phase = .quic
+            carrier = .quic
             do {
                 try await connectOverQuic(quic, http: http, display: display, epoch: epoch)
                 return
@@ -1549,6 +1555,7 @@ final class DesktopSocket {
         components?.fragment = nil
         guard let url = components?.url else { throw HostError.unexpected("Invalid desktop WebSocket URL") }
         phase = .webSocket
+        carrier = .webSocket
         let elapsed = attemptStarted.duration(to: .now).components
         let timeout = DesktopRecovery.handshakeSeconds(elapsed: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
         guard timeout > 0 else { throw URLError(.timedOut) }

@@ -352,6 +352,7 @@ final class WorkspaceSession {
             telemetry.recordReconnect()
         }
         telemetry.setTransport(.connecting)
+        telemetry.beginAttempt()
         let connectStarted = ContinuousClock.now
         needsRePairing = false
         // Start path monitoring immediately so even if the initial handshake
@@ -380,10 +381,22 @@ final class WorkspaceSession {
                 endpoints: knownEndpoints,
                 descriptor: lastUsableDescriptor
             )
+            telemetry.updateAttempt { attempt in
+                attempt.choose(from: quicTargets.map {
+                    (Self.routeKind(for: $0.kind, directCandidate: $0.directCandidate), .quic)
+                } + candidates.map { (Self.routeKind(for: $0.kind, directCandidate: nil), .webSocket) })
+            }
             let raceResult = await raceHybridEndpoints(
                 candidates: candidates,
                 quicTargets: quicTargets,
-                descriptor: lastUsableDescriptor
+                descriptor: lastUsableDescriptor,
+                onProbe: { [weak self] route, carrier, outcome in
+                    Task { @MainActor in
+                        guard let self, self.startEpoch == epoch else { return }
+                        HostLog.session.info("Host connect lane route=\(route.rawValue, privacy: .public) protocol=\(carrier.rawValue, privacy: .public) result=\(outcome.logName, privacy: .public)")
+                        self.telemetry.updateAttempt { $0.report(route, carrier, outcome) }
+                    }
+                }
             )
             try Task.checkCancellation()
             guard startEpoch == epoch else { return }
@@ -398,6 +411,11 @@ final class WorkspaceSession {
                 let routeKind = Self.routeKind(for: winner.kind, directCandidate: winner.directCandidate)
                 applyWinningOrigin(winner.originURL, routeKind: routeKind)
                 telemetry.recordRTT(winner.rtt)
+                telemetry.updateAttempt {
+                    $0.select(routeKind, winner.transport == .quic ? .quic : .webSocket,
+                              ms: ConnectionTelemetry.milliseconds(from: winner.rtt),
+                              stage: winner.transport == .quic ? .opening : .upgrading)
+                }
 
                 if winner.transport == .quic, let readyQuic = winner.quicHandle {
                     // QUIC won directly (even if HTTP `/health` is unreachable or
@@ -431,6 +449,9 @@ final class WorkspaceSession {
                 }
             }
 
+            let carrier: ConnectionTelemetry.TransportKind = http.isQuicReady ? .quic : .webSocket
+            telemetry.updateAttempt { $0.select(activeRouteKind, carrier, stage: .opening) }
+
             // Open ACP and Terminal channels concurrently instead of serially.
             async let agentConnect: Void = connectAgent()
             async let terminalsConnect: Void = ensureTerminalsConnected()
@@ -448,6 +469,7 @@ final class WorkspaceSession {
             hasEstablishedConnection = true
             phase = .connected
             telemetry.recordConnectDuration(connectStarted.duration(to: .now))
+            telemetry.endAttempt()
             refreshTransportTelemetry()
             startRunningRefresh()
             connectionEpoch &+= 1
@@ -466,10 +488,12 @@ final class WorkspaceSession {
         } catch {
             guard startEpoch == epoch, !Task.isCancelled else { return }
             if case HostError.deviceRevoked = error {
+                telemetry.endAttempt()
                 markDeviceRevoked()
                 return
             }
             if case HostError.forbidden = error {
+                telemetry.endAttempt()
                 // The global capability notice explains the failed operation;
                 // other scopes and the mounted workspace remain usable.
                 hasEstablishedConnection = true
@@ -481,6 +505,7 @@ final class WorkspaceSession {
             }
             HostLog.session.error("Host connect failed after restart-safe retries")
             telemetry.setTransport(.offline)
+            telemetry.updateAttempt { $0.fail() }
             // The origin is the classifier's evidence: a timeout on a private
             // LAN address means the host moved, not that the Mac is slow. When
             // a multi-endpoint race failed across Relay/Tailnet, classify on
@@ -702,7 +727,7 @@ final class WorkspaceSession {
 
     // MARK: - Hybrid multi-endpoint racing helpers
 
-    private static func routeKind(
+    private nonisolated static func routeKind(
         for kind: RemoteEndpointKind,
         directCandidate: SeWireTransportCandidate?
     ) -> ConnectionTelemetry.RouteKind {
@@ -716,7 +741,7 @@ final class WorkspaceSession {
         }
     }
 
-    private static func routeKind(forCandidate kind: SeWireTransportCandidateKind) -> ConnectionTelemetry.RouteKind {
+    private nonisolated static func routeKind(forCandidate kind: SeWireTransportCandidateKind) -> ConnectionTelemetry.RouteKind {
         switch kind {
         case .lan: return .lan
         case .tailnet: return .tailnet
@@ -827,7 +852,8 @@ final class WorkspaceSession {
         candidates: [HybridEndpointRacer.Candidate],
         quicTargets: [HybridEndpointRacer.QuicTarget],
         descriptor: SeWireTransportDescriptor?,
-        tuning: HybridEndpointRacer.Tuning = .default
+        tuning: HybridEndpointRacer.Tuning = .default,
+        onProbe: (@Sendable (ConnectionTelemetry.RouteKind, ConnectionTelemetry.TransportKind, ConnectionAttempt.Outcome) -> Void)? = nil
     ) async -> HybridEndpointRacer.RaceResult<SeQuicTransport> {
         let bearer = credentials.bearer
         let singleEndpointLegacyMode = candidates.count == 1 && quicTargets.isEmpty
@@ -843,11 +869,15 @@ final class WorkspaceSession {
             let fallbackCredentials = credentials
             quicProbeClosure = { @Sendable target in
                 let creds = targetCredentials[target.originURL] ?? fallbackCredentials
-                return await Self.probeQuicTarget(
+                let outcome = await Self.probeQuicTarget(
                     target: target,
                     descriptor: pinnedDescriptor,
                     credentials: creds
                 )
+                if let onProbe, let result = Self.laneOutcome(outcome) {
+                    onProbe(Self.routeKind(for: target.kind, directCandidate: target.directCandidate), .quic, result)
+                }
+                return outcome
             }
         } else {
             quicProbeClosure = nil
@@ -857,19 +887,33 @@ final class WorkspaceSession {
             quicTargets: quicTargets,
             tuning: tuning,
             httpProbe: { @Sendable candidate in
-                await Self.probeEndpointHealth(
+                let outcome = await Self.probeEndpointHealth(
                     candidate: candidate,
                     bearer: bearer,
                     timeout: tuning.httpTimeout(for: candidate.kind),
                     retryBudget: singleEndpointLegacyMode ? .seconds(7) : nil,
                     maxAttempts: singleEndpointLegacyMode ? legacyMaxAttempts : 2
                 )
+                if let onProbe, let result = Self.laneOutcome(outcome) {
+                    onProbe(Self.routeKind(for: candidate.kind, directCandidate: nil), .webSocket, result)
+                }
+                return outcome
             },
             quicProbe: quicProbeClosure,
             onDiscardQuic: { @Sendable unused in
                 unused.cancel()
             }
         )
+    }
+
+    /// Nil for a probe that was cancelled because another one already won.
+    private nonisolated static func laneOutcome(
+        _ outcome: HybridEndpointRacer.ProbeOutcome<SeQuicTransport>
+    ) -> ConnectionAttempt.Outcome? {
+        switch outcome {
+        case .reachable(let rtt, _): .reached(ms: ConnectionTelemetry.milliseconds(from: rtt))
+        case .terminalAuth(let error), .unreachable(let error): ConnectionAttempt.failure(for: error).map { .failed($0) }
+        }
     }
 
     /// Probe one HTTP/HTTPS endpoint's `/health` route with its own `Origin`
@@ -1547,6 +1591,7 @@ final class WorkspaceSession {
         desktopUploads.cancelAll()
         disconnectRemoteControl()
         telemetry.setTransport(.offline)
+        telemetry.endAttempt()
         telemetry.setRoute(.unknown)
         activeRouteKind = .unknown
         stopDualPath()

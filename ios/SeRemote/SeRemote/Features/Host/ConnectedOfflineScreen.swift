@@ -13,7 +13,7 @@ struct ConnectedOfflineScreen: View {
     @State private var showsTranscript = false
 
     var body: some View {
-        OfflineView(host: link.title, lastSeen: "",
+        OfflineView(host: link.title, lastSeen: "", attempt: session.telemetry.attempt,
                     cached: OfflinePresentation.sessions(conversations: session.conversations.conversations, transcripts: transcripts),
                     onBack: { store.disconnect() }, onReconnect: { Task { await session.retry() } },
                     onOpenSettings: onOpenSettings,

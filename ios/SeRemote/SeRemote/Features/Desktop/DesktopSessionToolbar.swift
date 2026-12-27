@@ -3,6 +3,25 @@ import Foundation
 /// Mono caption under the feed: `LAN · 12 ms · 1470×956 · 均衡`. Every field
 /// comes from a real sample; unknown values render as `—`, never a guess.
 nonisolated enum DesktopSessionCaption {
+    /// What the page is waiting for while there is no picture yet.
+    static func step(_ phase: DesktopRecovery.Phase) -> String? {
+        switch phase {
+        case .offline: String(localized: "Waiting for the network…", table: "Connection")
+        case .backoff: String(localized: "Retrying soon…", table: "Connection")
+        case .metadata: String(localized: "Reading display info…", table: "Connection")
+        case .quic, .webSocket: String(localized: "Connecting…", table: "Connection")
+        case .auth: String(localized: "Verifying this device…", table: "Connection")
+        case .starting: String(localized: "Waiting for the picture…", table: "Connection")
+        case .stopped, .streaming: nil
+        }
+    }
+
+    /// Route and protocol, or nil while neither is known.
+    static func link(route: ConnectionTelemetry.RouteKind, carrier: ConnectionTelemetry.TransportKind) -> String? {
+        let name = ConnectionAttempt.name(route, carrier)
+        return name.isEmpty ? nil : name
+    }
+
     nonisolated struct Parts: Equatable, Sendable {
         var path: String?
         var rttMs: Int?

@@ -65,6 +65,15 @@ final class ConnectionTelemetry {
         case webSocket = "WS"
         case connecting = "…"
         case offline = "Offline"
+
+        /// Nil until a protocol is in use.
+        var title: String? {
+            switch self {
+            case .quic: "QUIC"
+            case .webSocket: "WebSocket"
+            case .connecting, .offline: nil
+            }
+        }
     }
 
     nonisolated enum LatencyQuality: Sendable, Equatable {
@@ -83,6 +92,16 @@ final class ConnectionTelemetry {
         case relay = "Relay"
         case unknown = ""
 
+        var title: String {
+            switch self {
+            case .lan: String(localized: "LAN")
+            case .tailnet: String(localized: "Tailnet")
+            case .p2p: String(localized: "P2P")
+            case .relay: String(localized: "Relay")
+            case .unknown: String(localized: "Direct", table: "Connection")
+            }
+        }
+
         var displayName: String {
             switch self {
             case .lan: return "LAN"
@@ -96,6 +115,8 @@ final class ConnectionTelemetry {
 
     private(set) var transport: TransportKind = .offline
     private(set) var activeRouteKind: RouteKind = .unknown
+    /// Set while a host is being opened, and kept after a failure.
+    private(set) var attempt: ConnectionAttempt?
     private(set) var rttMs: Int?
     private(set) var connectDurationMs: Int?
     private(set) var reconnectCount: Int = 0
@@ -138,7 +159,8 @@ final class ConnectionTelemetry {
     /// `Tailnet 28ms`, `Relay 86ms`, `Relay·WS 120ms`, or `QUIC 38ms` when the
     /// route class is not yet known.
     var compactLabel: String {
-        Self.formatCompactLabel(transport: transport, rttMs: rttMs, route: activeRouteKind)
+        if transport == .connecting, let attempt { return attempt.badge }
+        return Self.formatCompactLabel(transport: transport, rttMs: rttMs, route: activeRouteKind)
     }
 
     /// Human-readable protocol name for the telemetry detail popover.
@@ -220,6 +242,16 @@ final class ConnectionTelemetry {
             resetRates()
         }
     }
+
+    func beginAttempt() { attempt = ConnectionAttempt() }
+
+    func updateAttempt(_ change: (inout ConnectionAttempt) -> Void) {
+        guard var next = attempt else { return }
+        change(&next)
+        if next != attempt { attempt = next }
+    }
+
+    func endAttempt() { attempt = nil }
 
     func setRoute(_ next: RouteKind) {
         if activeRouteKind != next {

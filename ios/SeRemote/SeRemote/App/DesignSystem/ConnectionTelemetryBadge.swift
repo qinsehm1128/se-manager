@@ -54,11 +54,11 @@ struct ConnectionTelemetryBadge: View {
     private var detailCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             if telemetry.activeRouteKind != .unknown {
-                metricRow(String(localized: "Channel"), value: telemetry.activeRouteKind.displayName)
+                metricRow(String(localized: "Route", table: "Connection"), value: telemetry.activeRouteKind.title)
             }
-            metricRow(String(localized: "Transport"), value: telemetry.transportProtocolLabel)
+            metricRow(String(localized: "Protocol", table: "Connection"), value: telemetry.transport.title ?? telemetry.transportProtocolLabel)
             metricRow(
-                String(localized: "Latency"),
+                String(localized: "Latency", table: "Connection"),
                 value: telemetry.rttMs.map { "\($0) ms" } ?? "—"
             )
             metricRow(
@@ -73,7 +73,7 @@ struct ConnectionTelemetryBadge: View {
             if let connectMs = telemetry.connectDurationMs {
                 metricRow(String(localized: "Connect"), value: "\(connectMs) ms")
             }
-            metricRow(String(localized: "Reconnects"), value: "\(telemetry.reconnectCount)")
+            metricRow(String(localized: "Reconnects", table: "Connection"), value: "\(telemetry.reconnectCount)")
         }
         .padding(14)
         .frame(minWidth: 210)

@@ -12,6 +12,7 @@ struct OfflineSession: Identifiable, Equatable, Sendable {
 struct OfflineView: View {
     var host: String
     var lastSeen: String
+    var attempt: ConnectionAttempt? = nil
     var cached: [OfflineSession]
 
     var onBack: () -> Void = {}
@@ -64,6 +65,13 @@ struct OfflineView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 20)
+
+                if let attempt, !attempt.lanes.isEmpty {
+                    ConnectionRoutesView(attempt: attempt)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 8)
+                }
 
                 SeGroupLabel(title: String(localized: "Cached sessions"), count: String(format: "%02d", cached.count))
 
