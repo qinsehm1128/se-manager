@@ -97,7 +97,22 @@ final class TerminalStore {
     private var coalesceGapped: Set<String> = []
     /// Max host cursor seen per terminal inside the coalescing window.
     private var coalesceSeq: [String: Int] = [:]
+    /// Terminals with replayed bytes in the current coalescing window.
+    private var coalesceReplayed: Set<String> = []
     private var coalesceTask: Task<Void, Never>?
+    let clipboard: TerminalClipboard
+    /// The canvas is painting replayed output. Copies in it are old.
+    @ObservationIgnored private var isDeliveringReplay = false
+    @ObservationIgnored private var wantsHostCopies = false
+    /// Set by the host's reply, so a copy still in flight from an earlier
+    /// follow is not mistaken for a new one.
+    @ObservationIgnored private var receivesHostCopies = false
+    @ObservationIgnored private var followSerial = 0
+
+    init(clipboard: TerminalClipboard = TerminalClipboard()) {
+        self.clipboard = clipboard
+    }
+
     private var socket: TerminalSocket?
     private var origin: URL?
     private var credentials: HostCredentials?
@@ -192,15 +207,26 @@ final class TerminalStore {
             if let latestSeq = frame.latestSeq {
                 self.watchedSeq[frame.terminalId] = max(self.watchedSeq[frame.terminalId] ?? 0, latestSeq)
             }
-            self.enqueueOutput(terminalId: frame.terminalId, data: frame.data, gap: frame.gap, latestSeq: frame.latestSeq)
+            self.enqueueOutput(
+                terminalId: frame.terminalId, data: frame.data, gap: frame.gap,
+                latestSeq: frame.latestSeq, replay: frame.isReplay
+            )
         }
         socket.onConnected = { [weak self] _ in
             guard let self else { return }
             Task { await self.recoverAfterReconnect() }
+            if self.wantsHostCopies {
+                Task { await self.requestHostCopies() }
+            }
         }
         socket.onDisconnected = { [weak self] in
             guard let self else { return }
+            self.receivesHostCopies = false
             self.scheduleProactiveReconnectIfNeeded()
+        }
+        socket.onHostCopy = { [weak self] text in
+            guard let self, self.receivesHostCopies else { return }
+            self.clipboard.receive(text)
         }
         socket.onCatalogChanged = { [weak self] in
             guard let self else { return }
@@ -952,7 +978,37 @@ final class TerminalStore {
         terminals[index].rows = state.rows
     }
 
-    private func enqueueOutput(terminalId: String, data: Data, gap: Bool, latestSeq: Int? = nil) {
+    /// Follow copies made on the host while a terminal is on screen.
+    func followHostCopies(_ follows: Bool) {
+        guard follows != wantsHostCopies else { return }
+        wantsHostCopies = follows
+        Task { await requestHostCopies() }
+    }
+
+    private func requestHostCopies() async {
+        followSerial &+= 1
+        let serial = followSerial
+        receivesHostCopies = false
+        // `onConnected` asks again once there is a connection.
+        guard let socket, socket.isConnected else { return }
+        do {
+            let following = try await socket.followClipboard(wantsHostCopies)
+            guard serial == followSerial else { return }
+            receivesHostCopies = following
+        } catch {
+            HostLog.session.info("Host copies are not available on this connection")
+        }
+    }
+
+    /// A program in the terminal copied text with OSC 52.
+    func receiveProgramCopy(_ text: String) {
+        guard !isDeliveringReplay, RemoteControlPreferences.syncsClipboard() else { return }
+        clipboard.receive(text)
+    }
+
+    private func enqueueOutput(
+        terminalId: String, data: Data, gap: Bool, latestSeq: Int? = nil, replay: Bool = false
+    ) {
         // A gap means the new stream starts mid-sequence. Bytes from the
         // previous stream that are still waiting in the 16 ms window belong to
         // the truncated prefix; drop them so the reset cannot be preceded by
@@ -962,6 +1018,7 @@ final class TerminalStore {
             coalesceGapped.insert(terminalId)
         }
         coalesceBuffers[terminalId, default: Data()].append(data)
+        if replay { coalesceReplayed.insert(terminalId) }
         if let latestSeq {
             coalesceSeq[terminalId] = max(coalesceSeq[terminalId] ?? 0, latestSeq)
         }
@@ -972,12 +1029,17 @@ final class TerminalStore {
                 let pending = self.coalesceBuffers
                 let gapped = self.coalesceGapped
                 let seqs = self.coalesceSeq
+                let replayed = self.coalesceReplayed
                 self.coalesceBuffers.removeAll()
                 self.coalesceGapped.removeAll()
                 self.coalesceSeq.removeAll()
+                self.coalesceReplayed.removeAll()
                 self.coalesceTask = nil
                 for (id, bytes) in pending {
-                    self.deliverOutput(terminalId: id, data: bytes, gap: gapped.contains(id), latestSeq: seqs[id])
+                    self.deliverOutput(
+                        terminalId: id, data: bytes, gap: gapped.contains(id),
+                        latestSeq: seqs[id], replay: replayed.contains(id)
+                    )
                 }
             }
         }
@@ -990,7 +1052,11 @@ final class TerminalStore {
     ///
     /// Internal (not private) so the replay-continuity tests can drive the
     /// coalesced destination without a live socket.
-    func deliverOutput(terminalId: String, data: Data, gap: Bool = false, latestSeq: Int? = nil) {
+    func deliverOutput(
+        terminalId: String, data: Data, gap: Bool = false, latestSeq: Int? = nil, replay: Bool = false
+    ) {
+        isDeliveringReplay = replay
+        defer { isDeliveringReplay = false }
         if let existing = terminals.firstIndex(where: { $0.id == terminalId }) {
             // The host's own cursor is authoritative when present; the +1
             // fallback keeps old hosts (no seq on the frame) monotonic.

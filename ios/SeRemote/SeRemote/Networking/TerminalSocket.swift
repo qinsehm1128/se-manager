@@ -139,6 +139,8 @@ final class TerminalSocket {
     var onExit: (@MainActor (String) -> Void)?
     var onCatalogChanged: (@MainActor () -> Void)?
     var onDisplayModeChanged: (@MainActor (String, String, Int, Int) -> Void)?
+    /// Text copied on the host after `followClipboard(true)`.
+    var onHostCopy: (@MainActor (String) -> Void)?
     /// Measured request/ping RTT sample (zero extra wire traffic).
     var onRTT: (@MainActor (Duration) -> Void)?
     /// Inbound payload byte count per received terminal frame.
@@ -611,7 +613,8 @@ final class TerminalSocket {
         }
         if pendingGap.remove(frame.terminalId) != nil {
             emitOutput(OutputFrame(
-                terminalId: frame.terminalId, data: frame.data, gap: true, latestSeq: frame.latestSeq
+                terminalId: frame.terminalId, data: frame.data, gap: true, latestSeq: frame.latestSeq,
+                isReplay: frame.isReplay
             ))
             return
         }
@@ -621,6 +624,13 @@ final class TerminalSocket {
     private func emitOutput(_ frame: OutputFrame) {
         onOutputFrame?(frame)
         onBytes?(frame.terminalId, frame.data, frame.gap)
+    }
+
+    /// Asks the host for text copied on it from now on. False when the host
+    /// has no clipboard to follow; older hosts reject the request.
+    func followClipboard(_ enabled: Bool) async throws -> Bool {
+        struct Reply: Decodable { let following: Bool }
+        return try await request("follow_clipboard", payload: ["enabled": enabled], as: Reply.self).following
     }
 
     func detach(terminalId: String) async {
@@ -1152,6 +1162,9 @@ final class TerminalSocket {
                     let rows = Self.intValue(payload["rows"]) ?? 0
                     onDisplayModeChanged?(terminalId, mode, cols, rows)
                 }
+                if eventType == "clipboard_copied", let text = payload["text"] as? String {
+                    onHostCopy?(text)
+                }
                 if eventType == "spawned" || eventType == "exit" {
                     HostLog.session.info("Host terminal catalog changed")
                     onCatalogChanged?()
@@ -1187,7 +1200,8 @@ final class TerminalSocket {
             terminalId: terminalId,
             data: Data(data[payloadStart...]),
             gap: false,
-            latestSeq: Int(seq)
+            latestSeq: Int(seq),
+            isReplay: header[4] == 2
         )
     }
 
@@ -1213,7 +1227,8 @@ final class TerminalSocket {
         guard !kept.isEmpty else { return ([], true) }
         let frames = kept.enumerated().map { offset, frame in
             OutputFrame(
-                terminalId: frame.terminalId, data: frame.data, gap: offset == 0, latestSeq: frame.latestSeq
+                terminalId: frame.terminalId, data: frame.data, gap: offset == 0, latestSeq: frame.latestSeq,
+                isReplay: frame.isReplay
             )
         }
         return (frames, false)
@@ -1255,6 +1270,8 @@ final class TerminalSocket {
         let data: Data
         let gap: Bool
         let latestSeq: Int?
+        /// Backlog the host sent again, not output produced just now.
+        var isReplay = false
     }
 
     /// `output(from:)` plus the sequence cursor, for callers that re-authorize
@@ -1279,7 +1296,8 @@ final class TerminalSocket {
             terminalId: output.terminalId,
             data: output.data,
             gap: output.gap,
-            latestSeq: latestSeq
+            latestSeq: latestSeq,
+            isReplay: object["type"] as? String == "replay"
         )
     }
 

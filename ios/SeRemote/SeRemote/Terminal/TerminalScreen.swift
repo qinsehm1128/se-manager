@@ -46,6 +46,8 @@ struct TerminalScreen: UIViewRepresentable {
     /// Reports the live IME composition string (pinyin/candidates) so the
     /// workbench can render it above the accessory keys. Empty when idle.
     var onMarkedTextChanged: ((String) -> Void)? = nil
+    /// A program copied text with OSC 52.
+    var onCopy: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onSend: onSend, onResize: onResize, onTextScaleChange: onTextScaleChange)
@@ -77,6 +79,7 @@ struct TerminalScreen: UIViewRepresentable {
         }
         context.coordinator.attach(view)
         context.coordinator.replayGrid = replayGrid
+        context.coordinator.onCopy = onCopy
         context.coordinator.onTeardown = onTeardown
         // Buffered output is not replayed here: `onReady` installs the feed and
         // drains the backlog in the same synchronous step, so no byte can fall
@@ -132,6 +135,7 @@ struct TerminalScreen: UIViewRepresentable {
 
     func updateUIView(_ uiView: PhoneTerminalView, context: Context) {
         context.coordinator.replayGrid = replayGrid
+        context.coordinator.onCopy = onCopy
         // A canvas mounted without a size report still must not hold the replay
         // forever; a laid-out view is enough to interpret it at its own width.
         context.coordinator.flushFeedIfFitted(uiView)
@@ -199,6 +203,9 @@ struct TerminalScreen: UIViewRepresentable {
         var onResize: (Int, Int) -> Void
         var onTextScaleChange: (CGFloat, Bool) -> Void
         var onScrolledBackChange: ((Bool) -> Void)?
+        var onCopy: ((String) -> Void)?
+        /// Output held since before the canvas was laid out may be old.
+        private var isApplyingHeldFeed = false
         var lastFocusToken: UInt64 = 0
         var allowsInput = true
         var lastBlurToken: UInt64 = 0
@@ -315,7 +322,9 @@ struct TerminalScreen: UIViewRepresentable {
             guard !pendingFeed.isEmpty else { return }
             let data = pendingFeed
             pendingFeed = Data()
+            isApplyingHeldFeed = true
             view.feed(byteArray: [UInt8](data)[...])
+            isApplyingHeldFeed = false
             dropDesktopFrameIfNeeded(in: view)
         }
 
@@ -445,7 +454,8 @@ struct TerminalScreen: UIViewRepresentable {
         func bell(source: TerminalView) {}
 
         func clipboardCopy(source: TerminalView, content: Data) {
-            UIPasteboard.general.string = String(decoding: content, as: UTF8.self)
+            guard !isApplyingHeldFeed else { return }
+            onCopy?(String(decoding: content, as: UTF8.self))
         }
 
         func clipboardRead(source: TerminalView) -> Data? { nil }

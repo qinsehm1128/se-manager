@@ -43,6 +43,8 @@ struct TerminalWorkbenchScreen: View {
     @Environment(\.sePalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.duoVerticalEdge) private var duoVerticalEdge
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(RemoteControlPreferences.clipboardSyncKey) private var syncsClipboard = true
 
     @State private var focusToken: UInt64 = 0
     @State private var blurToken: UInt64 = 0
@@ -61,6 +63,9 @@ struct TerminalWorkbenchScreen: View {
     @State private var showsSnapshotReader = false
 
     private var allowsInput: Bool { deviceLink?.allows("terminal.input") ?? true }
+    private var followsHostCopies: Bool {
+        isActive && allowsInput && syncsClipboard && scenePhase != .background
+    }
     private var allowsAgentView: Bool { deviceLink?.allows("view") ?? true }
     private var terminalKeyboardMode: DesktopKeyboardMode {
         DesktopKeyboardMode(rawValue: terminalKeyboardModeRaw) ?? .phone
@@ -170,10 +175,18 @@ struct TerminalWorkbenchScreen: View {
                 }
             }
         }
-        .onAppear(perform: syncCapabilities)
+        .onAppear {
+            syncCapabilities()
+            session.terminals.followHostCopies(followsHostCopies)
+        }
         .onDisappear {
             model.noteKeyboardHeight(0)
+            session.terminals.followHostCopies(false)
         }
+        .onChange(of: followsHostCopies) { _, follows in
+            session.terminals.followHostCopies(follows)
+        }
+        .seHaptic(.success, trigger: session.terminals.clipboard.copies)
         .onChange(of: allowsInput) { _, _ in syncCapabilities() }
         .onChange(of: allowsAgentView) { _, _ in syncCapabilities() }
         .onChange(of: hasAgentInspector) { _, _ in syncCapabilities() }
@@ -412,7 +425,8 @@ struct TerminalWorkbenchScreen: View {
                 },
                 inputAccessory: allowsInput ? AnyView(accessoryBar) : nil,
                 inputAccessoryHeight: TerminalKeyboardAccessoryBar.preferredHeight(markedText: markedText),
-                onMarkedTextChanged: { markedText = $0 }
+                onMarkedTextChanged: { markedText = $0 },
+                onCopy: { session.terminals.receiveProgramCopy($0) }
             )
             .id(id)
             .onChange(of: id) { _, _ in
