@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Preferences affect this phone. Host identity comes from the connection store;
 /// a selected host is not advertised as online before its handshake succeeds.
@@ -12,6 +13,7 @@ struct SettingsScreen: View {
     @Environment(\.sePalette) private var palette
     @Environment(\.seThemeMode) private var mode
     @Environment(\.remoteDeviceLink) private var deviceLink
+    @Environment(\.openURL) private var openURL
     @Environment(\.remoteControlSession) private var remoteControlSession
     private var permissionLink: RemoteLink? { deviceLink ?? store?.activeLink ?? store?.savedLinks.first }
     @State private var terminalTextScale = TerminalTextScale.current
@@ -64,22 +66,8 @@ struct SettingsScreen: View {
                         Image(systemName: "chevron.right").foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
                     }
                     .accessibilityIdentifier("settings.remote-control")
-                    SeRowItem(
-                        icon: .clock,
-                        title: String(localized: "Notifications")
-                    ) {
-                        SeToggle(isOn: $settings.notificationsEnabled, label: String(localized: "Notifications"))
-                    }
                 }
                 .padding(.horizontal, 18)
-
-                if notificationDenied {
-                    Text("Notifications are not allowed. Enable them in iOS Settings to receive background alerts.")
-                        .font(SeNocturneType.font(10))
-                        .foregroundStyle(palette.warning)
-                        .padding(.horizontal, 18)
-                        .padding(.top, 8)
-                }
 
                 if let link = permissionLink {
                     SeGroupLabel(
@@ -126,6 +114,15 @@ struct SettingsScreen: View {
                         }
                         .accessibilityIdentifier("settings.language")
                     }
+                    SeRowItem(title: String(localized: "Terminal font size")) {
+                        HStack(spacing: 4) {
+                            scaleButton("A−", direction: -1)
+                            scaleButton("A+", direction: 1)
+                        }
+                    }
+                    SeRowItem(title: String(localized: "Network & FPS")) {
+                        SeToggle(isOn: $settings.showNetworkTelemetry, label: String(localized: "Network & FPS"))
+                    }
                 }
                 .padding(.horizontal, 18)
 
@@ -134,17 +131,33 @@ struct SettingsScreen: View {
                     SeRowItem(title: String(localized: "Haptics")) {
                         SeToggle(isOn: $settings.hapticsEnabled, label: String(localized: "Haptics"))
                     }
-                    SeRowItem(title: String(localized: "Network & FPS")) {
-                        SeToggle(isOn: $settings.showNetworkTelemetry, label: String(localized: "Network & FPS"))
-                    }
-                    SeRowItem(title: String(localized: "Terminal font size")) {
-                        HStack(spacing: 4) {
-                            scaleButton("A−", direction: -1)
-                            scaleButton("A+", direction: 1)
-                        }
+                    SeRowItem(title: String(localized: "Notifications")) {
+                        SeToggle(isOn: $settings.notificationsEnabled, label: String(localized: "Notifications"))
                     }
                 }
                 .padding(.horizontal, 18)
+
+                if notificationDenied {
+                    HStack(spacing: 8) {
+                        Text("Notifications are not allowed. Enable them in iOS Settings to receive background alerts.")
+                            .font(SeNocturneType.font(11))
+                            .foregroundStyle(palette.warning)
+                        Spacer(minLength: 0)
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            Button { openURL(url) } label: {
+                                Text("Open Settings", tableName: "Connection")
+                                    .font(SeNocturneType.font(12, weight: .semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .fixedSize()
+                                    .seHitTarget()
+                            }
+                            .buttonStyle(SePressable())
+                            .accessibilityIdentifier("settings.notifications.open")
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 4)
+                }
 
                 if let host = store?.activeLink ?? store?.savedLinks.first {
                     SeGroupLabel(title: String(localized: "Privacy"), count: nil)
@@ -172,6 +185,9 @@ struct SettingsScreen: View {
         .navigationTitle(usesSystemChrome ? String(localized: "Settings") : "")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { terminalTextScale = TerminalTextScale.current }
+        .task {
+            if settings.notificationsEnabled { notificationDenied = await SeNotifications.isDenied() }
+        }
         .onChange(of: terminalTextScale) { _, scale in TerminalTextScale.current = scale }
         .onChange(of: settings.notificationsEnabled) { _, enabled in
             guard enabled else { return }
@@ -222,11 +238,8 @@ struct SettingsScreen: View {
     }
 
     private var versionLine: String {
-        let base = "SeRemote v0.22.0 · \(ShellPairingAppInfo.version()) (\(ShellPairingAppInfo.build()))"
-        if let compiledAt = Self.binaryBuildTimestamp() {
-            return "\(base) · 编译 \(compiledAt)"
-        }
-        return base
+        guard let builtAt = Self.binaryBuildTimestamp() else { return ShellPresentation.appVersion }
+        return "\(ShellPresentation.appVersion) · \(String(localized: "Built \(builtAt)"))"
     }
 
     private static func binaryBuildTimestamp() -> String? {
@@ -237,10 +250,7 @@ struct SettingsScreen: View {
         for url in candidates {
             if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
                let date = values.contentModificationDate {
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "zh_CN")
-                formatter.dateFormat = "MM-dd HH:mm"
-                return formatter.string(from: date)
+                return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
             }
         }
         return nil

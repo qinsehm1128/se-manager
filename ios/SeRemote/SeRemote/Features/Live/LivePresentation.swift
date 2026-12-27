@@ -139,13 +139,28 @@ enum LivePresentation {
     static func needs(permissions: [PermissionCard], questions: [QuestionCard], tools: [ToolCard], context: String) -> [NeedsItem] {
         permissions.map {
             NeedsItem(id: "permission:\($0.id)", kind: .permission, title: $0.title,
-                      meta: context, actionTitle: String(localized: "Review"))
+                      meta: context, actionTitle: String(localized: "Review"),
+                      approveOptionID: approveOnceOption($0.options)?.id)
         } + questions.map {
             NeedsItem(id: "question:\($0.id)", kind: .question, title: $0.question,
                       meta: context, actionTitle: String(localized: "Answer"))
         } + tools.filter { $0.status == "failed" }.map {
             NeedsItem(id: "tool:\($0.id)", kind: .failure, title: $0.title,
                       meta: context, actionTitle: String(localized: "Open"))
+        }
+    }
+
+    /// The option a one-tap approval may use. It only ever allows this one
+    /// request; without such an option the user has to open the card.
+    static func approveOnceOption(_ options: [PermissionChoice]) -> PermissionChoice? {
+        if options.contains(where: { $0.kind != nil }) {
+            return options.first { $0.kind == "allow_once" }
+        }
+        return options.first { option in
+            WorkspaceChatPresentation.permissionFeedback(
+                optionID: option.id, optionName: option.name, acknowledged: true
+            ) == .approval
+                && (option.id + " " + option.name).lowercased().split { !$0.isLetter }.contains("once")
         }
     }
 

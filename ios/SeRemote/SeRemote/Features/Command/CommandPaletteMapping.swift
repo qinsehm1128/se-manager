@@ -19,7 +19,8 @@ struct CommandPaletteEntry: Identifiable {
 /// Remote Control tab only.
 enum CommandPaletteMapping {
     static func entries(
-        conversations: [HostConversation], projects: [HostProject], query: String
+        conversations: [HostConversation], projects: [HostProject], query: String,
+        activeConversationID: String? = nil, isRunning: Bool = false, needsAttention: Bool = false
     ) -> [CommandPaletteEntry] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ values: String...) -> Bool {
@@ -30,13 +31,15 @@ enum CommandPaletteMapping {
             guard matches(conversation.displayTitle, conversation.workspaceCwd, conversation.conversationId) else { continue }
             entries.append(CommandPaletteEntry(item: .init(
                 id: "conversation:\(conversation.id)", kind: .session, title: conversation.displayTitle,
-                detail: conversation.workspaceCwd, shortcut: conversation.statusLabel),
+                detail: conversation.workspaceCwd, shortcut: conversation.statusLabel,
+                status: conversation.id != activeConversationID ? nil
+                    : (needsAttention ? .needsYou : (isRunning ? .running : nil))),
                 target: .conversation(conversation.id)))
         }
         for project in projects where !project.isArchived {
             guard matches(project.name, project.path ?? "", project.id) else { continue }
             entries.append(CommandPaletteEntry(item: .init(
-                id: "project:\(project.id)", kind: .session, title: project.name,
+                id: "project:\(project.id)", kind: .project, title: project.name,
                 detail: project.path ?? String(localized: "Project"), shortcut: String(localized: "Project")),
                 target: .project(project.id)))
         }

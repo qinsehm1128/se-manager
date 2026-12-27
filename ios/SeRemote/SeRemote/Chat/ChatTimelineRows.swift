@@ -13,12 +13,11 @@ struct WorkspaceMessageEntrance: ViewModifier {
     }
 }
 
-/// Prototype agent row: a 20pt mark, the agent name, and an ACP mono label.
+/// Prototype agent row: a 20pt mark and the agent name.
 struct MessageBubble: View {
     @Environment(\.sePalette) private var palette
     let message: ChatMessage
     var agentName: String?
-    var sourceLabel = "ACP"
     var onEdit: (() -> Void)?
     var onRetry: (() -> Void)?
 
@@ -72,9 +71,6 @@ struct MessageBubble: View {
                 Text(displayAgentName)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.ink)
-                Text(verbatim: sourceLabel)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(palette.inkTertiary)
                 Spacer(minLength: 0)
             }
             MessageBubbleContent(message: message)
@@ -385,7 +381,7 @@ struct ActivityDisclosure: View {
     }
 
     private var reasonLabel: String {
-        NocturneR2Presentation.reasonLabel(thoughtCount: activity.thoughtCount, active: activity.active)
+        activity.active ? String(localized: "Reasoning…") : String(localized: "Reasoning")
     }
 }
 
@@ -424,10 +420,6 @@ struct PermissionCardView: View {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(palette.warning)
-                } else {
-                    Text(optionSummary)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(palette.warning.opacity(0.75))
                 }
             }
             .padding(.horizontal, 11)
@@ -472,10 +464,6 @@ struct PermissionCardView: View {
                 .stroke(palette.warning.opacity(0.42), lineWidth: 1)
         }
         .seEntrance()
-    }
-
-    private var optionSummary: String {
-        NocturneR2Presentation.optionSummary(card.options.count)
     }
 
     @ViewBuilder

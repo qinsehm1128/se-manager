@@ -60,7 +60,7 @@ struct AgentChatPanel: View {
             case .hook:
                 if let store = hookStore ?? ownStore {
                     AgentChatView(store: store, onQuickApprove: canInput ? {
-                        try? await session.terminalSocket.write(terminalId: terminalID, data: "y\r")
+                        try await session.terminalSocket.write(terminalId: terminalID, data: "y\r")
                         await session.inferPermissionAnswered(
                             terminalID: terminalID,
                             sessionID: store.sessionID,

@@ -39,6 +39,12 @@ struct ScheduledTaskDetailScreen: View {
                 .padding(.top, 16)
         }
 
+        if let detailError {
+            SeErrorBanner(message: detailError) { Task { await refresh() } }
+                .padding(.horizontal, NocturneToolMetrics.gutter)
+                .padding(.top, 16)
+        }
+
         if store.detailState == .loading && task == nil {
             HStack(spacing: 8) {
                 ProgressView()
@@ -110,7 +116,7 @@ struct ScheduledTaskDetailScreen: View {
 
             runsSection
             auditSection(task)
-        } else {
+        } else if detailError == nil {
             NocturneEmptyState(
                 systemImage: "clock",
                 title: String(localized: "Task unavailable"),
@@ -262,6 +268,11 @@ struct ScheduledTaskDetailScreen: View {
 
     private var actionError: String? {
         if case let .failed(message) = store.actionState { return message }
+        return nil
+    }
+
+    private var detailError: String? {
+        if case let .failed(message) = store.detailState { return message }
         return nil
     }
 

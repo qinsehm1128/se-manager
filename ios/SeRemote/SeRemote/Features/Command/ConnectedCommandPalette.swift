@@ -44,7 +44,10 @@ struct ConnectedCommandPalette: View {
         CommandPaletteMapping.entries(
             conversations: session.conversations.conversations,
             projects: session.projects.projects,
-            query: query)
+            query: query,
+            activeConversationID: session.workspace == .conversation ? session.conversations.active?.id : nil,
+            isRunning: session.chat.isAgentWorking,
+            needsAttention: !session.chat.permissions.isEmpty || !session.chat.questions.isEmpty)
     }
 
     var body: some View {

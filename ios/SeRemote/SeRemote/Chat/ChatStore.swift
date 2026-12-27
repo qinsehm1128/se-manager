@@ -101,6 +101,8 @@ struct PermissionCard: Identifiable, Hashable, Sendable {
 struct PermissionChoice: Identifiable, Hashable, Sendable {
     var id: String
     var name: String
+    /// ACP semantics such as `allow_once`; older hosts may omit it.
+    var kind: String? = nil
 }
 
 struct QuestionCard: Identifiable, Hashable, Sendable {
@@ -158,6 +160,13 @@ final class ChatStore {
     var isSwitchingAgent = false
     var switchingStatus: String?
     var errorMessage: String?
+    /// Unsent composer text by conversation, so closing the page keeps it and
+    /// switching conversations never carries it along.
+    private var drafts: [String: String] = [:]
+    var draft: String {
+        get { drafts[boundConversationId ?? ""] ?? "" }
+        set { drafts[boundConversationId ?? ""] = newValue.isEmpty ? nil : newValue }
+    }
     var lastSeq: [String: UInt64] = [:]
     var boundConversationId: String?
     var currentBinding: AgentSessionBinding?
@@ -571,6 +580,36 @@ final class ChatStore {
         }
     }
 
+    /// A composer prompt on its way to the host.
+    struct OutgoingPrompt {
+        fileprivate let draftKey: String
+        let text: String
+        let image: ChatImageAttachment?
+    }
+
+    /// Empties the composer at once, so a second tap cannot send twice.
+    func takePrompt(for conversation: HostConversation?) -> OutgoingPrompt? {
+        let text = draft
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedImage != nil else { return nil }
+        draft = ""
+        return OutgoingPrompt(draftKey: boundConversationId ?? conversation?.id ?? "", text: text, image: stagedImage)
+    }
+
+    func send(_ prompt: OutgoingPrompt, in conversation: HostConversation?) async {
+        switch await dispatch(text: prompt.text, image: prompt.image, in: conversation) {
+        case nil:
+            clearStagedImage()
+        case .noAgent, .notConnected:
+            // No bubble carries the text, so give it back to the composer.
+            let typed = drafts[prompt.draftKey] ?? ""
+            let restored = [prompt.text, typed].filter { !$0.isEmpty }.joined(separator: "\n")
+            drafts[prompt.draftKey] = restored.isEmpty ? nil : restored
+        case .host:
+            // The failed bubble keeps the text and offers a resend.
+            break
+        }
+    }
+
     func send(_ text: String, in conversation: HostConversation? = nil) async {
         _ = await dispatch(text: text, image: nil, in: conversation)
     }
@@ -604,15 +643,22 @@ final class ChatStore {
     private func dispatch(text: String, image: ChatImageAttachment?, in conversation: HostConversation?) async -> ChatSendFailure? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || image != nil else { return .host }
+        errorMessage = nil
         if activeSessionId == nil, let conversation {
             await startInConversation(conversation)
         }
         await prepareBoundSessionForPrompt()
         guard let socket, let sessionId = activeSessionId, let agentId = activeAgentId else {
             if activeAgentId == nil {
-                errorMessage = String(localized: "No agent is running on the host. Start one on the desktop, then try again.")
+                // A failed session start already explained the reason.
+                if errorMessage == nil {
+                    errorMessage = String(localized: "No agent is running on the host. Start one on the desktop, then try again.")
+                }
+                HostLog.session.error("Prompt not sent: no agent on the host")
                 return .noAgent
             }
+            if errorMessage == nil { errorMessage = String(localized: "Not connected to the host.") }
+            HostLog.session.error("Prompt not sent: no connected session")
             return .notConnected
         }
         isSending = true
@@ -674,13 +720,20 @@ final class ChatStore {
     /// replaces it instead of stacking a duplicate.
     func retry(_ message: ChatMessage, in conversation: HostConversation? = nil) async {
         guard message.role == .user, !isSending else { return }
+        var removed = false
         if message.delivery == .failed,
            let index = messages.firstIndex(where: { $0.id == message.id }) {
             messages.remove(at: index)
+            removed = true
             schedulePersist()
             HostLog.session.info("Retrying failed prompt")
         }
-        await dispatch(text: message.text, image: message.image, in: conversation)
+        let failure = await dispatch(text: message.text, image: message.image, in: conversation)
+        // Refused before a new bubble existed: keep the old one to retry again.
+        if removed, failure == .noAgent || failure == .notConnected {
+            messages.append(message)
+            schedulePersist()
+        }
     }
 
     /// Regenerate semantics mirror the browser client: ACP has no
@@ -1287,7 +1340,7 @@ final class ChatStore {
                         id: event.requestId,
                         agentId: event.agentId,
                         title: event.toolCall.title ?? String(localized: "Permission required"),
-                        options: event.options.map { PermissionChoice(id: $0.optionId, name: $0.name) }
+                        options: event.options.map { PermissionChoice(id: $0.optionId, name: $0.name, kind: $0.kind) }
                     )
                 )
                 onAttentionNeeded?(
@@ -1565,6 +1618,7 @@ private struct PermissionEvent: Decodable {
 private struct PermissionOptionWire: Decodable {
     var optionId: String
     var name: String
+    var kind: String?
 }
 
 private struct QuestionEvent: Decodable {

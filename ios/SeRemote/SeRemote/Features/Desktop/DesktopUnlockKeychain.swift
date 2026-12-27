@@ -195,15 +195,15 @@ struct DesktopUnlockSheet: View {
             case let .password(value):
                 state = .sending
                 // The socket refuses to send unless the host negotiated `unlock`;
-                // the frozen host never does, so this reports the stable code
-                // instead of pretending success.
+                // the frozen host never does, so this says so instead of
+                // pretending success.
                 if send(value, lockRevision) {
                     state = .done
                     message = nil
                     onResult(.success(()))
                 } else {
                     state = .failed
-                    message = String(localized: "This Mac does not accept remote unlock (UNLOCK_NOT_AVAILABLE). Unlock it on the Mac.")
+                    message = String(localized: "This Mac does not accept remote unlock. Unlock it on the Mac.")
                     onResult(.failure(.init(message: message ?? "")))
                 }
             case .cancelled:

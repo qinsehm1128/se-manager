@@ -4,20 +4,32 @@ import SwiftUI
 
 enum PaletteItemKind: String, CaseIterable, Sendable {
     case session
+    case project
     case file
     case command
 
     var title: String {
         switch self {
         case .session: String(localized: "Session")
+        case .project: String(localized: "Project")
         case .file: String(localized: "File")
         case .command: String(localized: "Command")
         }
     }
 
+    var sectionTitle: String {
+        switch self {
+        case .session: String(localized: "Conversations")
+        case .project: String(localized: "Projects")
+        case .file: String(localized: "File")
+        case .command: String(localized: "Tools")
+        }
+    }
+
     var icon: SeIcon {
         switch self {
-        case .session: .clock
+        case .session: .chat
+        case .project: .folder
         case .file: .file
         case .command: .play
         }
@@ -30,11 +42,21 @@ struct PaletteItem: Identifiable, Equatable, Sendable {
     let title: String
     let detail: String
     let shortcut: String
+    var status: LiveSessionStatus? = nil
+
+    /// Only a state that needs attention is worth a label.
+    var statusText: String? {
+        switch status {
+        case .needsYou: String(localized: "Waiting for you")
+        case .running: String(localized: "Running")
+        default: nil
+        }
+    }
 }
 
 // MARK: - Screen
 
-/// One search field for sessions, files and quick commands. It covers the
+/// One search field for conversations, projects and tools. It covers the
 /// workbench instead of pushing a destination.
 struct CommandPaletteView: View {
     @Environment(\.sePalette) private var palette
@@ -91,7 +113,7 @@ struct CommandPaletteView: View {
                     ForEach(PaletteItemKind.allCases, id: \.rawValue) { kind in
                         let rows = filtered.filter { $0.kind == kind }
                         if !rows.isEmpty {
-                            Text(kind.title)
+                            Text(kind.sectionTitle)
                                 .font(SeNocturneType.font(8.5, mono: true))
                                 .foregroundStyle(palette.inkTertiary)
                                 .padding(.top, 16)
@@ -101,6 +123,13 @@ struct CommandPaletteView: View {
                                 row(item)
                             }
                         }
+                    }
+                    if filtered.isEmpty {
+                        Text("No matches")
+                            .font(SeNocturneType.font(13))
+                            .foregroundStyle(palette.inkSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 36)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -114,7 +143,7 @@ struct CommandPaletteView: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             SeIconView(icon: .search, size: 15, stroke: 1.6, color: palette.inkTertiary)
-            TextField("Search sessions, files or commands", text: queryBinding)
+            TextField("Search conversations, projects or tools", text: queryBinding)
                 .font(SeNocturneType.font(13))
                 .foregroundStyle(palette.ink)
                 .textInputAutocapitalization(.never)
@@ -124,22 +153,13 @@ struct CommandPaletteView: View {
             Button {
                 onClose?()
             } label: {
-                Text("esc")
-                    .font(SeNocturneType.font(8, mono: true))
-                    .foregroundStyle(palette.inkTertiary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 4)
-                            .strokeBorder(mode.insetStroke, lineWidth: 1)
-                    }
-                    .frame(minWidth: 32, minHeight: 32)
-                    .contentShape(Rectangle())
+                SeIconView(icon: .close, size: 13, stroke: 1.7, color: palette.inkSecondary)
+                    .seHitTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "Close command palette"))
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
         .frame(height: 46)
         .background(mode.insetFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
@@ -154,21 +174,34 @@ struct CommandPaletteView: View {
         } label: {
             HStack(spacing: 10) {
                 if item.kind == .session {
-                    SeNeedDot(kind: statusDot(item.shortcut), size: 6)
+                    SeNeedDot(kind: statusDot(item.status), size: 6)
                 } else {
                     SeIconView(icon: item.kind.icon, size: 14, stroke: 1.6, color: palette.inkTertiary)
                 }
-                Text(item.title)
-                    .font(SeNocturneType.font(12))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .font(SeNocturneType.font(13))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    // Two conversations in one folder share a title.
+                    if item.kind != .command, !item.detail.isEmpty {
+                        Text(item.detail)
+                            .font(SeNocturneType.font(10, mono: true))
+                            .foregroundStyle(palette.inkTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
                 Spacer(minLength: 8)
-                Text(item.shortcut)
-                    .font(SeNocturneType.font(8.5, mono: true))
-                    .foregroundStyle(palette.inkTertiary)
-                    .lineLimit(1)
+                if let status = item.statusText {
+                    Text(status)
+                        .font(SeNocturneType.font(10))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .frame(minHeight: 44)
             .background(Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -176,10 +209,10 @@ struct CommandPaletteView: View {
         .buttonStyle(SePressable())
     }
 
-    private func statusDot(_ shortcut: String) -> SeNeedDot.Kind {
-        switch shortcut {
-        case "Waiting": .wait
-        case "Running": .live
+    private func statusDot(_ status: LiveSessionStatus?) -> SeNeedDot.Kind {
+        switch status {
+        case .needsYou: .wait
+        case .running: .live
         default: .idle
         }
     }
@@ -188,7 +221,7 @@ struct CommandPaletteView: View {
 #if DEBUG
 #Preview("Palette") {
     CommandPaletteView(items: [
-        PaletteItem(id: "s1", kind: .session, title: String(localized: "Improve remote reconnect"), detail: "Claude Code · MacBook Pro", shortcut: "Waiting"),
+        PaletteItem(id: "s1", kind: .session, title: String(localized: "Improve remote reconnect"), detail: "Claude Code · MacBook Pro", shortcut: "", status: .needsYou),
         PaletteItem(id: "f1", kind: .file, title: "TerminalSocket.swift", detail: String(localized: "src/net · 2 hits"), shortcut: String(localized: "2 hits")),
         PaletteItem(id: "c1", kind: .command, title: "swift test --filter Reconnect", detail: String(localized: "Quick action"), shortcut: String(localized: "Quick action"))
     ])

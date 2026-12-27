@@ -54,3 +54,10 @@ enum SeNotifications {
         }
     }
 }
+
+extension SeNotifications {
+    /// iOS blocks the alerts although the switch in the app is on.
+    static func isDenied() async -> Bool {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+}

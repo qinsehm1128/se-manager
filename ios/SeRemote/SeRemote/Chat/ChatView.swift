@@ -20,7 +20,6 @@ struct ChatView: View {
     /// ribbon truncates before it instead of being overlaid by a floating
     /// ZStack button.
     var onClose: (() -> Void)? = nil
-    @State private var draft = ""
     @State private var isAtBottom = true
     @State private var unreadCount = 0
     @FocusState private var composerFocused: Bool
@@ -34,6 +33,11 @@ struct ChatView: View {
     @State private var cardHaptic: SeHaptic = .success
     @State private var renderedPermissions: [PermissionCard] = []
     @State private var containerWidth: CGFloat = 0
+
+    private var draft: String {
+        get { session.chat.draft }
+        nonmutating set { session.chat.draft = newValue }
+    }
 
     private var columnWidth: CGFloat? {
         let columns = SeLayout.columns(
@@ -87,7 +91,7 @@ struct ChatView: View {
             .padding(.top, 12)
             messageList
             if let error = session.chat.errorMessage, !error.isEmpty {
-                SeErrorBanner(message: error)
+                NocturneNotice(message: error, isError: true, onDismiss: { session.chat.errorMessage = nil })
                     .frame(maxWidth: columnWidth)
                     .padding(.horizontal, SeSpace.md)
                     .padding(.bottom, SeSpace.xs)
@@ -151,7 +155,7 @@ struct ChatView: View {
         NocturneR2Presentation.ribbonDetail(
             agent: session.chat.agentLabel,
             model: modelName,
-            readableFiles: NocturneR2Presentation.readableFileCount(session.files.entries)
+            readableFiles: 0
         )
     }
 
@@ -513,7 +517,7 @@ struct ChatView: View {
                     .padding(.top, 8)
                     .padding(.horizontal, 12)
             }
-            TextField("Continue this session…", text: $draft, axis: .vertical)
+            TextField("Continue this session…", text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
                 .textInputAutocapitalization(.sentences)
                 .lineLimit(1 ... 6)
                 .font(SeNocturneType.font(13))
@@ -571,16 +575,9 @@ struct ChatView: View {
     }
 
     private func sendComposer() {
-        let text = draft
-        let image = session.chat.stagedImage
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || image != nil else { return }
-        draft = ""
-        performSend {
-            let failure = await session.chat.send(text, image: image, in: session.conversations.active)
-            // Keep the image for a refused turn so the user can retry; drop it
-            // once the host accepted (or already applied) the prompt.
-            if failure == nil { session.chat.clearStagedImage() }
-        }
+        let conversation = session.conversations.active
+        guard let prompt = session.chat.takePrompt(for: conversation) else { return }
+        performSend { await session.chat.send(prompt, in: conversation) }
     }
 
     private func stagedImageRow(_ image: ChatImageAttachment) -> some View {

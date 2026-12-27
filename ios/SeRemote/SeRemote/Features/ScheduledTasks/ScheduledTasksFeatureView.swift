@@ -82,24 +82,19 @@ struct ScheduledTasksFeatureView: View {
         }
 
         if let loadError {
-            NocturneNotice(message: loadError, isError: true)
+            SeErrorBanner(message: loadError) { Task { await refresh() } }
                 .padding(.horizontal, NocturneToolMetrics.gutter)
                 .padding(.top, 16)
         }
-
-        NocturneGroupLabel(
-            title: dateLabel,
-            detail: tasksLoaded ? String(format: "%02d", visibleTasks.count) : ""
-        )
 
         VStack(spacing: NocturneToolMetrics.cardGap) {
             if store.state == .loading && store.tasks.isEmpty {
                 loadingRow
             } else if visibleTasks.isEmpty {
-                NocturneEmptyState(
-                    systemImage: "clock",
-                    title: String(localized: "No scheduled tasks")
-                )
+                // After a failed load an empty list proves nothing.
+                if loadError == nil {
+                    NocturneEmptyState(systemImage: "clock", title: filter.emptyTitle)
+                }
             } else {
                 ForEach(visibleTasks) { task in
                     taskRow(task)
@@ -107,6 +102,7 @@ struct ScheduledTasksFeatureView: View {
             }
         }
         .padding(.horizontal, NocturneToolMetrics.gutter)
+        .padding(.top, 16)
         .padding(.bottom, 18)
     }
 
@@ -212,13 +208,6 @@ struct ScheduledTasksFeatureView: View {
 
     // MARK: Labels
 
-    private var dateLabel: String {
-        let formatter = DateFormatter()
-        formatter.locale = .current
-        formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        return "\(String(localized: "Today")) · \(formatter.string(from: .now))"
-    }
-
     private func statusWord(_ status: ScheduledTaskStatusWire) -> String {
         switch status {
         case .draft: String(localized: "draft")
@@ -254,4 +243,12 @@ struct ScheduledTasksFeatureView: View {
 
 enum TaskFilter: Hashable {
     case all, active, paused
+
+    var emptyTitle: String {
+        switch self {
+        case .all: String(localized: "No scheduled tasks")
+        case .active: String(localized: "No enabled tasks")
+        case .paused: String(localized: "No paused tasks")
+        }
+    }
 }

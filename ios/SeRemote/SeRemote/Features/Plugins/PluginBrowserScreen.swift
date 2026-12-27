@@ -141,10 +141,9 @@ struct PluginBrowserScreen: View {
             .frame(width: 28, height: 28)
             .background(theme.insetFill, in: RoundedRectangle(cornerRadius: 8))
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.insetStroke, lineWidth: 1) }
-            // Expand the tappable area to the full bar height without growing
-            // the visible 28pt control.
-            .frame(width: 36, height: 36)
-            .contentShape(Rectangle())
+            // A full touch target without growing the bar or the 28pt control.
+            .seHitTarget()
+            .padding(.vertical, -4)
     }
 
     @ViewBuilder

@@ -1577,38 +1577,23 @@ struct ConnectedShellScreen: View {
     }
 
     private func quickApproveNeed(_ item: NeedsItem) {
-        if item.id.hasPrefix("permission:") {
-            let permissionID = String(item.id.dropFirst("permission:".count))
-            guard let card = session.chat.permissions.first(where: { $0.id == permissionID }) else { return }
-            let allowOption = card.options.first { option in
-                let lower = option.name.lowercased()
-                return !lower.contains("deny") && !lower.contains("reject") && !lower.contains("cancel")
-            } ?? card.options.first
-            guard let optionID = allowOption?.id else { return }
-            Task {
-                let ok = await session.chat.respond(permission: card, optionId: optionID)
-                if ok, let terminalID = item.terminalID ?? terminalModel.activeID ?? session.terminals.activeId {
-                    await session.inferPermissionAnswered(
-                        terminalID: terminalID,
-                        sessionID: item.sessionID,
-                        isExplicitYes: true,
-                        soleAwaitedPermission: needs.filter { $0.kind == .permission }.count <= 1
-                    )
-                }
-            }
+        guard let optionID = item.approveOptionID,
+              let card = session.chat.permissions.first(where: { "permission:\($0.id)" == item.id }) else {
+            openNeed(item)
             return
         }
-        if let terminalID = item.terminalID, !terminalID.isEmpty {
-            let sole = needs.filter { $0.kind == .permission }.count <= 1
-            Task {
-                if link.allows("terminal.input") {
-                    try? await session.terminalSocket.write(terminalId: terminalID, data: "y\r")
-                }
+        Task {
+            guard await session.chat.respond(permission: card, optionId: optionID) else {
+                // The card shows why the host refused and offers a retry.
+                openNeed(item)
+                return
+            }
+            if let terminalID = item.terminalID ?? terminalModel.activeID ?? session.terminals.activeId {
                 await session.inferPermissionAnswered(
                     terminalID: terminalID,
                     sessionID: item.sessionID,
                     isExplicitYes: true,
-                    soleAwaitedPermission: sole
+                    soleAwaitedPermission: needs.filter { $0.kind == .permission }.count <= 1
                 )
             }
         }

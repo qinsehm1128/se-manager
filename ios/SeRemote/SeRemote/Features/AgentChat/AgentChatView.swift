@@ -3,11 +3,13 @@ import SwiftUI
 /// Hooked conversations reuse the ACP transcript rows, but never its transport or session store.
 struct AgentChatView: View {
     @Bindable var store: AgentChatStore
-    var onQuickApprove: (() async -> Void)? = nil
+    var onQuickApprove: (() async throws -> Void)? = nil
     @Environment(\.sePalette) private var palette
     @FocusState private var composerFocused: Bool
     @State private var confirmStop = false
     @State private var approving = false
+    @State private var confirmApprove = false
+    @State private var approveError: String?
     @State private var isNearBottom = true
     /// Materialized once per transcript change (mirrors `ChatView`), never per
     /// `body` evaluation: `body` binds `$store.draft`, so rebuilding here would
@@ -88,7 +90,7 @@ struct AgentChatView: View {
                     ForEach(renderedTimeline) { item in
                         switch item {
                         case .user(let message), .agent(let message):
-                            MessageBubble(message: message, agentName: store.agent, sourceLabel: "HOOK")
+                            MessageBubble(message: message, agentName: store.agent)
                                 .id(message.id)
                         case .activity(let activity):
                             ActivityDisclosure(activity: activity)
@@ -167,21 +169,24 @@ struct AgentChatView: View {
             if let kind = store.hookKind,
                kind.localizedCaseInsensitiveContains("permission") || kind.localizedCaseInsensitiveContains("approval") {
                 HStack(spacing: 10) {
-                    Text("Approval required — continue in the terminal.")
-                        .font(.footnote)
-                        .foregroundStyle(palette.warning)
-                        .lineLimit(2)
+                    Group {
+                        if let approveError {
+                            Text(verbatim: approveError)
+                        } else if onQuickApprove != nil, store.canInput {
+                            Text("Approval needed")
+                        } else {
+                            Text("Approval required — continue in the terminal.")
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(palette.warning)
+                    .lineLimit(3)
                     Spacer(minLength: 4)
                     if let onQuickApprove, store.canInput {
                         Button {
-                            guard !approving else { return }
-                            approving = true
-                            Task {
-                                await onQuickApprove()
-                                approving = false
-                            }
+                            confirmApprove = true
                         } label: {
-                            Text(verbatim: approving ? "…" : "Approve")
+                            Text(approving ? "…" : String(localized: "Approve"))
                                 .font(SeNocturneType.font(11.5, weight: .semibold))
                                 .foregroundStyle(palette.warning)
                                 .padding(.horizontal, 10)
@@ -191,9 +196,32 @@ struct AgentChatView: View {
                                     Capsule(style: .continuous)
                                         .strokeBorder(palette.warning.opacity(0.45), lineWidth: 1)
                                 }
+                                .seHitTarget()
                         }
                         .buttonStyle(SePressable())
                         .disabled(approving)
+                        .confirmationDialog(
+                            Text("Approve this request?"),
+                            isPresented: $confirmApprove,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Approve") {
+                                approving = true
+                                approveError = nil
+                                Task {
+                                    defer { approving = false }
+                                    do {
+                                        try await onQuickApprove()
+                                    } catch {
+                                        approveError = error.localizedDescription
+                                        HostLog.session.error("Terminal approval was not delivered")
+                                    }
+                                }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Sends y and Return to this terminal.")
+                        }
                     }
                 }
                 .padding(.horizontal, 10)

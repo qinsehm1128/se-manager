@@ -197,7 +197,7 @@ struct RemoteControlSettingsScreen: View {
                 title: String(localized: "Remote unlock"),
                 detail: session?.desktopSocket.canSendUnlock == true
                     ? String(localized: "Available on this Mac")
-                    : String(localized: "This Mac does not accept remote unlock (UNLOCK_NOT_AVAILABLE). Unlock it on the Mac.")
+                    : String(localized: "This Mac does not accept remote unlock. Unlock it on the Mac.")
             ) { EmptyView() }
             SeRowItem(
                 icon: .bolt,

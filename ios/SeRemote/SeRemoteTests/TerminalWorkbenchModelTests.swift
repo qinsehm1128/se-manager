@@ -433,6 +433,40 @@ struct TerminalWorkbenchModelTests {
         #expect(fixture.model.activeBackend == nil)
     }
 
+    @Test("The close text of a project terminal says that its shell ends")
+    func workspaceClosePolicyMatchesTheAction() async {
+        let fixture = makeFixture()
+        await fixture.model.open(workspaceRequest("t1"))
+        #expect(fixture.model.panelPresentation.close == .closeShell)
+    }
+
+    @Test("A failed quick terminal close shows the running shell again")
+    func closeQuickFailureReopens() async {
+        let fixture = makeFixture(terminateFails: true)
+        await fixture.model.open(standaloneRequest("q1"))
+        fixture.log.clear()
+
+        let result = await fixture.model.closeActiveTerminal()
+
+        #expect(result == .disconnectedView)
+        #expect(fixture.log.events == ["standalone.park", "terminate.q1", "standalone.attach"])
+        #expect(fixture.model.request?.terminalID == "q1")
+        #expect(fixture.model.errorMessage != nil)
+    }
+
+    @Test("Reload retries a quick terminal that failed to open")
+    func reloadRetriesFailedOpen() async {
+        let fixture = makeFixture(standaloneFails: true)
+        await fixture.model.open(standaloneRequest("q1"))
+        #expect(fixture.model.openFailed)
+        fixture.log.clear()
+
+        await fixture.model.reloadActiveTerminal()
+
+        #expect(fixture.log.events == ["standalone.attach"])
+        #expect(fixture.model.openFailed)
+    }
+
     // MARK: - Reload
 
     @Test("Reloading a workspace terminal parks, re-watches and resumes")

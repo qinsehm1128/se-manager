@@ -35,6 +35,8 @@ struct NeedsItem: Identifiable, Equatable, Sendable {
     let actionTitle: String
     var terminalID: String? = nil
     var sessionID: String? = nil
+    /// Set when the row shows what is approved and the host offers "once".
+    var approveOptionID: String? = nil
 }
 
 // MARK: - Screen
@@ -80,11 +82,13 @@ struct NeedsSheetView: View {
     }
 
     private var subtitle: String {
-        let permissions = items.filter { $0.kind == .permission || $0.kind == .question }.count
+        let permissions = items.filter { $0.kind == .permission }.count
+        let questions = items.filter { $0.kind == .question }.count
         let failures = items.filter { $0.kind == .failure }.count
         let done = items.filter { $0.kind == .done }.count
         var parts: [String] = []
         if permissions > 0 { parts.append(String(localized: "\(permissions) permissions")) }
+        if questions > 0 { parts.append(String(localized: "\(questions) questions")) }
         if failures > 0 { parts.append(String(localized: "\(failures) failures")) }
         if done > 0 { parts.append(String(localized: "\(done) done")) }
         return parts.isEmpty ? String(localized: "Nothing waiting") : parts.joined(separator: " · ")
@@ -101,7 +105,8 @@ struct NeedsSheetView: View {
                         Text(item.title)
                             .font(SeNocturneType.font(11.5, weight: .semibold))
                             .foregroundStyle(palette.ink)
-                            .lineLimit(1)
+                            .lineLimit(item.approveOptionID == nil ? 1 : 4)
+                            .multilineTextAlignment(.leading)
                         Text(item.meta)
                             .font(SeNocturneType.font(8.5, mono: true))
                             .foregroundStyle(palette.inkTertiary)
@@ -116,7 +121,7 @@ struct NeedsSheetView: View {
             }
             .buttonStyle(SePressable())
 
-            if item.kind == .permission, let onQuickApprove {
+            if item.approveOptionID != nil, let onQuickApprove {
                 Button {
                     onQuickApprove(item)
                 } label: {

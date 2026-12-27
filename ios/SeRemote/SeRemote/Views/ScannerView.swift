@@ -64,6 +64,7 @@ struct ScannerView: View {
                 Text("Paste link").font(.body.bold()).frame(maxWidth: 240, minHeight: 48)
             }
             .buttonStyle(SePrimaryButtonStyle())
+            .padding(.top, 16)
             .accessibilityIdentifier("scanner.paste")
             // Settings cannot help a device that has no scanner at all.
             if DataScannerViewController.isSupported, let settings = URL(string: UIApplication.openSettingsURLString) {

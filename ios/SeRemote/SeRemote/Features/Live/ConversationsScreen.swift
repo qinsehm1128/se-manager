@@ -52,7 +52,7 @@ struct ConversationsScreen: View {
                     .padding(.horizontal, 18)
                     .padding(.top, usesSystemChrome ? 6 : 16)
 
-                SeNeedStrip(permissions: summary.permissions, failures: summary.failures, onTap: onOpenNeeds)
+                SeNeedStrip(summary: summary, onTap: onOpenNeeds)
 
                 SeGroupLabel(title: String(localized: "Conversations"), count: String(format: "%02d", conversations.count))
                 if conversations.isEmpty {

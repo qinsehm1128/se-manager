@@ -393,35 +393,28 @@ struct SeHostSwitch: View {
 // MARK: - Needs strip
 
 struct SeNeedStrip: View {
-    let permissions: Int
-    let failures: Int
+    let summary: LiveNeedsSummary
     var onTap: () -> Void
 
     @Environment(\.sePalette) private var palette
-    @Environment(\.seThemeMode) private var mode
-
-    private var isVisible: Bool { permissions + failures > 0 }
 
     var body: some View {
-        if isVisible {
+        if summary.total > 0 {
             Button(action: onTap) {
                 HStack(spacing: 10) {
-                    HStack(spacing: 7) {
-                        if permissions > 0 {
-                            SeNeedDot(kind: .wait)
-                            Text("\(permissions) permissions").fontWeight(.semibold)
+                    HStack(spacing: 12) {
+                        if summary.permissions > 0 {
+                            count(.wait, Text("\(summary.permissions) permissions"))
                         }
-                        if permissions > 0 && failures > 0 {
-                            Rectangle()
-                                .fill(mode.strongHairline)
-                                .frame(width: 1, height: 12)
-                                .padding(.horizontal, 3)
+                        if summary.questions > 0 {
+                            count(.wait, Text("\(summary.questions) questions"))
                         }
-                        if failures > 0 {
-                            SeNeedDot(kind: .fail)
-                            Text("\(failures) failures").fontWeight(.semibold)
+                        if summary.failures > 0 {
+                            count(.fail, Text("\(summary.failures) failures"))
                         }
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .font(SeNocturneType.font(11.5))
                     .foregroundStyle(palette.ink)
 
@@ -441,7 +434,14 @@ struct SeNeedStrip: View {
                 .padding(.top, 14)
             }
             .buttonStyle(SePressable())
-            .accessibilityLabel(String(localized: "Needs you"))
+            .accessibilityHint(String(localized: "Needs you"))
+        }
+    }
+
+    private func count(_ kind: SeNeedDot.Kind, _ text: Text) -> some View {
+        HStack(spacing: 7) {
+            SeNeedDot(kind: kind)
+            text.fontWeight(.semibold)
         }
     }
 }

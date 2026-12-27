@@ -22,6 +22,16 @@
         }
       }
     },
+    "%lld questions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个问题"
+          }
+        }
+      }
+    },
     "·" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1259,6 +1269,16 @@
         }
       }
     },
+    "Approve this request?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批准这个请求？"
+          }
+        }
+      }
+    },
     "Arrow down" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1590,6 +1610,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "构建版本"
+          }
+        }
+      }
+    },
+    "Built %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "构建于 %@"
           }
         }
       }
@@ -6302,6 +6332,16 @@
         }
       }
     },
+    "No enabled tasks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有已启用的任务"
+          }
+        }
+      }
+    },
     "No files" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6443,6 +6483,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未保存这台 Mac 的密码"
+          }
+        }
+      }
+    },
+    "No paused tasks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有已暂停的任务"
           }
         }
       }
@@ -8786,6 +8836,16 @@
         }
       }
     },
+    "Reasoning…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "思考中…"
+          }
+        }
+      }
+    },
     "Recent" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10047,6 +10107,16 @@
         }
       }
     },
+    "Search conversations, projects or tools" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索会话、项目或工具"
+          }
+        }
+      }
+    },
     "Search file contents without changing anything on the host." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -10088,16 +10158,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索会话或项目"
-          }
-        }
-      }
-    },
-    "Search sessions, files or commands" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜索会话、文件或命令"
           }
         }
       }
@@ -10415,6 +10475,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在发送…"
+          }
+        }
+      }
+    },
+    "Sends y and Return to this terminal." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会向这个终端发送 y 并回车。"
           }
         }
       }
@@ -13268,12 +13338,12 @@
         }
       }
     },
-    "This Mac does not accept remote unlock (UNLOCK_NOT_AVAILABLE). Unlock it on the Mac." : {
+    "This Mac does not accept remote unlock. Unlock it on the Mac." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 不接受远程解锁（UNLOCK_NOT_AVAILABLE），请在 Mac 上解锁。"
+            "value" : "这台 Mac 不接受远程解锁，请在 Mac 上解锁。"
           }
         }
       }

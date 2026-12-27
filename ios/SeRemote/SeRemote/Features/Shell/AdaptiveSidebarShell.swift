@@ -211,7 +211,7 @@ struct AdaptiveSidebarShell: View {
         Button(action: onOpenCommand) {
             HStack(spacing: 8) {
                 SeIconView(icon: .search, size: 14, stroke: 1.6, color: palette.inkTertiary)
-                Text("Search sessions, files or commands")
+                Text("Search conversations, projects or tools")
                     .font(SeNocturneType.font(11.5))
                     .foregroundStyle(palette.inkTertiary)
                     .lineLimit(1)
