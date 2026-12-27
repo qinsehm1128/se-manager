@@ -14313,10 +14313,36 @@
       }
     },
     "三指" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Three"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "三指"
+          }
+        }
+      }
     },
     "三指拖移模式" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Three-finger drag mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "三指拖移模式"
+          }
+        }
+      }
     },
     "不可用" : {
       "localizations" : {
@@ -14714,10 +14740,36 @@
       }
     },
     "单指" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单指"
+          }
+        }
+      }
     },
     "单指模式" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One-finger mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单指模式"
+          }
+        }
+      }
     },
     "单指移动 · 双指滚动 · 三指切 Spaces" : {
       "extractionState" : "stale",
@@ -14743,10 +14795,36 @@
 
     },
     "双指" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Two"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "双指"
+          }
+        }
+      }
     },
     "双指滚动与右键模式" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Two-finger scroll and right-click mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "双指滚动与右键模式"
+          }
+        }
+      }
     },
     "发送到 Mac" : {
       "localizations" : {
@@ -14987,10 +15065,36 @@
       }
     },
     "多指" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Multi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多指"
+          }
+        }
+      }
     },
     "多指系统手势模式" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System gesture mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多指系统手势模式"
+          }
+        }
+      }
     },
     "夜间" : {
       "extractionState" : "stale",

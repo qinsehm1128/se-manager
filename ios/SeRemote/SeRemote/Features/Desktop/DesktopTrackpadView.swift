@@ -5,6 +5,7 @@ struct DesktopTrackpadView: View {
     let displayID: String?
     let enabled: Bool
     @Binding var locked: Bool
+    @Binding var fingerMode: DesktopTrackpadFingerMode
     let pointer: DesktopPointerController
     let height: CGFloat
     let onInput: (DesktopInputMessage) -> Void
@@ -17,6 +18,7 @@ struct DesktopTrackpadView: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 surface(rail: false)
+                    .overlay(alignment: .bottomLeading) { if enabled { fingerModes } }
                 surface(rail: true)
                     .frame(width: 44)
                     .overlay {
@@ -61,8 +63,42 @@ struct DesktopTrackpadView: View {
         .allowsHitTesting(enabled)
     }
 
+    private var fingerModes: some View {
+        HStack(spacing: 0) {
+            ForEach(DesktopTrackpadFingerMode.allCases) { mode in
+                let selected = fingerMode == mode
+                Button { select(mode) } label: {
+                    Text(mode.title)
+                        .font(SeNocturneType.font(11, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(selected ? palette.accent : palette.inkSecondary)
+                        .frame(minWidth: 44, minHeight: 28)
+                        .background(selected ? palette.accentSubtle : Color.clear, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(mode.accessibilityLabel))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("desktop.trackpad.mode.\(mode.rawValue)")
+            }
+        }
+        .background { Capsule().fill(theme.sheetSurface.opacity(0.9)).frame(height: 32) }
+        .padding(.leading, 6)
+    }
+
+    private func select(_ mode: DesktopTrackpadFingerMode) {
+        guard mode != fingerMode else { return }
+        // A held button would turn the new gesture into a drag.
+        if locked, mode != .single { toggleLock() }
+        fingerMode = mode
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
     private func surface(rail: Bool) -> some View {
         DesktopTrackpadSurface(displayID: displayID, enabled: enabled, locked: locked, rail: rail,
+                               fingerMode: rail ? .single : fingerMode,
                                pointer: pointer, onInput: onInput, onDrop: toggleLock, onSystemKey: onSystemKey)
     }
 
@@ -79,6 +115,7 @@ struct DesktopTrackpadView: View {
         let point = pointer.pointer(for: displayID)
         onInput(.pointer(display: displayID, u: point.x, v: point.y))
         locked.toggle()
+        if locked { fingerMode = .single }
         onInput(.button(button: "left", down: locked))
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
@@ -89,6 +126,7 @@ private struct DesktopTrackpadSurface: UIViewRepresentable {
     let enabled: Bool
     let locked: Bool
     let rail: Bool
+    let fingerMode: DesktopTrackpadFingerMode
     let pointer: DesktopPointerController
     let onInput: (DesktopInputMessage) -> Void
     let onDrop: () -> Void
@@ -104,13 +142,14 @@ private struct DesktopTrackpadSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: DesktopTouchSurface, context: Context) {
-        if displayID != view.displayID || !enabled { view.detach() }
+        if displayID != view.displayID || !enabled || fingerMode != view.fingerMode { view.detach() }
         // SwiftUI's accessibilityHidden does not reach this UIKit element.
         view.isAccessibilityElement = context.environment.isEnabled
         view.displayID = displayID
         view.acceptsInput = enabled
         view.pointerController = pointer
         view.dragLocked = locked
+        view.fingerMode = fingerMode
         view.onDrop = onDrop
         view.onSystemKey = onSystemKey
         view.onInput = onInput

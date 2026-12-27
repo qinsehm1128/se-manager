@@ -2,6 +2,18 @@ import Testing
 import UIKit
 @testable import SeRemote
 
+/// A finger whose position the test sets, delivered through the real touch callbacks.
+private final class Finger: UITouch {
+    var point: CGPoint
+
+    init(_ x: CGFloat, _ y: CGFloat) {
+        point = CGPoint(x: x, y: y)
+        super.init()
+    }
+
+    override func location(in view: UIView?) -> CGPoint { point }
+}
+
 @MainActor
 @Suite("Desktop hybrid controls")
 struct DesktopHybridControlTests {
@@ -141,6 +153,139 @@ struct DesktopHybridControlTests {
         view.finish(time: 3)
         #expect(zoom == 2)
         #expect(messages.isEmpty)
+    }
+
+    private func drag(_ finger: Finger, by step: CGSize, times: Int, on view: DesktopTouchSurface) {
+        for _ in 0..<times {
+            finger.point.x += step.width
+            finger.point.y += step.height
+            view.touchesMoved([finger], with: nil)
+        }
+    }
+
+    @Test(arguments: [CGSize(width: 2, height: -4), CGSize(width: 4, height: -2), CGSize(width: 0, height: -4)])
+    func pinchZoomsWhileOneFingerRests(step: CGSize) throws {
+        let view = try canvas(DesktopPointerController())
+        var messages: [DesktopInputMessage] = []
+        var zoom: CGFloat = 1
+        view.onInput = { messages.append($0) }
+        view.onZoomChanged = { zoom = $0 }
+        let thumb = Finger(150, 300), index = Finger(200, 200)
+        view.touchesBegan([thumb], with: nil)
+        view.touchesBegan([index], with: nil)
+        drag(index, by: step, times: 20, on: view)
+        view.touchesEnded([thumb, index], with: nil)
+        #expect(zoom > 1.3)
+        #expect(messages.isEmpty)
+    }
+
+    @Test func pinchWorksWhenTheSecondFingerLandsLate() throws {
+        let view = try canvas(DesktopPointerController())
+        var clicks = 0
+        var zoom: CGFloat = 1
+        view.onInput = { if case .click = $0 { clicks += 1 } }
+        view.onZoomChanged = { zoom = $0 }
+        let first = Finger(150, 300), second = Finger(200, 200)
+        view.touchesBegan([first], with: nil)
+        drag(first, by: CGSize(width: -2, height: 4), times: 3, on: view)
+        view.touchesBegan([second], with: nil)
+        drag(second, by: CGSize(width: 2, height: -4), times: 20, on: view)
+        view.touchesEnded([first, second], with: nil)
+        #expect(zoom > 1.3)
+
+        view.touchesBegan([first], with: nil)
+        drag(first, by: CGSize(width: -2, height: 4), times: 3, on: view)
+        view.touchesBegan([second], with: nil)
+        view.touchesEnded([first, second], with: nil)
+        #expect(clicks == 0, "a finger that joins a moving one is not a right click")
+    }
+
+    @Test func pinchContinuesWhenOneFingerLandsAgain() throws {
+        let view = try canvas(DesktopPointerController())
+        var messages: [DesktopInputMessage] = []
+        var zoom: CGFloat = 1
+        view.onInput = { messages.append($0) }
+        view.onZoomChanged = { zoom = $0 }
+        let thumb = Finger(150, 300), index = Finger(200, 200)
+        view.touchesBegan([thumb, index], with: nil)
+        drag(index, by: CGSize(width: 2, height: -4), times: 10, on: view)
+        view.touchesEnded([index], with: nil)
+        let first = zoom
+        index.point = CGPoint(x: 200, y: 200)
+        view.touchesBegan([index], with: nil)
+        drag(index, by: CGSize(width: 2, height: -4), times: 10, on: view)
+        view.touchesEnded([thumb, index], with: nil)
+        #expect(first > 1.3)
+        #expect(zoom > first * 1.3)
+        #expect(messages.isEmpty)
+    }
+
+    @Test(arguments: [DesktopTrackpadFingerMode.twoFinger, .threeFinger, .multiFinger])
+    func oneFingerStandsForTheChosenGesture(mode: DesktopTrackpadFingerMode) {
+        let pointer = DesktopPointerController()
+        pointer.updateRenderedImageSize(bounds.size)
+        let view = DesktopTouchSurface(frame: bounds)
+        view.pointerController = pointer
+        view.displayID = "A"
+        view.acceptsInput = true
+        view.fingerMode = mode
+        var messages: [DesktopInputMessage] = []
+        var keys: [DesktopCapabilities.SystemKey] = []
+        view.onInput = { messages.append($0) }
+        view.onSystemKey = { keys.append($0) }
+        view.begin(fingers: 1, at: point, span: 0, time: 0)
+        view.finish(time: 0.1)
+        view.begin(fingers: 1, at: point, span: 0, time: 1)
+        view.move(at: CGPoint(x: 100, y: 150), span: 0, time: 1.1)
+        view.finish(time: 1.2)
+        let rest = DesktopInputMessage.pointer(display: "A", u: 0.5, v: 0.5)
+        switch mode {
+        case .twoFinger:
+            #expect(messages == [rest, .click(display: "A", button: "right", count: 1),
+                                 .scroll(display: "A", dx: 0, dy: 50)])
+        case .threeFinger:
+            #expect(messages == [rest, .click(display: "A", button: "left", count: 1),
+                                 rest, .button(button: "left", down: true),
+                                 .pointer(display: "A", u: 0.5, v: 0.375), .button(button: "left", down: false)])
+        default:
+            #expect(messages.isEmpty)
+        }
+        #expect(keys == (mode == .multiFinger ? [.allWindows, .allWindows] : []))
+    }
+
+    @Test func lockedButtonDragsInEveryFingerMode() {
+        let pointer = DesktopPointerController()
+        pointer.updateRenderedImageSize(bounds.size)
+        for mode in DesktopTrackpadFingerMode.allCases {
+            let view = DesktopTouchSurface(frame: bounds)
+            view.pointerController = pointer
+            view.displayID = "A"
+            view.acceptsInput = true
+            view.fingerMode = mode
+            view.dragLocked = true
+            var messages: [DesktopInputMessage] = []
+            view.onInput = { messages.append($0) }
+            view.begin(fingers: 1, at: point, span: 0, time: 0)
+            view.move(at: CGPoint(x: 110, y: 200), span: 0, time: 0.1)
+            view.finish(time: 0.2)
+            #expect(messages.count == 1, "\(mode)")
+            if case .pointer = messages.first {} else { Issue.record("\(mode) did not move the pointer") }
+        }
+    }
+
+    @Test func scrollSurvivesOneFingerReportingFirst() throws {
+        let view = try canvas(DesktopPointerController())
+        var messages: [DesktopInputMessage] = []
+        var zoom: CGFloat = 1
+        view.onInput = { messages.append($0) }
+        view.onZoomChanged = { zoom = $0 }
+        let left = Finger(100, 200), right = Finger(180, 280)
+        view.touchesBegan([left, right], with: nil)
+        drag(left, by: CGSize(width: 0, height: 10), times: 1, on: view)
+        drag(right, by: CGSize(width: 0, height: 10), times: 1, on: view)
+        view.touchesEnded([left, right], with: nil)
+        #expect(zoom == 1)
+        #expect(messages == [.scroll(display: "A", dx: 0, dy: -10)])
     }
 
     @Test func trackpadFollowsButManualPanStaysUntilRecovery() throws {

@@ -59,6 +59,7 @@ struct DesktopFeatureView: View {
     @State private var fullscreenTrackpad = false
     @State private var stripExpanded = false
     @State private var trackpadLocked = false
+    @State private var trackpadFingerMode = DesktopTrackpadFingerMode.single
     // Session override does not rewrite the saved loupe preference.
     @State private var loupeSessionOverride: Bool?
 
@@ -400,6 +401,7 @@ struct DesktopFeatureView: View {
                     displayID: socket.selectedDisplay,
                     enabled: acceptsInput && !hostBlocksInput,
                     locked: $trackpadLocked,
+                    fingerMode: $trackpadFingerMode,
                     pointer: pointer,
                     height: 176,
                     onInput: send,
@@ -605,6 +607,7 @@ struct DesktopFeatureView: View {
                 displayID: displayID,
                 enabled: acceptsInput && !hostBlocksInput,
                 locked: $trackpadLocked,
+                fingerMode: $trackpadFingerMode,
                 pointer: pointer,
                 height: showTrackpad ? trackpadHeight : DesktopSessionMetrics.minimumTrackpadHeight,
                 onInput: send,

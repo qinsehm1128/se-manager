@@ -82,6 +82,33 @@ final class DesktopSessionUITests: XCTestCase {
     }
 
     @MainActor
+    func testPinchEnlargesTheDesktopAndResetRestoresIt() {
+        let app = launch()
+        let canvas = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Remote desktop canvas", "远程桌面画面"])).firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["desktop.canvas.resetZoom"].exists)
+        canvas.pinch(withScale: 2.5, velocity: 2)
+        XCTAssertTrue(app.buttons["desktop.canvas.resetZoom"].waitForExistence(timeout: 5), "the pinch did not zoom")
+        capture("portrait-zoomed")
+        tap(app, "desktop.canvas.resetZoom")
+        XCTAssertTrue(app.buttons["desktop.canvas.resetZoom"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testFingerModesAreOneTapAway() {
+        let app = launch()
+        for mode in ["twoFinger", "threeFinger", "multiFinger", "single"] {
+            let id = "desktop.trackpad.mode.\(mode)"
+            tap(app, id)
+            guard let button = waitForReachable(app, id) else { return XCTFail(id) }
+            XCTAssertTrue(button.isSelected, id)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 43.5, id)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 43.5, id)
+            if mode == "twoFinger" { capture("portrait-finger-modes") }
+        }
+    }
+
+    @MainActor
     func testMoreOpensFullscreenAndTheStripCollapses() {
         let app = launch()
         tap(app, "desktop.toolbar.more")
@@ -118,6 +145,7 @@ final class DesktopSessionUITests: XCTestCase {
 
         tap(app, "desktop.deck.trackpadToggle")
         XCTAssertNotNil(waitForReachable(app, "desktop.trackpad.right"))
+        XCTAssertNotNil(waitForReachable(app, "desktop.trackpad.mode.multiFinger"))
         XCTAssertTrue(app.buttons["desktop.fullscreen.ball"].waitForExistence(timeout: 5), "a choice closes the strip")
         capture("landscape-trackpad")
 

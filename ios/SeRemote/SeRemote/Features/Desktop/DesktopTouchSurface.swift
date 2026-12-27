@@ -12,8 +12,10 @@ class DesktopTouchSurface: UIView {
     var onDrop: (() -> Void)?
     var dragLocked = false
     var isScrollRail = false
+    /// What a single finger stands for on the inset pad.
+    var fingerMode = DesktopTrackpadFingerMode.single
 
-    private enum Action { case pending, move, drag, scroll, zoom, ignored }
+    private enum Action { case pending, move, drag, scroll, zoom, swipe, ignored }
     private var action = Action.pending
     private var contacts: [ObjectIdentifier: CGPoint] = [:]
     private var fingers = 0
@@ -25,6 +27,13 @@ class DesktopTouchSurface: UIView {
     private var swipe = DesktopTrackpadSequencer()
     private var ownsButton = false
     private var draining = false
+    /// The first finger already moved before the others landed: not a tap.
+    private var joined = false
+    /// One finger of a pinch is still down, so the other may land again.
+    private var pinchHeld = false
+
+    /// A locked left button always drags, whatever the finger stands for.
+    private var mode: DesktopTrackpadFingerMode { dragLocked ? .single : fingerMode }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -46,12 +55,18 @@ class DesktopTouchSurface: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches { contacts[ObjectIdentifier(touch)] = touch.location(in: self) }
+        let resumesPinch = pinchHeld && contacts.count == 2
+        if resumesPinch { draining = false }
         guard !draining else { return }
         begin(fingers: contacts.count, at: centroid, span: distance, time: event?.timestamp ?? 0)
+        if resumesPinch { action = .zoom }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !draining, fingers > 0 else { return }
+        guard !draining, fingers > 0 else {
+            for touch in touches { contacts[ObjectIdentifier(touch)] = touch.location(in: self) }
+            return
+        }
         if fingers == 1, let touch = touches.first {
             for sample in event?.coalescedTouches(for: touch) ?? [touch] {
                 let location = sample.location(in: self)
@@ -67,6 +82,7 @@ class DesktopTouchSurface: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pinched = pinchHeld || action == .zoom
         if !draining, fingers > 0 {
             for touch in touches { contacts[ObjectIdentifier(touch)] = touch.location(in: self) }
             let time = event?.timestamp ?? 0
@@ -75,6 +91,7 @@ class DesktopTouchSurface: UIView {
         }
         for touch in touches { contacts.removeValue(forKey: ObjectIdentifier(touch)) }
         draining = !contacts.isEmpty
+        pinchHeld = pinched && contacts.count == 1
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -82,10 +99,16 @@ class DesktopTouchSurface: UIView {
     }
 
     func begin(fingers count: Int, at point: CGPoint, span: CGFloat, time: TimeInterval) {
+        if fingers == 0 { joined = false }
         if fingers > 0, action != .pending {
+            // The first finger often drifts a little before the second lands.
+            let drifted = fingers == 1 && !ownsButton
             finish(time: time, cancelled: true)
-            draining = true
-            return
+            guard drifted else {
+                draining = true
+                return
+            }
+            joined = true
         }
         stopGlide()
         fingers = count
@@ -95,10 +118,21 @@ class DesktopTouchSurface: UIView {
         started = time
         lastMove = time
         velocity = .zero
-        if fingers == 3 {
+        if fingers == 3 || (fingers == 1 && mode == .multiFinger) {
             swipe = DesktopTrackpadSequencer()
-            _ = swipe.handle(.moved(fingers: 3, location: point, delta: .zero))
+            _ = swipe.handle(.setFingerMode(mode))
+            _ = swipe.handle(.moved(fingers: fingers, location: point, delta: .zero))
         }
+    }
+
+    /// Nil while the fingers have not made clear what they do. A finger moving
+    /// next to a resting one changes the span by at most twice the centroid's
+    /// travel, and a scroll whose fingers report one by one starts out the same.
+    private static func twoFingerAction(travel: CGFloat, spread: CGFloat) -> Action? {
+        if spread > travel {
+            return spread >= (spread > 2.5 * travel ? 6 : 12) ? .zoom : nil
+        }
+        return travel >= 3 ? .scroll : nil
     }
 
     func move(at point: CGPoint, span newSpan: CGFloat, time: TimeInterval) {
@@ -110,11 +144,15 @@ class DesktopTouchSurface: UIView {
         if action == .pending {
             if isScrollRail { action = .scroll }
             else if fingers == 2 {
-                guard travel >= 3 || spread >= 6 else { return }
-                action = spread >= 6 && spread > 2 * travel ? .zoom : .scroll
+                guard let winner = Self.twoFingerAction(travel: travel, spread: spread) else { return }
+                action = winner
             } else if fingers == 1 {
                 guard travel >= 4 else { return }
-                if time - started >= 0.45, !dragLocked, acceptsInput {
+                if mode == .twoFinger {
+                    action = .scroll
+                } else if mode == .multiFinger {
+                    action = .swipe
+                } else if mode == .threeFinger || time - started >= 0.45, !dragLocked, acceptsInput {
                     guard position(at: anchor, clamped: false) else { action = .ignored; return }
                     sendPointer()
                     onInput?(.button(button: "left", down: true))
@@ -123,13 +161,13 @@ class DesktopTouchSurface: UIView {
                 } else { action = .move }
             } else if fingers == 3 {
                 guard travel >= 4 else { return }
-                action = .move
+                action = .swipe
             } else { action = .ignored }
         }
         switch action {
-        case .move where fingers == 3:
+        case .swipe:
             if acceptsInput {
-                for output in swipe.handle(.moved(fingers: 3, location: point, delta: delta)) {
+                for output in swipe.handle(.moved(fingers: fingers, location: point, delta: delta)) {
                     if case .systemKey(let key) = output { onSystemKey?(key) }
                 }
             }
@@ -165,10 +203,12 @@ class DesktopTouchSurface: UIView {
         if ownsButton { onInput?(.button(button: "left", down: false)) }
         guard !cancelled, acceptsInput, !isScrollRail else { return }
         if action == .scroll, time - lastMove < 0.08 { glide(velocity) }
-        guard action == .pending else { return }
+        guard action == .pending, !joined else { return }
         if fingers == 3 { onKeyboard?() }
+        if fingers == 1, mode == .multiFinger { onSystemKey?(.allWindows); return }
         if fingers == 1 || fingers == 2 {
-            click(at: anchor, button: fingers == 2 || time - started >= 0.45 ? .right : .left)
+            let right = fingers == 2 || mode == .twoFinger || time - started >= 0.45
+            click(at: anchor, button: right ? .right : .left)
         }
     }
 
@@ -176,6 +216,7 @@ class DesktopTouchSurface: UIView {
         finish(time: 0, cancelled: true)
         contacts.removeAll()
         draining = false
+        pinchHeld = false
         stopGlide()
     }
 
