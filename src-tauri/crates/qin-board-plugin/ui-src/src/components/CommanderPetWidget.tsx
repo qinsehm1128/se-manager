@@ -25,6 +25,8 @@ import {
   dispatchPetMenuAction,
   isPetGazeConverged,
   isVectorPetStyle,
+  petHitArea,
+  resolvePetHitRect,
   normalizePetHitRects,
   PET_FLOATING_COMPACT_BOUNDS,
   PET_FLOATING_MENU_FALLBACK_BOUNDS,
@@ -144,6 +146,9 @@ export function CommanderPetWidget({
   const isUnknown = state === 'unknown'
   const gifSrc = petGifUrl(style, petGifState(state))
   const visibleBubble = Boolean(!menu && showBubble && bubble && (urgent || state === 'celebrate' || isUnknown || hovered))
+  const hitArea = mode === 'floating' ? petHitArea(style, visibleBubble) : null
+  const hitAreaRef = useRef(hitArea)
+  hitAreaRef.current = hitArea
   const hasFallbackMenu = Boolean(menu)
 
   const cancelHoverEnter = useCallback(() => {
@@ -362,8 +367,10 @@ export function CommanderPetWidget({
   const flushHitRectsNow = useCallback(() => {
     if (mode !== 'floating' || typeof window === 'undefined') return
     if (typeof window.se?.window?.setHitRects !== 'function') return
-    const rawRects: DOMRect[] = []
-    if (petButtonRef.current) rawRects.push(petButtonRef.current.getBoundingClientRect())
+    const rawRects: Array<{ left: number; top: number; width: number; height: number }> = []
+    if (petButtonRef.current) {
+      rawRects.push(resolvePetHitRect(petButtonRef.current.getBoundingClientRect(), hitAreaRef.current))
+    }
     if (bubbleRef.current) rawRects.push(bubbleRef.current.getBoundingClientRect())
     if (menuRef.current) rawRects.push(menuRef.current.getBoundingClientRect())
     const rects = normalizePetHitRects(rawRects, {
@@ -913,7 +920,10 @@ export function CommanderPetWidget({
             ? { transform: `translateX(${petOffsetX}px)` }
             : undefined
         }
-        className="pointer-events-auto group relative flex flex-col items-center"
+        className={cn(
+          'group relative flex flex-col items-center',
+          hitArea ? 'pointer-events-none' : 'pointer-events-auto'
+        )}
       >
         {mode === 'docked' && onClose ? (
           <button
@@ -942,9 +952,25 @@ export function CommanderPetWidget({
           className={cn(
             'relative flex shrink-0 touch-none items-center justify-center rounded-2xl bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
             mode === 'floating' ? 'size-[88px]' : 'size-[96px] sm:size-[108px]',
+            hitArea && 'pointer-events-none',
             dragging ? 'cursor-grabbing' : 'cursor-grab'
           )}
         >
+          {hitArea ? (
+            // Must not exceed the reported rect: once the host ignores the cursor
+            // the page gets no `mouseleave`, which would leave the bubble open.
+            <span
+              data-pet-hit="true"
+              aria-hidden="true"
+              className="pointer-events-auto absolute z-10"
+              style={{
+                left: `${hitArea.left * 100}%`,
+                top: `${hitArea.top * 100}%`,
+                width: `${hitArea.width * 100}%`,
+                height: `${hitArea.height * 100}%`
+              }}
+            />
+          ) : null}
           <div
             data-pet-gaze-layer="true"
             data-gaze-pupil-x={gaze.pupilX.toFixed(3)}

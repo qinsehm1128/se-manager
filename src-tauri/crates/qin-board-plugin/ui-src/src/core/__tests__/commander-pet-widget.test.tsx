@@ -431,6 +431,67 @@ describe('CommanderPetWidget floating primitives (setBounds, popupMenu, setHitRe
     expect(setHitRects.mock.calls.length).toBe(callsBeforeUnmount)
   })
 
+  it('passes clicks through the transparent margin of vector pets while hover and click share the reported area', async () => {
+    const setBounds = vi.fn(async (params: { width: number; height: number }) => {
+      setViewport(params.width, params.height)
+      return { x: 0, y: 0, width: params.width, height: params.height }
+    })
+    const setHitRects = vi.fn(async (rects: FloatingHitRect[]) => ({ count: rects.length }))
+    const onActivate = vi.fn()
+    installWindowBridge({ setBounds, setHitRects })
+
+    const { container, rerender } = render(
+      React.createElement(CommanderPetWidget, {
+        mode: 'floating',
+        style: 'phantom-spirit',
+        state: 'idle',
+        bubble: null,
+        showBubble: true,
+        onActivate
+      })
+    )
+    await act(async () => {
+      await Promise.resolve()
+      flushRaf()
+    })
+
+    // The spirit's body, not its 88×88 box: the lower-right corner belongs to the window below.
+    expect(setHitRects).toHaveBeenLastCalledWith([{ x: 17, y: 16, width: 62, height: 65 }])
+
+    // The DOM target must match the reported area. A larger one never sees `mouseleave`
+    // once the host starts ignoring the cursor, which would leave the bubble open.
+    const sprite = container.querySelector('[data-pet-sprite="true"]')!
+    const hit = container.querySelector('[data-pet-hit="true"]')!
+    expect(sprite.className).toContain('pointer-events-none')
+    expect(container.querySelector('[data-pet-anchor-wrap="true"]')!.className).toContain('pointer-events-none')
+    expect(hit.className).toContain('pointer-events-auto')
+    fireEvent.click(hit)
+    expect(onActivate).toHaveBeenCalledTimes(1)
+
+    // With a bubble the area reaches up to it, so the pointer can travel there.
+    rectMap.set('sprite', makeRect(74, 92, 88, 88))
+    rectMap.set('bubble', makeRect(26, 36, 184, 44))
+    rerender(
+      React.createElement(CommanderPetWidget, {
+        mode: 'floating',
+        style: 'phantom-spirit',
+        state: 'alert',
+        bubble: '有审批等待拍板',
+        urgent: true,
+        showBubble: true,
+        onActivate
+      })
+    )
+    await act(async () => {
+      await Promise.resolve()
+      flushRaf()
+    })
+    expect(setHitRects).toHaveBeenLastCalledWith([
+      { x: 87, y: 90, width: 62, height: 79 },
+      { x: 24, y: 34, width: 188, height: 48 }
+    ])
+  })
+
   it('restores exact compact (x, y) origin when shrinking back to 96×96 after bubble expansion near screen edge', async () => {
     let currentPos = { x: 1608, y: 884 }
     const getPosition = vi.fn(async () => ({ ...currentPos }))

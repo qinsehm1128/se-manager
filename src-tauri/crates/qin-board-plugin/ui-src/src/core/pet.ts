@@ -460,6 +460,59 @@ export const PET_FLOATING_ANCHOR: FloatingWindowAnchor = 'bottom-center'
 /** Interactive hit-test cushion (logical px) around measured pet/bubble DOM rects. */
 export const PET_HIT_RECT_CUSHION_PX = 2
 
+/** Side of the square `viewBox` every vector pet is drawn in. */
+const VECTOR_PET_VIEWBOX = 96
+
+/**
+ * Measured body bounds `[left, top, right, bottom]` in viewBox units, across all
+ * states and without glow, shadow or state effects. Update when the art changes.
+ */
+const VECTOR_PET_BODY: Record<VectorPetStyleId, readonly [number, number, number, number]> = {
+  'kungfu-panda': [20, 13, 87, 87],
+  'astro-bunny': [10, 5, 86, 84],
+  'baby-dragon': [10, 7, 88, 83],
+  'pixel-penguin': [20, 16, 90, 88],
+  'phantom-spirit': [17, 16, 79, 81]
+}
+
+/** Interactive part of the pet's box, as fractions of its size. */
+export interface PetHitArea {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/**
+ * The pet window floats above every other window, so its transparent margin must
+ * not take clicks. Returns `null` for GIF pets, whose art fills the box.
+ * `reachTop` keeps the way up to the speech bubble interactive.
+ */
+export function petHitArea(style: PetStyleId, reachTop: boolean): PetHitArea | null {
+  if (!isVectorPetStyle(style)) return null
+  const [left, bodyTop, right, bottom] = VECTOR_PET_BODY[style]
+  const top = reachTop ? 0 : bodyTop
+  return {
+    left: left / VECTOR_PET_VIEWBOX,
+    top: top / VECTOR_PET_VIEWBOX,
+    width: (right - left) / VECTOR_PET_VIEWBOX,
+    height: (bottom - top) / VECTOR_PET_VIEWBOX
+  }
+}
+
+export function resolvePetHitRect(
+  box: { left: number; top: number; width: number; height: number },
+  area: PetHitArea | null
+): { left: number; top: number; width: number; height: number } {
+  if (!area) return box
+  return {
+    left: box.left + box.width * area.left,
+    top: box.top + box.height * area.top,
+    width: box.width * area.width,
+    height: box.height * area.height
+  }
+}
+
 export function resolveFloatingPetBounds(opts: {
   hasBubble: boolean
   hasFallbackMenu: boolean
