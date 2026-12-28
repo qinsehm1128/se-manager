@@ -1209,6 +1209,54 @@ function ConnectedTerminalComponent({
     useTerminalStore.getState().ensureDisplayModeListener?.()
   }, [])
 
+  // An automatic resync is refused while the tab is hidden, so it is owed to the
+  // next time the tab is shown. Without this the renderer keeps stale mouse and
+  // keyboard modes until something remounts it.
+  const inputResyncOwedRef = useRef(false)
+  const resyncInputModes = useCallback(
+    (ptyId: string, trigger: 'display-mode-handback' | 'tab-shown'): void => {
+      inputResyncOwedRef.current = false
+      void resyncRendererInputModes(ptyId, {
+        autoRecoverClaim: {
+          rendererRefAttached: rendererRefAttachedRef.current,
+          visible: isVisibleRef.current,
+          mobileWebShell: isMobileWebShell,
+          companionPhoneSurface:
+            companionGeometryRef.current?.surfaceActive === true &&
+            companionGeometryRef.current.preferredMode === 'phone',
+          parkedByPhone: parkedByPhoneRef.current
+        }
+      }).then((result) => {
+        if (result.status === 'applied' && result.rendererBefore !== result.rendererAfter) {
+          const projectId = continuityProjectIdRef.current
+          recordTerminalContinuityEvent({
+            name: 'input-modes-resynced',
+            correlationId: getOrCreateProjectContinuityCorrelation(projectId),
+            projectId,
+            ptyId,
+            details: {
+              trigger,
+              automatic: true,
+              rendererBefore: result.rendererBefore,
+              rendererAfter: result.rendererAfter
+            }
+          })
+        } else if (result.status === 'unavailable' && result.reason !== 'no-claim') {
+          // Stable code only: this lands in the persistent log.
+          void logFrontendError({
+            level: 'warn',
+            source: 'terminal-input-resync.handback',
+            message: `code=HANDBACK_INPUT_RESYNC_UNAVAILABLE_${result.reason.replace(/-/g, '_').toUpperCase()}`
+          })
+        }
+      })
+    },
+    [isMobileWebShell]
+  )
+
+  const resyncInputModesRef = useRef(resyncInputModes)
+  resyncInputModesRef.current = resyncInputModes
+
   const applyDisplayModeTransition = useCallback(
     (ptyId: string, mode: 'desktop' | 'phone', cols?: number, rows?: number): void => {
       useTerminalStore.getState().setTerminalDisplayMode?.(ptyId, mode)
@@ -1242,60 +1290,33 @@ function ConnectedTerminalComponent({
         // Only the parked→unparked edge triggers work: a flapping phone
         // (desktop, phone, desktop within a second) must not stack resyncs,
         // and a redundant desktop event must not rotate anything.
-        if (wasParked && !isMobileWebShell && isVisibleRef.current) {
-          requestAnimationFrame(() => {
-            if (!isVisibleRef.current || parkedByPhoneRef.current || ptyIdRef.current !== ptyId)
-              return
-            void resyncRendererInputModes(ptyId, {
-              autoRecoverClaim: {
-                rendererRefAttached: rendererRefAttachedRef.current,
-                visible: isVisibleRef.current,
-                mobileWebShell: isMobileWebShell,
-                companionPhoneSurface:
-                  companionGeometryRef.current?.surfaceActive === true &&
-                  companionGeometryRef.current.preferredMode === 'phone',
-                parkedByPhone: parkedByPhoneRef.current
+        if (wasParked && !isMobileWebShell) {
+          // Hidden: showing the tab settles it, see the visibility effect.
+          if (!isVisibleRef.current) inputResyncOwedRef.current = true
+          else
+            requestAnimationFrame(() => {
+              if (parkedByPhoneRef.current || ptyIdRef.current !== ptyId) return
+              if (!isVisibleRef.current) {
+                inputResyncOwedRef.current = true
+                return
               }
-            }).then((result) => {
-              if (result.status === 'applied' && result.rendererBefore !== result.rendererAfter) {
-                const projectId = continuityProjectIdRef.current
-                recordTerminalContinuityEvent({
-                  name: 'input-modes-resynced',
-                  correlationId: getOrCreateProjectContinuityCorrelation(projectId),
-                  projectId,
-                  ptyId,
-                  details: {
-                    trigger: 'display-mode-handback',
-                    automatic: true,
-                    rendererBefore: result.rendererBefore,
-                    rendererAfter: result.rendererAfter
-                  }
-                })
-              } else if (result.status === 'unavailable' && result.reason !== 'no-claim') {
-                // Stable code only: this lands in the persistent log.
-                void logFrontendError({
-                  level: 'warn',
-                  source: 'terminal-input-resync.handback',
-                  message: `code=HANDBACK_INPUT_RESYNC_UNAVAILABLE_${result.reason.replace(/-/g, '_').toUpperCase()}`
-                })
+              resyncInputModes(ptyId, 'display-mode-handback')
+              // Keyboard: xterm lost its focus target when the parked banner
+              // took it or the phone session moved it. Same guard as the
+              // visibility effect — never steal focus from a control.
+              const active = document.activeElement
+              const isInteractiveElementFocused =
+                active &&
+                active !== document.body &&
+                (active.tagName === 'BUTTON' ||
+                  active.tagName === 'INPUT' ||
+                  active.tagName === 'TEXTAREA' ||
+                  active.tagName === 'SELECT' ||
+                  active.tagName === 'A')
+              if (!isInteractiveElementFocused) {
+                terminalRef.current?.focus()
               }
             })
-            // Keyboard: xterm lost its focus target when the parked banner
-            // took it or the phone session moved it. Same guard as the
-            // visibility effect — never steal focus from a control.
-            const active = document.activeElement
-            const isInteractiveElementFocused =
-              active &&
-              active !== document.body &&
-              (active.tagName === 'BUTTON' ||
-                active.tagName === 'INPUT' ||
-                active.tagName === 'TEXTAREA' ||
-                active.tagName === 'SELECT' ||
-                active.tagName === 'A')
-            if (!isInteractiveElementFocused) {
-              terminalRef.current?.focus()
-            }
-          })
         }
       }
       if (cols !== undefined && rows !== undefined) {
@@ -1306,7 +1327,7 @@ function ConnectedTerminalComponent({
         })
       }
     },
-    [forceResizeFit, isMobileWebShell]
+    [forceResizeFit, isMobileWebShell, resyncInputModes]
   )
   const applyDisplayModeTransitionRef = useRef(applyDisplayModeTransition)
   applyDisplayModeTransitionRef.current = applyDisplayModeTransition
@@ -3060,10 +3081,11 @@ function ConnectedTerminalComponent({
         // tab is active, and no companion phone surface owns the terminal. The
         // resync module re-checks the runtime and live record before rotating
         // anything; explicit user takeover keeps its own wider path.
+        const visibleAtAttach = isVisibleRef.current
         void resyncRendererInputModes(externalTerminalId, {
           autoRecoverClaim: {
             rendererRefAttached: rendererRefAttachedRef.current,
-            visible: isVisibleRef.current,
+            visible: visibleAtAttach,
             mobileWebShell: isMobileWebShell,
             companionPhoneSurface:
               companionGeometryRef.current?.surfaceActive === true &&
@@ -3071,6 +3093,17 @@ function ConnectedTerminalComponent({
             parkedByPhone: parkedByPhoneRef.current
           }
         }).then((result) => {
+          if (
+            !visibleAtAttach &&
+            result.status === 'unavailable' &&
+            result.reason === 'no-claim' &&
+            ptyIdRef.current === externalTerminalId
+          ) {
+            inputResyncOwedRef.current = true
+            if (isVisibleRef.current && !parkedByPhoneRef.current) {
+              resyncInputModesRef.current(externalTerminalId, 'tab-shown')
+            }
+          }
           if (result.status === 'applied' && result.rendererBefore !== result.rendererAfter) {
             recordReplayEvent(
               'input-modes-resynced',
@@ -3366,6 +3399,9 @@ function ConnectedTerminalComponent({
           // be re-clamped. Asserting the position ahead of it would just be
           // overwritten.
           const ptyId = ptyIdRef.current
+          if (ptyId && inputResyncOwedRef.current && !parkedByPhoneRef.current) {
+            resyncInputModesRef.current(ptyId, 'tab-shown')
+          }
           const epochAction = currentTerminal.buffer?.active
             ? outputEpochScrollMemoryRef.current.computeRestoreAction(currentTerminal.buffer.active)
             : { action: 'none' as const }

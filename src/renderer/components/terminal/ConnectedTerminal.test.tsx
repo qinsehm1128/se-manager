@@ -924,6 +924,43 @@ describe('ConnectedTerminal', () => {
     expect(mockTerminalInstance.focus).not.toHaveBeenCalled()
   })
 
+  // The other half of the hidden handback: the refusal above is only safe when
+  // showing the tab retries it. Otherwise the renderer keeps stale mouse and
+  // keyboard modes until something remounts it.
+  it('resyncs input modes when a tab hidden during the handback is shown again', async () => {
+    let emitDisplayMode: ((event: { terminalId: string; mode: string }) => void) | undefined
+    vi.mocked(terminalApi).onDisplayModeChanged?.mockImplementation((handler: never) => {
+      emitDisplayMode = handler as never
+      return vi.fn()
+    })
+
+    const { rerender } = render(
+      <ConnectedTerminal terminalId="terminal-hidden-then-shown" isVisible={false} />
+    )
+    await vi.waitFor(() => {
+      expect(emitDisplayMode).toBeDefined()
+      expect(mockResyncRendererInputModes).toHaveBeenCalled()
+    })
+    await act(async () => {
+      emitDisplayMode?.({ terminalId: 'terminal-hidden-then-shown', mode: 'phone' })
+    })
+    await act(async () => {
+      emitDisplayMode?.({ terminalId: 'terminal-hidden-then-shown', mode: 'desktop' })
+    })
+    mockResyncRendererInputModes.mockClear()
+
+    rerender(<ConnectedTerminal terminalId="terminal-hidden-then-shown" isVisible={true} />)
+
+    await vi.waitFor(() => {
+      expect(mockResyncRendererInputModes).toHaveBeenCalledWith(
+        'terminal-hidden-then-shown',
+        expect.objectContaining({
+          autoRecoverClaim: expect.objectContaining({ visible: true, parkedByPhone: false })
+        })
+      )
+    })
+  })
+
   // A redundant `desktop` event (no phone session preceded it) is not a
   // handback. Acting on it would rotate claims / write mode bytes for nothing,
   // and the log shows phones flapping desktop→phone→desktop within a second.
