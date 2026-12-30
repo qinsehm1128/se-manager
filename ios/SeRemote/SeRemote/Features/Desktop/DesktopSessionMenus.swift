@@ -15,9 +15,20 @@ struct DesktopDisplayMenu: View {
                 }
                 .pickerStyle(.inline)
             }
-            Picker(String(localized: "画质"), selection: $qualityRaw) {
-                ForEach(DesktopQualityPreset.allCases) { preset in
-                    Label(preset.title, systemImage: preset.systemImage).tag(preset.rawValue)
+            let show120 = socket.supportsClarityV1 && UIScreen.main.maximumFramesPerSecond >= 120
+            let selected = DesktopLiveQualityPreset.stored(qualityRaw)
+            Picker(String(localized: "画质"), selection: Binding(
+                get: { selected == .original120 && !show120 ? DesktopLiveQualityPreset.original.rawValue : selected.rawValue },
+                set: { qualityRaw = $0 }
+            )) {
+                if socket.supportsClarityV1 {
+                    ForEach(DesktopLiveQualityPreset.allCases.filter { $0 != .original120 || show120 }) { preset in
+                        Label(preset.title, systemImage: preset.systemImage).tag(preset.rawValue)
+                    }
+                } else {
+                    ForEach(DesktopQualityPreset.allCases) { preset in
+                        Label(preset.title, systemImage: preset.systemImage).tag(preset.rawValue)
+                    }
                 }
             }
             .pickerStyle(.inline)

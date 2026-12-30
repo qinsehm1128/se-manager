@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ on port %@, not a web service" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（端口 %@）不是网页服务"
+          }
+        }
+      }
+    },
     "%lld running" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -140,6 +150,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已收起"
+          }
+        }
+      }
+    },
+    "Copied" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制"
+          }
+        }
+      }
+    },
+    "Copy address" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制地址"
+          }
+        }
+      }
+    },
+    "Copy local address %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制本地地址 %@"
           }
         }
       }
@@ -341,6 +381,16 @@
         }
       }
     },
+    "Not a web service" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非网页服务"
+          }
+        }
+      }
+    },
     "Not started" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -489,6 +539,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看 %lld 个监听端口"
+          }
+        }
+      }
+    },
+    "Show details for %@ on port %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看 %@（端口 %@）详情"
           }
         }
       }

@@ -148,6 +148,9 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @AppStorage("se.terminal.dockCollapsed") private var dockCollapsed = false
+    /// Project-first strip: `nil` lists projects; a key lists that project's
+    /// shells. Kept here so hiding the strip or a refresh never resets browsing.
+    @State private var drilledProjectKey: String?
 
     /// Fixed top gutter: the first terminal row clears the floating pill.
     static var topInset: CGFloat { 44 }
@@ -249,83 +252,177 @@ struct TerminalWorkbenchChrome<Canvas: View>: View {
     /// Fixed strip height so the canvas layout is stable while chips scroll.
     static var stripHeight: CGFloat { 36 }
 
-    /// Every live shell across projects, one tap away. Chips print the project
-    /// label once per run, so the strip stays compact with many shells. The
-    /// horizontal gutter follows the Duo trailing clearance so the last chip
-    /// never sits under a vertical bar or fold crease.
+    /// Project-first, like the desktop: level one lists every project by
+    /// stable key (the active one highlighted, with its shell count and top
+    /// signal) and a tap only drills in. Level two pins a compact back entry
+    /// and shows that project's shells; only a shell chip switches terminals.
+    /// The drilled key lives on the chrome, so hiding the strip (keyboard, one
+    /// shell) or a refresh never resets the user's browsing, and a project
+    /// that lost its shells resolves back to level one by itself.
     private var strip: some View {
-        GeometryReader { proxy in
+        let projects = TerminalHubIndex.stripProjects(from: stripItems)
+        let level = TerminalHubIndex.stripLevel(drilledKey: drilledProjectKey, projects: projects)
+        return GeometryReader { proxy in
             let trailingPad = DuoFoldCreasePolicy.trailingClearance(
                 containerWidth: proxy.size.width,
                 divisionFrames: proxy.duoDivisionFrames,
                 basePadding: NocturneToolMetrics.gutter
             )
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Array(stripItems.enumerated()), id: \.element.id) { offset, item in
-                        stripChip(item, showsProject: TerminalHubIndex.stripShowsProjectLabel(at: offset, items: stripItems))
+            HStack(spacing: 6) {
+                switch level {
+                case .projects:
+                    stripScroll(leading: NocturneToolMetrics.gutter, trailingPad: trailingPad) {
+                        ForEach(projects) { project in
+                            stripProjectChip(project)
+                        }
+                    }
+                case let .terminals(project):
+                    stripBackButton
+                        .padding(.leading, NocturneToolMetrics.gutter)
+                    stripScroll(leading: 0, trailingPad: trailingPad) {
+                        ForEach(project.items) { item in
+                            stripChip(item)
+                        }
                     }
                 }
-                .padding(.leading, NocturneToolMetrics.gutter)
-                .padding(.trailing, trailingPad)
-                .frame(height: Self.stripHeight)
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
         .frame(height: Self.stripHeight)
         .background(palette.terminalCanvas)
         .overlay(alignment: .bottom) {
             Rectangle().fill(mode.hairline).frame(height: 1)
         }
+        .animation(SeNocturneMotion.resolved(SeNocturneMotion.quick, reduceMotion: reduceMotion),
+                   value: drilledProjectKey)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: hubText("Switch terminal")))
     }
 
-    func stripChip(_ item: TerminalHubIndex.StripItem, showsProject: Bool) -> some View {
+    /// One horizontal rail of the fixed 36pt strip, so the canvas never
+    /// reflows while chips scroll. The trailing gutter follows the Duo
+    /// clearance so the last chip never sits under a vertical bar or crease.
+    private func stripScroll<Content: View>(
+        leading: CGFloat,
+        trailingPad: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) { content() }
+                .padding(.leading, leading)
+                .padding(.trailing, trailingPad)
+                .frame(height: Self.stripHeight)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    /// Level-two chip: one shell of the drilled project — the only strip
+    /// control that switches terminals. `showsProject` keeps the pre-drilldown
+    /// call shape (interaction tests); the drilled rail leaves it off.
+    func stripChip(_ item: TerminalHubIndex.StripItem, showsProject: Bool = false) -> some View {
         Button {
             guard !item.isActive else { return }
             onSelectStripItem(item.id)
         } label: {
-            HStack(spacing: 5) {
-                if showsProject, let project = item.projectLabel {
-                    Text(verbatim: project)
-                        .font(SeNocturneType.font(9, weight: .semibold, mono: true))
-                        .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(1)
-                }
-                if item.agentSignal != .idle {
-                    AgentSignalIndicator(signal: item.agentSignal, style: .compact)
-                } else if item.hasAgent {
-                    Circle()
-                        .fill(palette.inkTertiary.opacity(0.55))
-                        .frame(width: 5, height: 5)
-                }
-                Text(verbatim: item.title)
-                    .font(SeNocturneType.font(11, weight: .medium, mono: true))
-                    .foregroundStyle(item.isActive ? palette.ink : palette.inkSecondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 160)
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .background(
-                item.isActive
-                    ? AnyShapeStyle(palette.card)
-                    : AnyShapeStyle(Color.clear),
-                in: Capsule(style: .continuous)
+            let title = showsProject ? (item.projectLabel.map { "\($0) · \(item.title)" } ?? item.title) : item.title
+            stripChipBody(
+                title: title,
+                isActive: item.isActive,
+                signal: item.agentSignal,
+                hasAgent: item.hasAgent
             )
-            .overlay {
-                if item.isActive {
-                    Capsule(style: .continuous)
-                        .strokeBorder(mode.insetStroke, lineWidth: 1)
-                }
-            }
-            .seHitTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: item.title))
         .accessibilityValue(Text(verbatim: item.projectLabel ?? ""))
         .accessibilityAddTraits(item.isActive ? .isSelected : [])
+    }
+
+    /// Level-one chip: one project by stable key. Highlighted while it holds
+    /// the active shell; prints the shell count and the project's top signal
+    /// only, so a tap drills in instead of switching.
+    private func stripProjectChip(_ project: TerminalHubIndex.StripProject) -> some View {
+        Button {
+            drilledProjectKey = project.id
+        } label: {
+            stripChipBody(
+                title: project.title,
+                isActive: project.isActive,
+                signal: project.highestSignal,
+                hasAgent: project.items.contains(where: \.hasAgent),
+                count: project.count
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: project.title))
+        .accessibilityValue(Text(verbatim: "\(project.count)"))
+        .accessibilityAddTraits(project.isActive ? .isSelected : [])
+    }
+
+    /// Pinned level-two entry back to the project list; it never scrolls away.
+    private var stripBackButton: some View {
+        Button {
+            drilledProjectKey = nil
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(verbatim: TerminalHubIndex.Segment.projects.title)
+                    .font(SeNocturneType.font(11, weight: .medium, mono: true))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.inkSecondary)
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(mode.insetFill, in: Capsule(style: .continuous))
+            .seHitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: TerminalHubIndex.Segment.projects.title))
+    }
+
+    /// Shared chip look inside the fixed 36pt strip: optional signal, title,
+    /// optional shell count, active capsule.
+    private func stripChipBody(
+        title: String,
+        isActive: Bool,
+        signal: AgentSignalState,
+        hasAgent: Bool,
+        count: Int? = nil
+    ) -> some View {
+        HStack(spacing: 5) {
+            if signal != .idle {
+                AgentSignalIndicator(signal: signal, style: .compact)
+            } else if hasAgent {
+                Circle()
+                    .fill(palette.inkTertiary.opacity(0.55))
+                    .frame(width: 5, height: 5)
+            }
+            Text(verbatim: title)
+                .font(SeNocturneType.font(11, weight: .medium, mono: true))
+                .foregroundStyle(isActive ? palette.ink : palette.inkSecondary)
+                .lineLimit(1)
+                .frame(maxWidth: 160)
+            if let count {
+                Text(verbatim: "\(count)")
+                    .font(SeNocturneType.font(9, weight: .semibold, mono: true))
+                    .foregroundStyle(palette.inkTertiary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 26)
+        .background(
+            isActive
+                ? AnyShapeStyle(palette.card)
+                : AnyShapeStyle(Color.clear),
+            in: Capsule(style: .continuous)
+        )
+        .overlay {
+            if isActive {
+                Capsule(style: .continuous)
+                    .strokeBorder(mode.insetStroke, lineWidth: 1)
+            }
+        }
+        .seHitTarget()
     }
 
     private var topRow: some View {

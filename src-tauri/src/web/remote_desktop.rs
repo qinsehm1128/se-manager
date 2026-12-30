@@ -278,6 +278,8 @@ fn host_stream_features() -> Vec<&'static str> {
         features.push("ltr");
     }
     features.push("delayAbr");
+    // Info-only advertisement: clients must never send this in `start.features`.
+    features.push("clarityV1");
     features
 }
 
@@ -286,6 +288,91 @@ pub struct ScreenshotQuery {
     display: String,
     format: Option<String>,
     quality: Option<u8>,
+    x: Option<String>,
+    y: Option<String>,
+    w: Option<String>,
+    h: Option<String>,
+}
+
+enum ScreenshotRequest {
+    Default(ImageFormat),
+    Detail(screen::DetailRegion),
+}
+
+fn parse_screenshot_request(query: &ScreenshotQuery) -> Result<ScreenshotRequest, &'static str> {
+    match query.format.as_deref().unwrap_or("jpeg") {
+        "jpeg" => Ok(ScreenshotRequest::Default(ImageFormat::Jpeg {
+            quality: query.quality.unwrap_or(80).clamp(1, 100),
+        })),
+        "png" => Ok(ScreenshotRequest::Default(ImageFormat::Png)),
+        "detail" => {
+            let parse =
+                |value: &Option<String>| value.as_deref().and_then(|raw| raw.parse::<f64>().ok());
+            let (Some(x), Some(y), Some(w), Some(h)) = (
+                parse(&query.x),
+                parse(&query.y),
+                parse(&query.w),
+                parse(&query.h),
+            ) else {
+                return Err("INVALID_REQUEST");
+            };
+            screen::DetailRegion::new(x, y, w, h)
+                .map(ScreenshotRequest::Detail)
+                .ok_or("INVALID_REQUEST")
+        }
+        _ => Err("INVALID_REQUEST"),
+    }
+}
+
+/// Native-region screenshots capture the full display, so bound how many can
+/// run at once. The permit moves into the blocking task: a timed-out or
+/// cancelled request cannot release capacity while capture is still running.
+const DETAIL_CONCURRENCY: usize = 2;
+const DETAIL_TIMEOUT: Duration = Duration::from_secs(8);
+static DETAIL_WORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(DETAIL_CONCURRENCY);
+
+async fn capture_detail_limited(
+    display_id: String,
+    region: screen::DetailRegion,
+) -> Result<screen::EncodedImage, screen::ScreenError> {
+    let permit = DETAIL_WORK
+        .acquire()
+        .await
+        .map_err(|_| screen::ScreenError::CaptureFailed("detail worker closed".into()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        screen::capture_detail(&display_id, region)
+    })
+    .await
+    .map_err(|e| screen::ScreenError::CaptureFailed(format!("detail worker: {e}")))?
+}
+
+async fn capture_screenshot(
+    display: String,
+    request: ScreenshotRequest,
+) -> Result<screen::EncodedImage, screen::ScreenError> {
+    match request {
+        ScreenshotRequest::Default(format) => {
+            screen::capture_async(
+                display,
+                CaptureOptions {
+                    format,
+                    ..Default::default()
+                },
+            )
+            .await
+        }
+        ScreenshotRequest::Detail(region) => {
+            match tokio::time::timeout(DETAIL_TIMEOUT, capture_detail_limited(display, region))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(screen::ScreenError::CaptureFailed(
+                    "detail capture timed out".into(),
+                )),
+            }
+        }
+    }
 }
 
 pub async fn screenshot(
@@ -304,12 +391,9 @@ pub async fn screenshot(
         );
         return access_error(AccessFailure::new("SCREEN_UNSUPPORTED", "screen.view"));
     }
-    let format = match query.format.as_deref().unwrap_or("jpeg") {
-        "jpeg" => ImageFormat::Jpeg {
-            quality: query.quality.unwrap_or(80).clamp(1, 100),
-        },
-        "png" => ImageFormat::Png,
-        _ => return error("INVALID_REQUEST"),
+    let request = match parse_screenshot_request(&query) {
+        Ok(request) => request,
+        Err(code) => return error(code),
     };
     let id = NEXT_VIEWER.fetch_add(1, Ordering::Relaxed);
     let mut stop = service.subscribe_stop();
@@ -317,7 +401,7 @@ pub async fn screenshot(
     let result = tokio::select! {
         biased;
         _ = stop.recv() => Err(screen::ScreenError::CaptureFailed("desktop stopped".into())),
-        result = screen::capture_async(query.display.clone(), CaptureOptions { format, ..Default::default() }) => result,
+        result = capture_screenshot(query.display.clone(), request) => result,
     };
     service.viewer_stopped(id);
     // Do not deliver a capture that raced desktop consent or device revocation.
@@ -2459,8 +2543,9 @@ async fn run_with_io<S, R, E>(
                         let requested_bitrate = bitrate.unwrap_or(0);
                         let is_relayed = carrier.as_ref().is_some_and(DesktopCarrierContext::is_relayed);
                         let clamped_target_bitrate = screen::clamp_bitrate_kbps(Some(requested_bitrate));
-                        let initial_bitrate_kbps =
-                            initial_bitrate_cap_for_path(is_relayed, clamped_target_bitrate);
+                        let initial_bitrate_kbps = desktop_probe_cap(
+                            is_relayed, clamped_target_bitrate, None, max_width.unwrap_or(1920),
+                        );
                         match screen::list_displays_async().await {
                             Err(e) => Err(e.code()),
                             Ok(displays) if !displays.iter().any(|d|d.id==display) => Err("DISPLAY_NOT_FOUND"),
@@ -2581,7 +2666,7 @@ async fn run_with_io<S, R, E>(
                                         // fps/quality-only reconfigure must not
                                         // reset a rate the ABR already climbed to.
                                         let previous_target = live.meta["bitrate"].as_u64().map(|v| v as u32);
-                                        if let Some(start_kbps) = reconfigure_bitrate_cap(settings.bitrate_kbps, previous_target, is_relayed)
+                                        if let Some(start_kbps) = desktop_probe_cap(is_relayed, settings.bitrate_kbps, previous_target, settings.max_width)
                                             .filter(|_| live.session.codec().is_video())
                                         {
                                             live.session.cap_effective_bitrate(start_kbps);
@@ -3010,6 +3095,39 @@ fn reconfigure_bitrate_cap(
     initial_bitrate_cap_for_path(is_relayed, target_bitrate_kbps)
 }
 
+/// Start a larger canvas with enough bits for text, without sending a full
+/// native-resolution burst before the relay has supplied any feedback. This
+/// only sets an upper bound: a reconfigure never raises a congested stream.
+fn desktop_probe_cap(
+    is_relayed: bool,
+    target_kbps: u32,
+    previous_kbps: Option<u32>,
+    max_width: u32,
+) -> Option<u32> {
+    let baseline = reconfigure_bitrate_cap(target_kbps, previous_kbps, is_relayed)?;
+    let ceiling = match max_width {
+        0..=1920 => return Some(baseline),
+        1921..=2560 => 4_000,
+        _ => 6_000,
+    };
+    // Probe at most 40% of the requested rate above the legacy starting cap.
+    Some(baseline.max((target_kbps / 5 * 2).min(ceiling)))
+}
+
+#[test]
+fn desktop_probe_preserves_direct_legacy_and_already_measured_rates() {
+    assert_eq!(desktop_probe_cap(false, 28_000, None, 3840), None);
+    assert_eq!(desktop_probe_cap(true, 5_000, None, 1920), Some(2_400));
+    assert_eq!(desktop_probe_cap(true, 1_000, None, 3840), Some(1_000));
+    assert_eq!(desktop_probe_cap(true, 10_000, None, 2560), Some(4_000));
+    assert_eq!(desktop_probe_cap(true, 18_000, None, 3456), Some(6_000));
+    assert_eq!(
+        desktop_probe_cap(true, 28_000, Some(18_000), 3840),
+        Some(6_000)
+    );
+    assert_eq!(desktop_probe_cap(true, 28_000, Some(28_000), 3840), None);
+}
+
 fn decode_binary_json_frame(bytes: &[u8]) -> Result<String, &'static str> {
     let text = std::str::from_utf8(bytes).map_err(|_| "binary_non_utf8")?;
     if !text.trim_start().starts_with('{') {
@@ -3291,5 +3409,201 @@ mod tests {
             &mut last,
             t0 + Duration::from_millis(250)
         ));
+    }
+
+    fn detail_query(
+        x: Option<&str>,
+        y: Option<&str>,
+        w: Option<&str>,
+        h: Option<&str>,
+    ) -> ScreenshotQuery {
+        ScreenshotQuery {
+            display: "macos:1".into(),
+            format: Some("detail".into()),
+            quality: None,
+            x: x.map(str::to_owned),
+            y: y.map(str::to_owned),
+            w: w.map(str::to_owned),
+            h: h.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn detail_query_accepts_in_bounds_and_rejects_invalid_regions() {
+        let full =
+            parse_screenshot_request(&detail_query(Some("0"), Some("0"), Some("1"), Some("1")));
+        assert!(matches!(
+            full,
+            Ok(ScreenshotRequest::Detail(region))
+                if region.x == 0.0 && region.y == 0.0 && region.w == 1.0 && region.h == 1.0
+        ));
+        assert!(parse_screenshot_request(&detail_query(
+            Some("0.25"),
+            Some("0.75"),
+            Some("0.75"),
+            Some("0.25"),
+        ))
+        .is_ok());
+        for (x, y, w, h) in [
+            (None, Some("0"), Some("1"), Some("1")),
+            (Some("0"), None, Some("1"), Some("1")),
+            (Some("0"), Some("0"), None, Some("1")),
+            (Some("0"), Some("0"), Some("1"), None),
+        ] {
+            assert_eq!(
+                parse_screenshot_request(&detail_query(x, y, w, h)).err(),
+                Some("INVALID_REQUEST")
+            );
+        }
+        for (x, y, w, h) in [
+            ("NaN", "0", "1", "1"),
+            ("0", "0", "NaN", "1"),
+            ("inf", "0", "1", "1"),
+            ("0", "0", "1", "1e309"),
+            ("abc", "0", "1", "1"),
+            ("0", "0", "0", "1"),
+            ("0", "0", "1", "0"),
+            ("-0.1", "0", "0.5", "0.5"),
+            ("0", "-0.1", "0.5", "0.5"),
+            ("0.6", "0", "0.5", "0.5"),
+            ("0", "0.6", "0.5", "0.5"),
+            ("1", "0", "0.1", "0.1"),
+        ] {
+            assert_eq!(
+                parse_screenshot_request(&detail_query(Some(x), Some(y), Some(w), Some(h))).err(),
+                Some("INVALID_REQUEST"),
+                "{x},{y},{w},{h}"
+            );
+        }
+        let jpeg = ScreenshotQuery {
+            display: "macos:1".into(),
+            format: None,
+            quality: Some(55),
+            x: None,
+            y: None,
+            w: None,
+            h: None,
+        };
+        assert!(matches!(
+            parse_screenshot_request(&jpeg),
+            Ok(ScreenshotRequest::Default(ImageFormat::Jpeg {
+                quality: 55
+            }))
+        ));
+        let png = ScreenshotQuery {
+            display: "macos:1".into(),
+            format: Some("png".into()),
+            quality: Some(55),
+            x: None,
+            y: None,
+            w: None,
+            h: None,
+        };
+        assert!(matches!(
+            parse_screenshot_request(&png),
+            Ok(ScreenshotRequest::Default(ImageFormat::Png))
+        ));
+        let unknown = ScreenshotQuery {
+            display: "macos:1".into(),
+            format: Some("webp".into()),
+            quality: None,
+            x: None,
+            y: None,
+            w: None,
+            h: None,
+        };
+        assert_eq!(
+            parse_screenshot_request(&unknown).err(),
+            Some("INVALID_REQUEST")
+        );
+    }
+
+    #[tokio::test]
+    async fn info_advertises_clarity_v1_and_detail_requires_view_scope() {
+        use axum::{body::to_bytes, routing::get, Router};
+        use tower::ServiceExt;
+
+        let authority = Arc::new(RemoteAccessAuthority::for_tests("detail-test-legacy"));
+        authority
+            .set_public_origin(url::Url::parse("https://desktop.test").unwrap())
+            .unwrap();
+        let paired = authority
+            .pair_device(crate::web::devices::PairRequest {
+                code: authority.issue_pairing_code().unwrap().code,
+                name: "Detail test phone".into(),
+                platform: "test".into(),
+            })
+            .unwrap();
+        authority
+            .set_device_scopes(&paired.device_id, vec!["screen.view".into()])
+            .unwrap();
+        let principal = authority.verify_bearer(&paired.device_token).unwrap();
+        let service = DesktopService::for_tests(true, false);
+        let app = Router::new()
+            .route("/remote/desktop/info", get(info))
+            .route("/remote/desktop/screenshot", get(screenshot))
+            .layer(Extension(authority.clone()))
+            .layer(Extension(principal))
+            .layer(Extension(service));
+
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/remote/desktop/info")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        let features = body["streamFeatures"].as_array().unwrap();
+        assert!(features.iter().any(|feature| feature == "clarityV1"));
+        assert!(features.iter().any(|feature| feature == "delayAbr"));
+
+        authority
+            .set_device_scopes(&paired.device_id, vec!["view".into()])
+            .unwrap();
+        let detail = "/remote/desktop/screenshot?display=macos:1&format=detail&x=0&y=0&w=0.5&h=0.5";
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(detail)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(body["code"], "FORBIDDEN");
+        assert_eq!(body["capability"], "screen.view");
+
+        authority
+            .set_device_scopes(&paired.device_id, vec!["screen.view".into()])
+            .unwrap();
+        if screen::supported() && !host_state::snapshot().blocks_frames() {
+            let invalid =
+                "/remote/desktop/screenshot?display=macos:1&format=detail&x=0.9&y=0&w=0.5&h=0.5";
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(invalid)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["error"], "INVALID_REQUEST");
+        }
     }
 }

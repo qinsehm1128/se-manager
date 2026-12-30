@@ -124,6 +124,7 @@ struct DesktopFeedSurface: UIViewRepresentable {
     var onZoomChanged: ((CGFloat) -> Void)? = nil
     var onAutoSwitchDisplay: ((String, CGPoint) -> Void)?
     var onNeedsKeyframe: (() -> Void)?
+    var detailProvider: ((String, CGRect) async throws -> Data)? = nil
 
     func makeUIView(context: Context) -> DesktopCanvasUIView {
         let view = DesktopCanvasUIView()
@@ -160,7 +161,8 @@ struct DesktopFeedSurface: UIViewRepresentable {
             zoom: zoom,
             contentMode: contentMode,
             dragLocked: dragLocked,
-            inertialScrolling: inertialScrolling
+            inertialScrolling: inertialScrolling,
+            detailProvider: detailProvider
         )
     }
 

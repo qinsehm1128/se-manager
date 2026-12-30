@@ -312,6 +312,61 @@ pub fn probe_port_url(port: u16) -> PortProbeResult {
 // Pure Parsing & Attribution Helpers
 // ============================================================================
 
+/// Known non-web service process names (lowercased basenames). These speak
+/// their own protocol (adb, SSH, database wire protocols...) and must never
+/// be offered as browser previews. Kept deliberately narrow: any other
+/// process, including a web server on an unusual port, keeps the http/https
+/// default rather than being hard-blocked.
+const NON_WEB_PROCESS_NAMES: &[&str] = &[
+    "adb",
+    "adbd",
+    "sshd",
+    "ssh",
+    "postgres",
+    "postgresql",
+    "mysqld",
+    "mariadbd",
+    "redis",
+    "redis-server",
+    "redis-serv",
+    "mongod",
+    "mongos",
+    "memcached",
+    "rabbitmq-server",
+    "rabbitmq-serv",
+    "nats-server",
+    "mosquitto",
+];
+
+/// Whether `process_name` (a command name, possibly a path) belongs to a
+/// known service that has no web UI. Case-insensitive; tolerant of a path or
+/// `.exe` suffix.
+pub(crate) fn is_known_non_web_process(process_name: &str) -> bool {
+    let trimmed = process_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let name = base.strip_suffix(".exe").unwrap_or(&base);
+    NON_WEB_PROCESS_NAMES.contains(&name)
+}
+
+/// Resolve the protocol for a discovered listener using existing host
+/// metadata only (process name + conventional port). Known non-web services
+/// are reported as `"tcp"` even on ports the port heuristic would call
+/// `"http"` (e.g. `adb` on 5037). Everything else falls back to
+/// [`guess_protocol`], so a normal website on an unusual port stays `"http"`.
+pub(crate) fn infer_listener_protocol(port: u16, process_name: &str) -> String {
+    if is_known_non_web_process(process_name) {
+        return "tcp".to_string();
+    }
+    guess_protocol(port)
+}
+
 /// Guess initial protocol for a listening port.
 pub(crate) fn guess_protocol(port: u16) -> String {
     match port {
@@ -593,7 +648,7 @@ pub(crate) fn assemble_listening_ports(
             }
         }
 
-        let protocol = guess_protocol(item.port);
+        let protocol = infer_listener_protocol(item.port, &item.process_name);
         let url = format_port_url(&protocol, item.port);
 
         by_key
@@ -863,5 +918,51 @@ cargo    9999   qs   10u  IPv6 0x5678      0t0  TCP [::1]:8080 (LISTEN)
             Some(404)
         );
         assert_eq!(parse_http_status_line(b"SSH-2.0-OpenSSH\r\n"), None);
+    }
+
+    #[test]
+    fn known_non_web_process_names_are_matched_safely() {
+        assert!(is_known_non_web_process("adb"));
+        assert!(is_known_non_web_process("ADB"));
+        assert!(is_known_non_web_process("/usr/local/bin/adb"));
+        assert!(is_known_non_web_process("adb.exe"));
+        assert!(is_known_non_web_process("redis-server"));
+        assert!(!is_known_non_web_process(""));
+        assert!(!is_known_non_web_process("node"));
+        assert!(!is_known_non_web_process("vite"));
+        assert!(!is_known_non_web_process("adb-helper"));
+    }
+
+    #[test]
+    fn infer_listener_protocol_marks_adb_as_tcp() {
+        assert_eq!(infer_listener_protocol(5037, "adb"), "tcp");
+        // Same result through the full listener assembly path.
+        let raw = vec![RawListener {
+            pid: 4321,
+            process_name: "adb".to_string(),
+            port: 5037,
+            host: "127.0.0.1".to_string(),
+        }];
+        let ports = assemble_listening_ports(&raw, &HashMap::new(), &HashMap::new(), &[]);
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].protocol, "tcp");
+        assert_eq!(ports[0].url, "tcp://127.0.0.1:5037");
+    }
+
+    #[test]
+    fn infer_listener_protocol_keeps_web_sites_on_unusual_ports_http() {
+        assert_eq!(infer_listener_protocol(5037, "node"), "http");
+        assert_eq!(infer_listener_protocol(9123, "ruby"), "http");
+        assert_eq!(infer_listener_protocol(8081, "python3"), "http");
+        assert_eq!(infer_listener_protocol(8443, "node"), "https");
+        let raw = vec![RawListener {
+            pid: 777,
+            process_name: "node".to_string(),
+            port: 5037,
+            host: "127.0.0.1".to_string(),
+        }];
+        let ports = assemble_listening_ports(&raw, &HashMap::new(), &HashMap::new(), &[]);
+        assert_eq!(ports[0].protocol, "http");
+        assert_eq!(ports[0].url, "http://localhost:5037");
     }
 }

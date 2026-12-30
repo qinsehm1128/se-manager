@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Callbacks the hub list forwards. The screen that owns host access decides
 /// what each one does; the list itself never talks to the host.
@@ -46,6 +47,7 @@ struct TerminalHubView<Header: View>: View {
     @State private var expandedQuick: Set<String> = []
     @State private var collapsedGroups: Set<String> = []
     @State private var presentedPorts: PresentedPorts?
+    @State private var copiedPortID: String?
     @FocusState private var searchFocused: Bool
 
     private static var gutter: CGFloat { 16 }
@@ -753,11 +755,16 @@ struct TerminalHubView<Header: View>: View {
         if let first = ports.first {
             let isSingle = ports.count == 1
             let label = isSingle ? first.badgeLabel : "\(first.badgeLabel) +\(ports.count - 1)"
+            let previewable = isSingle && first.canPreviewInBrowser
             Button {
-                if isSingle {
+                if isSingle, first.canPreviewInBrowser {
                     actions.openPort(first)
                 } else {
-                    presentedPorts = PresentedPorts(title: title, ports: ports)
+                    copiedPortID = nil
+                    presentedPorts = PresentedPorts(
+                        title: title,
+                        ports: isSingle ? [first] : ports
+                    )
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -767,7 +774,7 @@ struct TerminalHubView<Header: View>: View {
                     Text(verbatim: label)
                         .font(SeNocturneType.font(11, weight: .semibold, mono: true))
                         .foregroundStyle(palette.live)
-                    if isSingle {
+                    if previewable {
                         SeIconView(icon: .open, size: 9, stroke: 1.6, color: palette.live.opacity(0.85))
                     }
                 }
@@ -785,7 +792,9 @@ struct TerminalHubView<Header: View>: View {
             .accessibilityLabel(
                 Text(
                     verbatim: isSingle
-                        ? hubText("Open \(first.processName) on port \(String(first.port))")
+                        ? (previewable
+                            ? hubText("Open \(first.processName) on port \(String(first.port))")
+                            : hubText("Show details for \(first.processName) on port \(String(first.port))"))
                         : hubText("Show \(ports.count) listening ports")
                 )
             )
@@ -819,54 +828,11 @@ struct TerminalHubView<Header: View>: View {
             ScrollView {
                 VStack(spacing: 8) {
                     ForEach(sheet.ports) { port in
-                        Button {
-                            presentedPorts = nil
-                            actions.openPort(port)
-                        } label: {
-                            HStack(spacing: 12) {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(palette.live)
-                                        .frame(width: 6, height: 6)
-                                    Text(verbatim: port.badgeLabel)
-                                        .font(SeNocturneType.font(13, weight: .semibold, mono: true))
-                                        .foregroundStyle(palette.live)
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(palette.liveSubtle, in: Capsule(style: .continuous))
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: port.processName)
-                                        .font(SeNocturneType.font(14.5, weight: .semibold))
-                                        .foregroundStyle(palette.ink)
-                                        .lineLimit(1)
-                                    let subtitle = [
-                                        port.protocolName.uppercased(),
-                                        TerminalHubIndex.displayPath(port.cwd),
-                                    ]
-                                    .compactMap { $0 }
-                                    .joined(separator: " · ")
-                                    if !subtitle.isEmpty {
-                                        Text(verbatim: subtitle)
-                                            .font(SeNocturneType.font(11.5, mono: true))
-                                            .foregroundStyle(palette.inkTertiary)
-                                            .lineLimit(1)
-                                            .truncationMode(.head)
-                                    }
-                                }
-
-                                Spacer(minLength: 8)
-                                SeIconView(icon: .open, size: 13, stroke: 1.6, color: palette.accent)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .frame(minHeight: SeSpace.hitTarget)
-                            .hubCardSurface(selected: false, palette: palette, mode: mode)
-                            .contentShape(Rectangle())
+                        if port.canPreviewInBrowser {
+                            previewablePortRow(port)
+                        } else {
+                            nonWebPortRow(port)
                         }
-                        .buttonStyle(SePressable())
-                        .accessibilityLabel(Text(verbatim: hubText("Open \(port.processName) on port \(String(port.port))")))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -878,9 +844,120 @@ struct TerminalHubView<Header: View>: View {
         .presentationDragIndicator(.visible)
     }
 
+    private func previewablePortRow(_ port: HostListeningPort) -> some View {
+        Button {
+            presentedPorts = nil
+            actions.openPort(port)
+        } label: {
+            HStack(spacing: 12) {
+                portBadge(port)
+                portTitle(port)
+                Spacer(minLength: 8)
+                SeIconView(icon: .open, size: 13, stroke: 1.6, color: palette.accent)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(minHeight: SeSpace.hitTarget)
+            .hubCardSurface(selected: false, palette: palette, mode: mode)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SePressable())
+        .accessibilityLabel(Text(verbatim: hubText("Open \(port.processName) on port \(String(port.port))")))
+    }
+
+    private func nonWebPortRow(_ port: HostListeningPort) -> some View {
+        HStack(spacing: 12) {
+            portBadge(port)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: port.processName)
+                    .font(SeNocturneType.font(14.5, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                Text(verbatim: hubText("Not a web service"))
+                    .font(SeNocturneType.font(11.5, weight: .medium))
+                    .foregroundStyle(palette.inkSecondary)
+                    .lineLimit(1)
+                Text(verbatim: port.localAddress)
+                    .font(SeNocturneType.font(11.5, mono: true))
+                    .foregroundStyle(palette.inkTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                Text(verbatim: hubText("\(port.processName) on port \(String(port.port)), not a web service"))
+            )
+            Spacer(minLength: 8)
+            copyAddressButton(port)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(minHeight: SeSpace.hitTarget)
+        .hubCardSurface(selected: false, palette: palette, mode: mode)
+    }
+
+    private func portBadge(_ port: HostListeningPort) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(palette.live)
+                .frame(width: 6, height: 6)
+            Text(verbatim: port.badgeLabel)
+                .font(SeNocturneType.font(13, weight: .semibold, mono: true))
+                .foregroundStyle(palette.live)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(palette.liveSubtle, in: Capsule(style: .continuous))
+    }
+
+    private func portTitle(_ port: HostListeningPort) -> some View {
+        let subtitle = [
+            port.protocolName.uppercased(),
+            TerminalHubIndex.displayPath(port.cwd),
+        ]
+        .compactMap { $0 }
+        .joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: port.processName)
+                .font(SeNocturneType.font(14.5, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+            if !subtitle.isEmpty {
+                Text(verbatim: subtitle)
+                    .font(SeNocturneType.font(11.5, mono: true))
+                    .foregroundStyle(palette.inkTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+        }
+    }
+
+    private func copyAddressButton(_ port: HostListeningPort) -> some View {
+        let copied = copiedPortID == port.id
+        return Button {
+            UIPasteboard.general.string = port.localAddress
+            copiedPortID = port.id
+        } label: {
+            Text(verbatim: copied ? hubText("Copied") : hubText("Copy address"))
+                .font(SeNocturneType.font(12, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .background(palette.accentSubtle, in: Capsule(style: .continuous))
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
+                }
+                .seHitTarget()
+        }
+        .buttonStyle(SePressable())
+        .accessibilityLabel(Text(verbatim: hubText("Copy local address \(port.localAddress)")))
+    }
+
     var listeningPortsCloseButton: some View {
         Button {
             presentedPorts = nil
+            copiedPortID = nil
         } label: {
             SeIconView(icon: .close, size: 13, stroke: 1.7, color: palette.inkSecondary)
                 .frame(width: 36, height: 36)

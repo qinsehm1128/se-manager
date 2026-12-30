@@ -243,8 +243,13 @@ final class DesktopSocket {
     /// Persisted user control intent across transient reconnects, `.inactive`, and tab switches.
     private(set) var controlPersistence = DesktopControlPersistencePolicy()
     var desiredControlActive: Bool { controlPersistence.desiredControlActive }
-    /// Quality tier applied to `start` and `reconfigure`; persisted by the view.
+    /// Quality tier applied to legacy `start` / `reconfigure`; persisted by the view.
     private(set) var qualityPreset: DesktopQualityPreset = .balanced
+    /// Quality tier selected for clarityV1 hosts.
+    private(set) var liveQualityPreset: DesktopLiveQualityPreset = .balanced
+    /// Last target confirmed by host `meta`; frameSize and telemetry remain the
+    /// independent measured values shown by the live status UI.
+    private(set) var qualityConfirmation: DesktopStreamQualityConfirmation?
     /// Transient clipboard notice, e.g. "已同步剪贴板"; cleared by the view after a beat.
     private(set) var clipboardNotice: String?
     /// Outcome of the latest gated action (`system_key`, `dictation_text`,
@@ -590,6 +595,9 @@ final class DesktopSocket {
 
     func open() async {
         guard state != .revoked, !backgrounded else { return }
+        let stored = UserDefaults.standard.string(forKey: DesktopQualityPreset.storageKey)
+        qualityPreset = DesktopQualityPreset.stored(stored)
+        liveQualityPreset = DesktopLiveQualityPreset.stored(stored)
         visible = true
         // A freshly opened stream renders; an owner that hides it later calls
         // setVisible(false), which leaves this flag untouched.
@@ -868,16 +876,50 @@ final class DesktopSocket {
     /// A not-yet-authenticated socket only remembers the preset for the next `start`.
     func reconfigure(preset: DesktopQualityPreset) {
         qualityPreset = preset
-        // ProMotion: the canvas' display link tracks the tier's ceiling so a
-        // 120 fps stream is accompanied by 120 Hz inertial scroll steps.
-        DesktopFrameSinkRegistry.shared.applyPreferredDisplayRate(preset.preferredDisplayRate)
+        liveQualityPreset = DesktopLiveQualityPreset.stored(preset.rawValue)
+        let liveFPS = liveQualityPreset.fps(
+            highFrameRateSupported: highFrameRateSupported,
+            requested: liveQualityPreset == .original120 ? 120 : 60)
+        // ProMotion follows the selected clarity tier; legacy hosts retain their
+        // frozen preset behavior below.
+        if supportsClarityV1 {
+            DesktopFrameSinkRegistry.shared.applyPreferredDisplayRate(liveFPS >= 120 ? 120 : 60)
+        } else {
+            DesktopFrameSinkRegistry.shared.applyPreferredDisplayRate(preset.preferredDisplayRate)
+        }
         guard authenticated, state != .revoked, selectedDisplay != nil else { return }
+        if supportsClarityV1 {
+            frameWorker.clearLTRAcks()
+            enqueue(liveQualityPreset.reconfigureMessage(fps: liveFPS))
+            enqueue(["type": "keyframe"])
+            return
+        }
         HostLog.session.info("desktop reconfigure preset=\(preset.rawValue, privacy: .public) quic=\(self.isOnQuic, privacy: .public)")
         // The new encoder settings produce a fresh IDR; tokens from the old
         // session must not be acknowledged against it (RV-010).
         frameWorker.clearLTRAcks()
         enqueue(preset.reconfigureMessage)
         enqueue(["type": "keyframe"])
+    }
+
+    func reconfigure(livePreset: DesktopLiveQualityPreset) {
+        liveQualityPreset = livePreset
+        let fps = livePreset.fps(
+            highFrameRateSupported: highFrameRateSupported,
+            requested: livePreset == .original120 ? 120 : 60)
+        DesktopFrameSinkRegistry.shared.applyPreferredDisplayRate(fps >= 120 ? 120 : 60)
+        guard authenticated, state != .revoked, selectedDisplay != nil, supportsClarityV1 else { return }
+        frameWorker.clearLTRAcks()
+        enqueue(livePreset.reconfigureMessage(fps: fps))
+        enqueue(["type": "keyframe"])
+    }
+
+    var supportsClarityV1: Bool {
+        info?.streamFeatures?.contains("clarityV1") == true
+    }
+
+    private var highFrameRateSupported: Bool {
+        UIScreen.main.maximumFramesPerSecond >= 120
     }
 
     func clearClipboardNotice() { clipboardNotice = nil }
@@ -1376,6 +1418,7 @@ final class DesktopSocket {
         let releases = closingReleases ?? []
         closingReleases = nil
         authenticated = false
+        qualityConfirmation = nil
         streamFeatures = []
         // Every caps-gated fact belongs to the connection that produced it.
         negotiation = DesktopCapabilities.Negotiation()
@@ -1847,10 +1890,22 @@ final class DesktopSocket {
         // negotiates) or whose meta echoed features. Older hosts reject unknown
         // `start` keys, so they keep the frozen request.
         let declaresFeatures = !streamFeatures.isEmpty || !(info?.streamFeatures ?? []).isEmpty
-        enqueue(DesktopStartRequest.message(display: display, codecs: codecs,
-                                            h264Available: h264, hevcAvailable: hevc,
-                                            maxWidth: qualityPreset.maxWidth, quality: qualityPreset.quality,
-                                            preset: qualityPreset, declaresFeatures: declaresFeatures))
+        let live = liveQualityPreset
+        if supportsClarityV1 {
+            let fps = live.fps(
+                highFrameRateSupported: highFrameRateSupported,
+                requested: live == .original120 ? 120 : 60)
+            DesktopFrameSinkRegistry.shared.applyPreferredDisplayRate(fps >= 120 ? 120 : 60)
+            enqueue(DesktopStartRequest.clarityMessage(display: display, codecs: codecs,
+                                                       h264Available: h264, hevcAvailable: hevc,
+                                                       preset: live, fps: fps))
+        } else {
+            DesktopFrameSinkRegistry.shared.applyPreferredDisplayRate(qualityPreset.preferredDisplayRate)
+            enqueue(DesktopStartRequest.message(display: display, codecs: codecs,
+                                                h264Available: h264, hevcAvailable: hevc,
+                                                maxWidth: qualityPreset.maxWidth, quality: qualityPreset.quality,
+                                                preset: qualityPreset, declaresFeatures: declaresFeatures))
+        }
         enqueue(["type": "keyframe"])
     }
 
@@ -2071,6 +2126,7 @@ final class DesktopSocket {
             // what this phone declared. A reconnect starts from none. Set them
             // before the acknowledge hop so the new stream's first packets
             // already see them (RV-105).
+            qualityConfirmation = DesktopStreamQualityConfirmation(object: object)
             let features = DesktopStreamFeature.set(wire: object["features"])
             streamFeatures = features
             frameWorker.setRecoveryAllowed(features.contains(.ltr))

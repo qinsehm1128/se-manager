@@ -99,25 +99,33 @@ nonisolated enum DesktopStartRequest {
         var message: [String: Any]
         if let negotiated {
             message = [
-                "type": "start",
-                "display": display,
-                "fps": preset.fps,
-                "maxWidth": maxWidth,
-                "quality": quality,
-                "codec": negotiated.rawValue,
-                "bitrate": preset.bitrateKbps,
+                "type": "start", "display": display, "fps": preset.fps,
+                "maxWidth": maxWidth, "quality": quality,
+                "codec": negotiated.rawValue, "bitrate": preset.bitrateKbps,
             ]
         } else {
             message = [
-                "type": "start",
-                "display": display,
-                "fps": legacyFPS,
-                "maxWidth": maxWidth,
-                "quality": quality,
+                "type": "start", "display": display, "fps": legacyFPS,
+                "maxWidth": maxWidth, "quality": quality,
             ]
         }
-        if declaresFeatures {
-            message["features"] = supportedFeatures.map(\.rawValue)
+        if declaresFeatures { message["features"] = supportedFeatures.map(\.rawValue) }
+        return message
+    }
+
+    /// Builds the clarityV1 request. `clarityV1` is advertised in `info` only;
+    /// it is never copied into `start.features`.
+    static func clarityMessage(display: String, codecs: [String], h264Available: Bool,
+                               hevcAvailable: Bool = false, preset: DesktopLiveQualityPreset,
+                               fps: Int) -> [String: Any] {
+        var message = message(display: display, codecs: codecs, h264Available: h264Available,
+                              hevcAvailable: hevcAvailable, maxWidth: preset.maxWidth,
+                              quality: preset.quality, preset: .balanced, declaresFeatures: true)
+        // Preserve JPEG's legacy 3 fps. Only video requests override the
+        // frozen balanced video fields with the clarityV1 tier.
+        if message["codec"] != nil {
+            message["fps"] = fps
+            message["bitrate"] = preset.bitrateKbps
         }
         return message
     }
@@ -137,7 +145,8 @@ nonisolated enum DesktopQualityPreset: String, CaseIterable, Identifiable, Senda
     static let storageKey = "se.desktop.qualityPreset"
 
     static func stored(_ raw: String?) -> DesktopQualityPreset {
-        raw.flatMap(DesktopQualityPreset.init(rawValue:)) ?? .balanced
+        if raw == "original120" { return .original }
+        return raw.flatMap(DesktopQualityPreset.init(rawValue:)) ?? .balanced
     }
 
     var fps: Int {
@@ -217,6 +226,118 @@ nonisolated enum DesktopQualityPreset: String, CaseIterable, Identifiable, Senda
     /// new encoder settings and emits a fresh keyframe on its own.
     var reconfigureMessage: [String: Any] {
         ["type": "reconfigure", "fps": fps, "maxWidth": maxWidth, "bitrate": bitrateKbps, "quality": quality]
+    }
+}
+
+/// The clarityV1 ladder is intentionally separate from `DesktopQualityPreset`.
+/// The latter is a frozen legacy protocol table and remains byte-compatible for
+/// old hosts and its existing tests.
+nonisolated enum DesktopLiveQualityPreset: String, CaseIterable, Identifiable, Sendable {
+    case smooth
+    case balanced
+    case hd
+    case original
+    case original120
+
+    var id: String { rawValue }
+
+    static func stored(_ raw: String?) -> DesktopLiveQualityPreset {
+        raw.flatMap(Self.init(rawValue:)) ?? .balanced
+    }
+
+    var title: String {
+        switch self {
+        case .smooth: String(localized: "流畅")
+        case .balanced: String(localized: "均衡")
+        case .hd: String(localized: "高清")
+        case .original: String(localized: "原画")
+        case .original120: String(localized: "原画 120")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .smooth: "speedometer"
+        case .balanced: "dial.medium"
+        case .hd: "4k.tv"
+        case .original, .original120: "sparkles.tv"
+        }
+    }
+
+    var maxWidth: Int {
+        switch self {
+        case .smooth: 1920
+        case .balanced: 2560
+        case .hd: 3456
+        case .original, .original120: 3840
+        }
+    }
+
+    var bitrateKbps: Int {
+        switch self {
+        case .smooth: 5_000
+        case .balanced: 10_000
+        case .hd: 18_000
+        case .original, .original120: 28_000
+        }
+    }
+
+    var quality: Int {
+        switch self {
+        case .smooth: 65
+        case .balanced: 80
+        case .hd: 88
+        case .original, .original120: 95
+        }
+    }
+
+    func fps(highFrameRateSupported: Bool, requested: Int = 60) -> Int {
+        guard highFrameRateSupported else { return 60 }
+        if self == .original120 { return 120 }
+        return self == .original && requested >= 120 ? 120 : 60
+    }
+
+    var accessibilityLabel: String {
+        "\(title)：\(maxWidth) 宽，\(self == .original120 ? 120 : 60) 帧"
+    }
+
+    var target: DesktopStreamQualityTarget {
+        .init(fps: self == .original120 ? 120 : 60, maxWidth: maxWidth, bitrateKbps: bitrateKbps)
+    }
+
+    func target(highFrameRateSupported: Bool, requestedFPS: Int = 60) -> DesktopStreamQualityTarget {
+        .init(fps: fps(highFrameRateSupported: highFrameRateSupported, requested: requestedFPS),
+              maxWidth: maxWidth, bitrateKbps: bitrateKbps)
+    }
+
+    func reconfigureMessage(fps: Int) -> [String: Any] {
+        ["type": "reconfigure", "fps": fps, "maxWidth": maxWidth,
+         "bitrate": bitrateKbps, "quality": quality]
+    }
+
+    var reconfigureMessage: [String: Any] { reconfigureMessage(fps: 60) }
+}
+
+nonisolated struct DesktopStreamQualityTarget: Equatable, Sendable {
+    let fps: Int
+    let maxWidth: Int
+    let bitrateKbps: Int
+}
+
+/// The host-confirmed target from `meta`, kept distinct from the measured
+/// frame size and receive throughput shown by the live status UI.
+nonisolated struct DesktopStreamQualityConfirmation: Equatable, Sendable {
+    let fps: Int
+    let maxWidth: Int
+    let bitrateKbps: Int
+
+    init?(object: [String: Any]) {
+        guard let fps = object["fps"] as? Int,
+              let maxWidth = object["maxWidth"] as? Int,
+              let bitrateKbps = object["bitrate"] as? Int else { return nil }
+        self.fps = fps
+        self.maxWidth = maxWidth
+        self.bitrateKbps = bitrateKbps
     }
 }
 

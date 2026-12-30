@@ -229,7 +229,8 @@ nonisolated struct TerminalHubIndex: Equatable, Sendable {
     static var workspaceName: String { hubText("Workspace") }
 
     /// One chip of the workbench's top strip: every live shell across every
-    /// project, in index order, with the project as its compact label.
+    /// project, in index order, with the project as its compact label and the
+    /// stable keys the project-first strip groups by.
     nonisolated struct StripItem: Identifiable, Equatable, Sendable {
         let id: String
         let title: String
@@ -238,6 +239,10 @@ nonisolated struct TerminalHubIndex: Equatable, Sendable {
         let hasAgent: Bool
         let agentSignal: AgentSignalState
         let isActive: Bool
+        /// Stable project key; `nil` for a project-less (workspace) shell.
+        let projectID: String?
+        /// The quick terminal that owns the shell, when one does.
+        let quickID: String?
 
         init(
             id: String,
@@ -245,7 +250,9 @@ nonisolated struct TerminalHubIndex: Equatable, Sendable {
             projectLabel: String?,
             hasAgent: Bool,
             agentSignal: AgentSignalState = .idle,
-            isActive: Bool
+            isActive: Bool,
+            projectID: String? = nil,
+            quickID: String? = nil
         ) {
             self.id = id
             self.title = title
@@ -253,6 +260,8 @@ nonisolated struct TerminalHubIndex: Equatable, Sendable {
             self.hasAgent = hasAgent
             self.agentSignal = agentSignal
             self.isActive = isActive
+            self.projectID = projectID
+            self.quickID = quickID
         }
     }
 
@@ -320,14 +329,22 @@ nonisolated struct TerminalHubIndex: Equatable, Sendable {
     }
 
     static func strip(from index: TerminalHubIndex, activeTerminalID: String?) -> [StripItem] {
-        index.shells.map { shell in
-            StripItem(
+        // Older hosts may omit projectId or send the quick record ID in its
+        // place. Reuse the hub's target only in those cases; an explicit live
+        // project wins, and workspace quick terminals keep their own identity.
+        let owners = Dictionary(index.quick.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return index.shells.map { shell in
+            let owner = shell.quickID.flatMap { owners[$0] }
+            let useTarget = owner != nil && (shell.projectID == nil || shell.projectID == owner?.id)
+            return StripItem(
                 id: shell.id,
                 title: stripTitle(shell),
-                projectLabel: stripProjectLabel(shell),
+                projectLabel: useTarget ? (owner?.projectName ?? owner?.title) : stripProjectLabel(shell),
                 hasAgent: shell.hasAgent,
                 agentSignal: shell.agentSignal,
-                isActive: shell.id == activeTerminalID
+                isActive: shell.id == activeTerminalID,
+                projectID: useTarget ? owner?.projectID : shell.projectID,
+                quickID: shell.quickID
             )
         }
     }
@@ -375,6 +392,80 @@ nonisolated struct TerminalHubIndex: Equatable, Sendable {
         if label == nil { return false }
         guard index > 0 else { return true }
         return items[index - 1].projectLabel != label
+    }
+
+    // MARK: - Project-first strip
+
+    /// One project of the project-first strip: its shells in display order.
+    nonisolated struct StripProject: Identifiable, Equatable, Sendable {
+        /// Stable key: the host project id, the owning quick terminal id, or
+        /// the shared workspace bucket — never a name or a path.
+        let id: String
+        let title: String
+        let items: [StripItem]
+        let isActive: Bool
+        let highestSignal: AgentSignalState
+
+        var count: Int { items.count }
+    }
+
+    /// Which level the strip shows: every project, or the shells of the one
+    /// drilled project.
+    nonisolated enum StripLevel: Equatable, Sendable {
+        case projects
+        case terminals(StripProject)
+
+        var drilledProject: StripProject? {
+            if case let .terminals(project) = self { return project }
+            return nil
+        }
+    }
+
+    static let stripWorkspaceKey = "__strip_workspace__"
+
+    /// Grouping key for one chip: the host project id first, then the owning
+    /// quick terminal id — never a name or a path — so same-named projects and
+    /// same-titled quick terminals stay apart while a project's worktrees stay
+    /// together; project-less shells share the Workspace bucket.
+    nonisolated static func stripProjectKey(_ item: StripItem) -> String {
+        if let projectID = item.projectID { return "project:" + projectID }
+        if let quickID = item.quickID { return "quick:" + quickID }
+        return stripWorkspaceKey
+    }
+
+    /// Groups the strip's chips by stable key in first-appearance order, so
+    /// the shell order the index produced is kept inside every project and a
+    /// project split across the index still forms one group.
+    nonisolated static func stripProjects(from items: [StripItem]) -> [StripProject] {
+        var order: [String] = []
+        var byKey: [String: [StripItem]] = [:]
+        for item in items {
+            let key = stripProjectKey(item)
+            if byKey[key] == nil { order.append(key) }
+            byKey[key, default: []].append(item)
+        }
+        return order.compactMap { key in
+            guard let group = byKey[key], let first = group.first else { return nil }
+            let fallback = key == stripWorkspaceKey ? workspaceName : hubText("Terminal")
+            return StripProject(
+                id: key,
+                title: first.projectLabel ?? fallback,
+                items: group,
+                isActive: group.contains(where: \.isActive),
+                highestSignal: group.map(\.agentSignal).max() ?? .idle
+            )
+        }
+    }
+
+    /// The level to show for a drilled key: the drilled project while it still
+    /// has shells, otherwise the project list. A refresh that drops the
+    /// project lands on level one; one that keeps it never moves the user, and
+    /// an active shell moving to another project never re-drills.
+    nonisolated static func stripLevel(drilledKey: String?, projects: [StripProject]) -> StripLevel {
+        guard let drilledKey, let project = projects.first(where: { $0.id == drilledKey }) else {
+            return .projects
+        }
+        return .terminals(project)
     }
 
     // MARK: - Build
@@ -884,6 +975,70 @@ nonisolated private struct Catalog {
 /// ships its translations without touching the shared catalog.
 nonisolated func hubText(_ key: String.LocalizationValue) -> String {
     String(localized: key, table: "TerminalHub")
+}
+
+// MARK: - Listening port preview policy
+
+extension HostListeningPort {
+    /// Whether this listener can be opened in the in-app browser.
+    ///
+    /// Decided strictly from host-reported metadata (`protocol` + process name)
+    /// — never a network probe. Non-web services (raw `tcp`, `adb`, databases,
+    /// SSH…) are excluded; normal `http`/`https` servers keep working, including
+    /// on unusual ports. Older hosts reported `protocol: "http"` for unknown
+    /// ports, so the process name still catches `adb` and friends.
+    nonisolated var canPreviewInBrowser: Bool {
+        guard previewScheme != nil else { return false }
+        if let parsed = URL(string: url),
+           let scheme = parsed.scheme?.lowercased(),
+           scheme != "http", scheme != "https" {
+            return false
+        }
+        return !Self.isKnownNonWebProcess(processName)
+    }
+
+    /// `"http"` or `"https"` when the host reported a browser-safe scheme;
+    /// `nil` for raw `tcp` and any other (dangerous or unknown) scheme.
+    nonisolated var previewScheme: String? {
+        let proto = protocolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard proto == "http" || proto == "https" else { return nil }
+        return proto
+    }
+
+    /// Host-local `host:port` address (e.g. `127.0.0.1:5037`) for copying into
+    /// another tool when the service cannot be previewed in a browser.
+    nonisolated var localAddress: String {
+        if let components = URLComponents(string: url),
+           let host = components.host, !host.isEmpty {
+            if let resolved = components.port {
+                return "\(host):\(resolved)"
+            }
+            return host
+        }
+        return "127.0.0.1:\(port)"
+    }
+
+    /// Known services without a web page. Kept narrow so a real web server on
+    /// an unusual port is never hard-blocked; matches a basename case-insensitively
+    /// and tolerates a `.exe` suffix.
+    nonisolated static func isKnownNonWebProcess(_ processName: String) -> Bool {
+        let trimmed = processName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var base = (trimmed.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? trimmed).lowercased()
+        if base.hasSuffix(".exe") {
+            base.removeLast(4)
+        }
+        return nonWebProcessNames.contains(base)
+    }
+
+    nonisolated static let nonWebProcessNames: Set<String> = [
+        "adb", "adbd", "sshd", "ssh",
+        "postgres", "postgresql", "mysqld", "mariadbd",
+        "redis", "redis-server", "redis-serv",
+        "mongod", "mongos", "memcached",
+        "rabbitmq-server", "rabbitmq-serv",
+        "nats-server", "mosquitto",
+    ]
 }
 
 private extension String {

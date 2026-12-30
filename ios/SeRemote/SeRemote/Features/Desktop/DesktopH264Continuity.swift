@@ -121,6 +121,28 @@ nonisolated struct DesktopRecoveryBackoff {
 /// the frame worker's coalescing queue. The host's clock offset is unknown
 /// but constant within a stream, so `owd = arrival - ts` minus the minimum
 /// over the last 10 s cancels it. Both clocks tick true seconds.
+///
+/// That only holds while `ts` runs on one time baseline. The host rebuilds its
+/// encoder on resume and `ts` restarts at 0 while frames of the old baseline
+/// can still be in flight. The field report was one `ts = 532800` frame, then
+/// `ts = 0`: the old frame became the minimum and the next ten seconds
+/// reported a 532 s queue with zero loss, which took the host from 5000 kbps /
+/// 60 fps to 500 / 6. So a `ts`-carrying sample is first checked against the
+/// current baseline (the `ts` of the newest accepted sample):
+///
+/// * `ts` behind the baseline by `restartRegressionMs` or more: a new host
+///   time baseline, or a straggler of the previous stream. It is held, not
+///   fed; the next sample decides. One that continues from the held `ts`
+///   confirms the restart (the window is dropped, both are fed), anything
+///   else means the held frame was stale and it stays discarded.
+/// * `ts` behind within that margin, or equal: a reordered or replayed frame
+///   (an FEC repair, then its original). Discarded; a late arrival time is
+///   not queueing. The window is kept, so congestion is still measured.
+/// * `ts` ahead but `owd` below the window minimum by `baselineBreakMs` or
+///   more: a frame of a previous baseline arriving after the restart. A queue
+///   deep enough to drain by that much would have been cut long before.
+///   Discarded.
+/// * Anything else is fed. A drained queue simply lowers the next minimum.
 nonisolated struct DesktopDelayEstimator: Sendable {
     nonisolated static let ewmaWeight = 0.3
     nonisolated static let minWindowMs: Double = 10_000
@@ -130,10 +152,22 @@ nonisolated struct DesktopDelayEstimator: Sendable {
     /// If no frame has arrived for this long, the stream is idle and the queue
     /// has drained: report 0 ms rather than freezing ABR on a stale spike.
     nonisolated static let idleDecayMs: Double = 1_500
-    /// An `owd` this far below the running minimum means the host clock
-    /// restarted (new stream without a reset): start over instead of letting
-    /// a poisoned minimum hide queueing for 10 s.
+    /// Frames without a `ts` cannot be checked against a baseline: an `owd`
+    /// this far below the running minimum means the host clock restarted
+    /// (new stream without a reset), so start over instead of letting a
+    /// poisoned minimum hide queueing for 10 s.
     nonisolated static let clockRestartMs: Double = 50
+    /// A `ts` at least this far behind the newest accepted sample is a
+    /// baseline change. Below it a late frame is reordering (a few frame
+    /// intervals, an FEC original after its repair); the restarts seen in the
+    /// field were a whole pause long.
+    nonisolated static let restartRegressionMs: Double = 1_000
+    /// The sample after a held regression continues from the held `ts` within
+    /// this window to confirm a new baseline (covers 6 fps and skipped frames).
+    nonisolated static let confirmWindowMs: Double = 1_000
+    /// `owd` this far below the window minimum while `ts` moved forward can
+    /// only be a straggler of a previous baseline.
+    nonisolated static let baselineBreakMs: Double = 2_000
 
     nonisolated struct Sample: Sendable {
         let arrivalMs: Double
@@ -143,7 +177,19 @@ nonisolated struct DesktopDelayEstimator: Sendable {
         let smoothedOwdMs: Double
     }
 
+    /// A regressed sample waiting for the next one to confirm a new baseline.
+    nonisolated struct Held: Equatable, Sendable {
+        let ts: UInt64
+        let owdMs: Double
+        let arrivalMs: Double
+    }
+
     private(set) var samples: [Sample] = []
+    /// `ts` of the newest accepted sample: the current time baseline.
+    private(set) var baselineTs: UInt64?
+    private(set) var held: Held?
+    /// Samples refused by the baseline check since the last reset.
+    private(set) var discarded = 0
     private var smoothedQueueMs: Double = 0
     private(set) var lastTrendMs: Double = 0
 
@@ -158,17 +204,75 @@ nonisolated struct DesktopDelayEstimator: Sendable {
         samples = []
         smoothedQueueMs = 0
         lastTrendMs = 0
+        baselineTs = nil
+        held = nil
+        discarded = 0
     }
 
-    /// Feeds one video frame carrying a host `ts`. JPEG frames have none and
-    /// never reach this method.
+    /// A frame without a host `ts`: the legacy clock-restart heuristic above.
     mutating func feed(owdMs: Double, arrivalMs: Double) {
-        if let minimum = samples.map(\.owdMs).min(), owdMs < minimum - Self.clockRestartMs {
+        trim(to: arrivalMs)
+        if let minimum = baselineMinimum, owdMs < minimum - Self.clockRestartMs {
             reset()
         }
+        append(owdMs: owdMs, arrivalMs: arrivalMs)
+    }
+
+    /// Feeds one video frame carrying a host `ts`, unless the baseline check
+    /// refuses it (see the type comment). JPEG frames have no `ts` and never
+    /// reach this method.
+    mutating func feed(ts: UInt64, owdMs: Double, arrivalMs: Double) {
+        trim(to: arrivalMs)
+        guard admit(ts: ts, owdMs: owdMs, arrivalMs: arrivalMs) else { return }
+        append(owdMs: owdMs, arrivalMs: arrivalMs)
+        baselineTs = ts
+    }
+
+    private var baselineMinimum: Double? { samples.map(\.owdMs).min() }
+
+    private mutating func trim(to arrivalMs: Double) {
         while let first = samples.first, arrivalMs - first.arrivalMs > Self.minWindowMs {
             samples.removeFirst()
         }
+    }
+
+    /// Baseline check; `true` when the sample is fed as part of the current
+    /// baseline.
+    private mutating func admit(ts: UInt64, owdMs: Double, arrivalMs: Double) -> Bool {
+        guard let baseline = baselineTs else { return true }
+        if let heldSample = held {
+            held = nil
+            if ts >= heldSample.ts, Double(ts) - Double(heldSample.ts) <= Self.confirmWindowMs {
+                // The stream continues from the regressed `ts`: a new time
+                // baseline. The window describes a clock that no longer exists.
+                reset()
+                append(owdMs: heldSample.owdMs, arrivalMs: heldSample.arrivalMs)
+                baselineTs = heldSample.ts
+                return true
+            }
+            // The held frame was a straggler or a reorder: it stays discarded.
+            discarded += 1
+        }
+        if ts < baseline {
+            if Double(baseline) - Double(ts) >= Self.restartRegressionMs {
+                held = Held(ts: ts, owdMs: owdMs, arrivalMs: arrivalMs)
+            } else {
+                discarded += 1
+            }
+            return false
+        }
+        if ts == baseline {
+            discarded += 1
+            return false
+        }
+        if let minimum = baselineMinimum, owdMs < minimum - Self.baselineBreakMs {
+            discarded += 1
+            return false
+        }
+        return true
+    }
+
+    private mutating func append(owdMs: Double, arrivalMs: Double) {
         // Baseline over the window, not a running minimum: it must be able to
         // rise again after a queue drains, or queueing afterwards is hidden.
         let minimum = samples.map(\.owdMs).min() ?? owdMs
@@ -209,12 +313,13 @@ nonisolated final class DesktopDelayEstimatorBox: @unchecked Sendable {
     private let lock = NSLock()
     private var estimator = DesktopDelayEstimator()
 
-    /// Samples one frame's arrival. Does nothing for frames without `ts`.
+    /// Samples one frame's arrival. Does nothing for frames without `ts`, and
+    /// for the samples the estimator's baseline check refuses.
     func record(ts: UInt64?, arrivalMs: Double) {
         guard let ts else { return }
         lock.lock()
         defer { lock.unlock() }
-        estimator.feed(owdMs: arrivalMs - Double(ts), arrivalMs: arrivalMs)
+        estimator.feed(ts: ts, owdMs: arrivalMs - Double(ts), arrivalMs: arrivalMs)
     }
 
     func reset() {

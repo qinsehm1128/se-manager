@@ -2211,9 +2211,24 @@ final class WorkspaceSession {
         worktreePorts = ports
     }
 
+    /// Only browser-safe web URLs may leave `previewURL(for:)`. Rejects
+    /// non-web listeners, missing hosts and any scheme other than http/https
+    /// (e.g. `javascript:`, `file:`, `data:`, `tcp:`).
+    nonisolated static func safePreviewURL(_ url: URL?) -> URL? {
+        guard let url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host(), !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
     /// Build a mobile-reachable preview URL for a detected host port, preferring
     /// a known direct LAN/Tailnet host when the session is riding a public relay.
     func previewURL(for port: HostListeningPort) -> URL? {
+        // Non-web services (adb, raw tcp, databases…) never open a browser tab.
+        guard port.canPreviewInBrowser else { return nil }
         let activeHost = origin.host() ?? ""
         let targetOrigin: URL
         if RemoteLink.isPrivateNetworkHost(activeHost) || RemoteLink.isTailnetHost(activeHost) {
@@ -2223,7 +2238,7 @@ final class WorkspaceSession {
         } else {
             targetOrigin = origin
         }
-        return HostHTTP.previewURL(for: port, origin: targetOrigin)
+        return Self.safePreviewURL(HostHTTP.previewURL(for: port, origin: targetOrigin))
     }
 
     /// Search indexed conversation memory across authorized project roots

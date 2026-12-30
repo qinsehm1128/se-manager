@@ -503,10 +503,19 @@ struct Offset {
     offset: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptOptions {
+    #[serde(default)]
+    include_path: bool,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CompleteResponse {
     file_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_path: Option<String>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -600,19 +609,37 @@ async fn receive(
     Ok(offset)
 }
 
-async fn complete(access: Access, AxumPath(id): AxumPath<String>) -> Response {
+async fn complete(
+    access: Access,
+    AxumPath(id): AxumPath<String>,
+    Query(options): Query<ReceiptOptions>,
+) -> Response {
     let mut operation = Operation::start("complete");
     let result = async {
         let (manager, owner) = access.open()?;
         let id = parse_id(&id)?;
-        blocking(move || manager.complete(id, &owner)).await
+        let root = manager.root.clone();
+        let saved = blocking(move || manager.complete(id, &owner)).await?;
+        // Permission can be revoked during sync/rename. Only the uploading
+        // device can request this receipt, including on an idempotent retry.
+        access.check(platform_supported())?;
+        let file_path = if options.include_path && root.is_absolute() {
+            root.join(&saved.file_name).to_str().map(str::to_owned)
+        } else {
+            None
+        };
+        Ok::<_, Failure>((saved, file_path))
     };
     let result = result.await;
-    operation.bytes = result.as_ref().map_or(0, |completed| completed.size);
-    operation.finish(result.map(|completed| {
-        Json(CompleteResponse {
-            file_name: completed.file_name,
-        })
+    operation.bytes = result.as_ref().map_or(0, |(saved, _)| saved.size);
+    operation.finish(result.map(|(saved, file_path)| {
+        (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(CompleteResponse {
+                file_name: saved.file_name,
+                file_path,
+            }),
+        )
     }))
 }
 
@@ -1001,6 +1028,33 @@ mod tests {
             assert_eq!(host.read(expected), b"new");
             assert!(!host.part(&id).exists());
         }
+    }
+
+    #[tokio::test]
+    async fn path_receipt_is_opt_in_owner_only_and_uses_the_collision_safe_name() {
+        let host = Host::new();
+        let (phone, other) = (host.pair(), host.pair());
+        let id = host.create(&phone, "a b.txt", 1).await;
+        assert_eq!(host.put(&phone, &id, 0, "1").await, at(1));
+        assert_eq!(host.complete(&phone, &id).await, saved("a b.txt"));
+        let id = host.create(&phone, "a b.txt", 1).await;
+        assert_eq!(host.put(&phone, &id, 0, "2").await, at(1));
+        let path = format!("{ROOT}/{id}/complete?includePath=true");
+        for _ in 0..2 {
+            let reply = host.send(Some(&phone), Method::POST, &path, "").await;
+            assert_eq!(
+                reply,
+                (
+                    StatusCode::OK,
+                    json!({"fileName":"a b (1).txt", "filePath":host.dir.path().join("a b (1).txt")})
+                )
+            );
+        }
+        assert_eq!(host.complete(&phone, &id).await, saved("a b (1).txt"));
+        assert_eq!(
+            host.send(Some(&other), Method::POST, &path, "").await,
+            failure(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND")
+        );
     }
 
     #[tokio::test]

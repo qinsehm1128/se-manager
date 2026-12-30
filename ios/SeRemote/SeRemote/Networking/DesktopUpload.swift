@@ -28,6 +28,54 @@ nonisolated struct DesktopFileResponse: Equatable, Sendable {
     var offset: Int64? { (object?["offset"] as? NSNumber)?.int64Value }
 }
 
+/// What the host reports once a file is saved. Old hosts only return the
+/// final name; newer ones also return the absolute path.
+nonisolated struct DesktopUploadReceipt: Equatable, Sendable {
+    let fileName: String
+    /// Absolute host path, or nil when the host did not supply a valid one.
+    let filePath: String?
+
+    /// Path shown and copied. Old hosts get a Downloads-relative path; an
+    /// absolute path is never made up.
+    var path: String { filePath ?? "Downloads/\(fileName)" }
+
+    /// Rejects answers that do not name a saved file, such as a 200 from a
+    /// gateway. An absolute path is accepted only when it ends in the name.
+    static func valid(fileName: String, filePath: String?) -> DesktopUploadReceipt? {
+        let name = cleaned(fileName)
+        guard !name.isEmpty, !name.trimmingCharacters(in: .whitespaces).isEmpty,
+              name != ".", name != "..",
+              !name.contains("/"), !name.contains(":") else { return nil }
+        var path: String?
+        if let raw = filePath {
+            let candidate = cleaned(raw)
+            let parts = candidate.split(separator: "/")
+            if candidate.hasPrefix("/"), !parts.contains(where: { $0 == ".." }),
+               URL(fileURLWithPath: candidate).lastPathComponent == name {
+                path = candidate
+            }
+        }
+        return DesktopUploadReceipt(fileName: name, filePath: path)
+    }
+
+    /// Removes control characters and line separators so names stay printable
+    /// and a copied batch stays one path per line.
+    static func cleaned(_ value: String) -> String {
+        var result = ""
+        for scalar in value.unicodeScalars where !isControl(scalar) {
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+
+    private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x00 ... 0x1F, 0x7F ... 0x9F, 0x2028, 0x2029: true
+        default: false
+        }
+    }
+}
+
 nonisolated enum DesktopUploadError: Error, Equatable, Sendable {
     case hostOutdated
     case controlDisabled
@@ -157,7 +205,7 @@ actor DesktopUploadTransfer {
     private nonisolated struct Create: Encodable { let name: String; let size: Int64 }
     private nonisolated struct Created: Decodable { let uploadId: String; let offset: Int64; let chunkBytes: Int }
     private nonisolated struct Position: Decodable { let offset: Int64 }
-    private nonisolated struct Completed: Decodable { let fileName: String }
+    private nonisolated struct Completed: Decodable { let fileName: String; let filePath: String? }
 
     private let source: DesktopUploadSource
     private let exchange: Exchange
@@ -178,6 +226,11 @@ actor DesktopUploadTransfer {
     /// Returns the name the host saved the file under. After a thrown
     /// `.connection`, calling it again continues the same upload.
     func run(onProgress: @MainActor @Sendable (Int64) -> Void) async throws -> String {
+        try await runReceipt(onProgress: onProgress).fileName
+    }
+
+    /// Like `run`, plus the host path when the host supports path receipts.
+    func runReceipt(onProgress: @MainActor @Sendable (Int64) -> Void) async throws -> DesktopUploadReceipt {
         stalls = 0
         var restarts = 0
         var needsPosition = uploadID != nil
@@ -205,7 +258,12 @@ actor DesktopUploadTransfer {
                 await onProgress(position)
                 if advanced { stalls = 0 } else if step == .send { try await stall() }
             case (.complete, .ok(let body)):
-                return (try? JSONDecoder().decode(Completed.self, from: body).fileName) ?? source.name
+                guard let completed = try? JSONDecoder().decode(Completed.self, from: body),
+                      let receipt = DesktopUploadReceipt.valid(
+                          fileName: completed.fileName, filePath: completed.filePath) else {
+                    throw DesktopUploadError.rejected("INVALID_RESPONSE")
+                }
+                return receipt
             case (_, .offset(let position)):
                 if let position {
                     guard (0 ... source.size).contains(position) else {
@@ -266,7 +324,8 @@ actor DesktopUploadTransfer {
                 method: "PUT", path: path, query: ["offset": String(offset)],
                 contentType: "application/octet-stream", body: try readChunk())
         case .complete:
-            return DesktopFileRequest(method: "POST", path: path + "/complete")
+            return DesktopFileRequest(
+                method: "POST", path: path + "/complete", query: ["includePath": "true"])
         }
     }
 
@@ -321,14 +380,27 @@ final class DesktopUploadQueue {
 
     nonisolated struct Item: Identifiable, Equatable, Sendable {
         let id = UUID()
+        let batch: Int
         let name: String
         let size: Int64
         var sent: Int64 = 0
         var state = State.waiting
+        /// What the host reported once the file was saved.
+        var receipt: DesktopUploadReceipt?
+
+        /// Host path shown and copied after a confirmed upload.
+        var path: String? { state == .done ? receipt?.path : nil }
 
         var fraction: Double {
             state == .done ? 1 : size > 0 ? min(1, Double(sent) / Double(size)) : 0
         }
+    }
+
+    /// A batch whose files all ended, reported once; `serial` changes on every
+    /// settle so a retried failure reports again without repeating one report.
+    nonisolated struct Completion: Equatable, Sendable {
+        let batch: Int
+        let serial: Int
     }
 
     private struct Entry {
@@ -339,11 +411,16 @@ final class DesktopUploadQueue {
     private(set) var items: [Item] = []
     /// Picked items still being copied out of the photo library.
     private(set) var preparing = 0
+    /// The latest settled batch, for the one-time results popup.
+    private(set) var completion: Completion?
     @ObservationIgnored private var preparation: Task<Void, Never>?
     /// Picks still loading when everything was cancelled belong to an older batch.
-    @ObservationIgnored private var batch = 0
+    @ObservationIgnored private var batch = 1
     @ObservationIgnored private var entries: [UUID: Entry] = [:]
     @ObservationIgnored private var running: (id: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored private var pendingReport = false
+    @ObservationIgnored private var reportSerial = 0
+    @ObservationIgnored private var claimedSerial = 0
     @ObservationIgnored private let exchange: DesktopUploadTransfer.Exchange
 
     init(exchange: @escaping DesktopUploadTransfer.Exchange) {
@@ -355,6 +432,14 @@ final class DesktopUploadQueue {
         items.contains { if case .failed = $0.state { true } else { false } }
     }
 
+    /// Paths of saved files in pick order, for copying all addresses at once.
+    var successPaths: [String] {
+        items.compactMap { $0.state == .done ? $0.receipt?.path : nil }
+    }
+
+    /// One successful path per line, in pick order, for the batch copy button.
+    var successPathsText: String { successPaths.joined(separator: "\n") }
+
     /// Progress of everything listed, weighted by size.
     var fraction: Double {
         let total = items.reduce(0.0) { $0 + Double(max(1, $1.size)) }
@@ -362,22 +447,52 @@ final class DesktopUploadQueue {
         return items.reduce(0.0) { $0 + $1.fraction * Double(max(1, $1.size)) } / total
     }
 
+    /// Starts a new batch only when nothing is loading or sending: results of
+    /// the previous batch make way, while picks during an upload join it.
+    private func beginBatchIfIdle() {
+        guard !isActive, preparing == 0 else { return }
+        for id in items.map(\.id) { remove(id) }
+        batch += 1
+        pendingReport = false
+        completion = nil
+    }
+
     func add(_ source: DesktopUploadSource) {
-        if !isActive { clearFinished() }
-        let item = Item(name: source.name, size: source.size)
+        beginBatchIfIdle()
+        append(source)
+        settleIfNeeded()
+    }
+
+    /// Adds files chosen in one picker action as a single batch.
+    func add(files urls: [URL]) {
+        beginBatchIfIdle()
+        for url in urls {
+            do { append(try DesktopUploadSource(url: url)) }
+            catch { appendUnreadable(name: url.lastPathComponent) }
+        }
+        settleIfNeeded()
+    }
+
+    private func append(_ source: DesktopUploadSource) {
+        let item = Item(batch: batch, name: source.name, size: source.size)
         entries[item.id] = Entry(source: source, transfer: DesktopUploadTransfer(source: source, exchange: exchange))
         items.append(item)
+        pendingReport = true
         startNext()
     }
 
     /// Loads one pick after another, in the order they were chosen.
     func prepare(name: String, _ load: @escaping @MainActor () async throws -> DesktopUploadSource) {
+        beginBatchIfIdle()
         preparing += 1
         let previous = preparation
         let batch = batch
         preparation = Task {
             await previous?.value
-            defer { preparing -= 1 }
+            defer {
+                preparing -= 1
+                settleIfNeeded()
+            }
             guard batch == self.batch else { return }
             do {
                 let source = try await load()
@@ -393,12 +508,28 @@ final class DesktopUploadQueue {
     func cancelAll() {
         batch += 1
         preparation?.cancel()
+        pendingReport = false
+        completion = nil
         for item in items { remove(item.id) }
     }
 
     /// A pick that could not be opened still shows up, so it is never lost silently.
     func addUnreadable(name: String) {
-        items.append(Item(name: name, size: 0, state: .failed(.unreadable)))
+        beginBatchIfIdle()
+        appendUnreadable(name: name)
+        settleIfNeeded()
+    }
+
+    private func appendUnreadable(name: String) {
+        items.append(Item(batch: batch, name: name, size: 0, state: .failed(.unreadable)))
+        pendingReport = true
+    }
+
+    /// True once for each settled batch, so normal and fullscreen share one popup.
+    func takeCompletion() -> Bool {
+        guard let completion, completion.serial > claimedSerial else { return false }
+        claimedSerial = completion.serial
+        return true
     }
 
     func canRetry(_ item: Item) -> Bool {
@@ -408,8 +539,10 @@ final class DesktopUploadQueue {
 
     func retry(_ id: UUID) {
         guard let item = items.first(where: { $0.id == id }), canRetry(item) else { return }
+        pendingReport = true
         update(id) { $0.state = .waiting }
         startNext()
+        settleIfNeeded()
     }
 
     /// Cancels an unfinished file or removes a finished one from the list.
@@ -435,8 +568,9 @@ final class DesktopUploadQueue {
         // Holds the queue until this file ends, so its copy is always released.
         running = (id, Task {
             var failure: DesktopUploadError?
+            var receipt: DesktopUploadReceipt?
             do {
-                _ = try await entry.transfer.run { sent in
+                receipt = try await entry.transfer.runReceipt { sent in
                     self.update(id) { $0.sent = sent }
                 }
             } catch let error as DesktopUploadError {
@@ -444,22 +578,39 @@ final class DesktopUploadQueue {
             } catch {
                 failure = .connection
             }
-            finish(id, failure: failure)
+            finish(id, failure: failure, receipt: receipt)
         })
     }
 
-    private func finish(_ id: UUID, failure: DesktopUploadError?) {
+    private func finish(_ id: UUID, failure: DesktopUploadError?, receipt: DesktopUploadReceipt?) {
         running = nil
         HostLog.session.info("desktop upload ended code=\(failure?.logCode ?? "OK", privacy: .public)")
         if !items.contains(where: { $0.id == id }) {
             drop(id)
         } else if let failure {
             update(id) { $0.state = .failed(failure) }
-        } else {
-            update(id) { $0.state = .done }
+        } else if let receipt {
+            update(id) {
+                $0.state = .done
+                $0.receipt = receipt
+            }
             entries.removeValue(forKey: id)?.source.release()
+        } else {
+            update(id) { $0.state = .failed(.rejected("INVALID_RESPONSE")) }
         }
         startNext()
+        settleIfNeeded()
+    }
+
+    /// Reports a batch once, after every picked file has ended and all picks
+    /// are prepared. Cancelling or clearing removes its items first, so it
+    /// never reports a cancelled upload as finished.
+    private func settleIfNeeded() {
+        guard preparing == 0, !isActive, pendingReport else { return }
+        pendingReport = false
+        guard items.contains(where: { $0.batch == batch }) else { return }
+        reportSerial += 1
+        completion = Completion(batch: batch, serial: reportSerial)
     }
 
     private func drop(_ id: UUID) {

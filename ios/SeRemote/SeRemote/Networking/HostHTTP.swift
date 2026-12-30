@@ -310,6 +310,27 @@ struct HostHTTP: Sendable {
         ])
     }
 
+    func desktopDetail(display: String, region: CGRect) async throws -> Data {
+        let query = try Self.desktopDetailQuery(display: display, region: region)
+        return try await desktopData(path: "/remote/desktop/screenshot", query: query,
+                                     quicTimeout: Self.idempotentQuicAttemptTimeout)
+    }
+
+    /// Round endpoints (not extents) so a right/bottom crop never overshoots 1.
+    static func desktopDetailQuery(display: String, region: CGRect) throws -> [String: String] {
+        guard !display.isEmpty, region.origin.x >= 0, region.origin.y >= 0,
+              region.size.width > 0, region.size.height > 0,
+              region.maxX <= 1, region.maxY <= 1 else { throw URLError(.badURL) }
+        let x = (region.minX * 1_000_000).rounded(), y = (region.minY * 1_000_000).rounded()
+        let w = (region.maxX * 1_000_000).rounded() - x, h = (region.maxY * 1_000_000).rounded() - y
+        guard w > 0, h > 0 else { throw URLError(.badURL) }
+        func decimal(_ value: CGFloat) -> String {
+            String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(value) / 1_000_000)
+        }
+        return ["display": display, "format": "detail", "x": decimal(x), "y": decimal(y),
+                "w": decimal(w), "h": decimal(h)]
+    }
+
     private func desktopData(
         path: String,
         query: [String: String] = [:],
@@ -322,6 +343,7 @@ struct HostHTTP: Sendable {
             do {
                 return try await quicRpcData(method: "GET", path: fullPath, timeout: quicTimeout)
             } catch {
+                try Task.checkCancellation()
                 guard Self.mayFallBackToHTTP(error) else { throw error }
                 HostLog.session.info("QUIC desktop GET \(path, privacy: .public) unavailable; using HTTP")
             }
@@ -337,6 +359,7 @@ struct HostHTTP: Sendable {
         do {
             return try await desktopOnce(request)
         } catch {
+            try Task.checkCancellation()
             guard Self.isTransientTransportFailure(error) else { throw error }
             HostURLSession.resetPool(reason: "desktop GET \(Self.transientCode(error))")
             return try await desktopOnce(request)
@@ -882,6 +905,7 @@ extension HostHTTP {
     /// Rewrite a host-local `http://localhost:<port>` listening URL into a
     /// mobile-reachable URL using the connected host's LAN/Tailnet/origin host.
     nonisolated static func previewURL(for port: HostListeningPort, origin: URL) -> URL? {
+        guard port.canPreviewInBrowser, (1...65535).contains(port.port) else { return nil }
         if let existing = URL(string: port.url),
            let existingHost = existing.host()?.lowercased(),
            !["localhost", "127.0.0.1", "::1", "0.0.0.0"].contains(existingHost) {

@@ -2,6 +2,7 @@ import {
   Bell,
   BellOff,
   Check,
+  Copy,
   ExternalLink,
   FolderGit2,
   FolderOpen,
@@ -25,11 +26,14 @@ import { AgentStateDot } from '@/components/workspace/AgentStateDot'
 import { reconcileProjectWorktreesNow } from '@/hooks/use-projects-persistence'
 import { toast } from '@/hooks/use-toast'
 import { worktreeApi } from '@/lib/api'
+import { copyText } from '@/lib/copy-text'
 import { requestConfirm } from '@/lib/in-app-confirm'
 import { getRevealInFileManagerLabel } from '@/lib/link-actions'
+import { logFrontendError } from '@/lib/log-api'
 import { openerApi } from '@/lib/tauri-opener-api'
 import { cn } from '@/lib/utils'
 import { type ListeningPort, worktreeOpsApi } from '@/lib/worktree-ops-api'
+import { resolvePortBrowserAccess } from '@/lib/worktree-port-preview'
 import { useAgentHookStateStore } from '@/stores/agent-hook-state-store'
 import {
   type AgentSignalState,
@@ -431,24 +435,68 @@ export function WorktreeSubRows({
                       {tWorkspace('worktreeHover.listeningPorts')}
                     </span>
                     <div className="flex flex-wrap gap-1">
-                      {listeningPorts.map((lp) => (
-                        <button
-                          key={`${lp.pid}-${lp.port}`}
-                          type="button"
-                          onClick={() => void openerApi.openUrlWithSystemBrowser(lp.url)}
-                          className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-secondary/60 px-1.5 py-0.5 font-mono text-3xs text-foreground transition-colors hover:bg-secondary"
-                          title={`${lp.processName} (${lp.url})`}
-                        >
-                          <span>:{lp.port}</span>
-                          <span className="max-w-20 truncate text-muted-foreground">
-                            {lp.processName}
-                          </span>
-                          <ExternalLink
-                            className="size-2.5 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      ))}
+                      {listeningPorts.map((lp) => {
+                        // Same gate as the ports panel: only http(s) reaches a browser;
+                        // tcp/other schemes copy the host address instead.
+                        const access = resolvePortBrowserAccess(lp)
+                        const isWeb = access.kind === 'web'
+                        const copyLabel = isWeb
+                          ? ''
+                          : tWorkspace('ports.copyAddressAria', { address: access.hostAddress })
+                        const handlePortClick = () => {
+                          if (isWeb) {
+                            void openerApi.openUrlWithSystemBrowser(access.url)
+                            return
+                          }
+                          void copyText(access.hostAddress).then((ok) => {
+                            if (ok) {
+                              toast({
+                                title: tWorkspace('ports.copiedAddressToast', {
+                                  address: access.hostAddress
+                                })
+                              })
+                              return
+                            }
+                            // Diagnostics only: never log the address itself.
+                            void logFrontendError({
+                              level: 'warn',
+                              source: 'ProjectWorktreeMenu',
+                              message: 'Failed to copy host address'
+                            })
+                            toast({
+                              title: tWorkspace('ports.errors.copyAddressFailed'),
+                              variant: 'destructive'
+                            })
+                          })
+                        }
+                        return (
+                          <button
+                            key={`${lp.pid}-${lp.port}`}
+                            type="button"
+                            onClick={handlePortClick}
+                            className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-secondary/60 px-1.5 py-0.5 font-mono text-3xs text-foreground transition-colors hover:bg-secondary"
+                            title={
+                              access.kind === 'web'
+                                ? `${lp.processName} (${lp.url})`
+                                : `${lp.processName} (${access.protocol}) · ${copyLabel}`
+                            }
+                            aria-label={access.kind === 'web' ? undefined : copyLabel}
+                          >
+                            <span>:{lp.port}</span>
+                            <span className="max-w-20 truncate text-muted-foreground">
+                              {lp.processName}
+                            </span>
+                            {access.kind === 'web' ? (
+                              <ExternalLink
+                                className="size-2.5 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Copy className="size-2.5 text-muted-foreground" aria-hidden="true" />
+                            )}
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
                 )}

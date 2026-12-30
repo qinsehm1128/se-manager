@@ -225,6 +225,88 @@ fn data_rate_limit_bytes(bitrate_kbps: u32) -> f64 {
     bytes_per_second * 1.25
 }
 
+/// Presentation clock of encoder submissions, in ticks per second. 90 000 is
+/// exactly divisible by every rate on the adaptive ladder (6, 10, 15, 30, 45,
+/// 60, 90, 120), so even a 120 fps frame is a whole number of ticks.
+const PTS_TICKS_PER_SECOND: i64 = 90_000;
+
+/// Largest frame rate an encoder session carries. The adaptive ladder tops out
+/// at 120 fps; the bound only keeps one frame several hundred ticks long.
+const MAX_ENCODER_FPS: u32 = 240;
+
+/// Normalizes a frame rate for an encoder session: never below 1 (`new` has
+/// always accepted 0 as 1 fps), never above [`MAX_ENCODER_FPS`].
+fn normalize_fps(fps: u32) -> u32 {
+    fps.clamp(1, MAX_ENCODER_FPS)
+}
+
+/// Validates a live frame-rate change. 0 is never a valid request (it would
+/// stop the timeline); a rate above [`MAX_ENCODER_FPS`] is clamped to it.
+fn validate_fps(fps: u32) -> Result<u32, H264Error> {
+    if fps == 0 {
+        return Err(H264Error::Rejected("invalid_fps".into()));
+    }
+    Ok(normalize_fps(fps))
+}
+
+/// Duration of one frame at `fps`, in ticks, rounded to the nearest tick and
+/// never below one.
+fn frame_duration_ticks(fps: u32) -> i64 {
+    let fps = i64::from(normalize_fps(fps));
+    // Rounded, not truncated: 90 000 / 7 = 12 857.14 -> 12 857 (11 µs off)
+    // instead of losing a tick on every frame.
+    ((PTS_TICKS_PER_SECOND + fps / 2) / fps).max(1)
+}
+
+/// Submission clock of one encoder session: a strictly increasing
+/// presentation timeline in [`PTS_TICKS_PER_SECOND`] units that survives live
+/// frame-rate changes.
+///
+/// A frame's *duration* follows the current rate while the *timeline* never
+/// restarts: after a 30 -> 120 fps change the next frame starts exactly where
+/// the previous one ended and is 750 ticks long instead of 3 000. The former
+/// `frame_index / fps` clock kept its index across the change, so frame 100
+/// jumped from 3.33 s back to 0.83 s: a non-monotonic PTS that breaks the
+/// rate controller's budget and the keyframe spacing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EncoderClock {
+    fps: u32,
+    /// PTS of the next submitted frame, in ticks.
+    next_pts: i64,
+}
+
+impl EncoderClock {
+    fn new(fps: u32) -> Self {
+        Self {
+            fps: normalize_fps(fps),
+            next_pts: 0,
+        }
+    }
+
+    fn fps(&self) -> u32 {
+        self.fps
+    }
+
+    /// Switches the duration of the frames that follow; the next PTS is
+    /// untouched, so the timeline stays continuous.
+    fn set_fps(&mut self, fps: u32) {
+        self.fps = normalize_fps(fps);
+    }
+
+    /// `(pts, duration)` of the next frame in ticks. Advances the timeline by
+    /// exactly that duration so consecutive frames neither overlap nor leave a
+    /// gap. `Rejected` only when the tick counter would overflow, which at
+    /// 90 000 ticks per second takes millions of years; nothing advances then.
+    fn tick(&mut self) -> Result<(i64, i64), H264Error> {
+        let duration = frame_duration_ticks(self.fps);
+        let pts = self.next_pts;
+        self.next_pts = pts
+            .checked_add(duration)
+            .ok_or_else(|| H264Error::Rejected("pts_overflow".into()))?;
+        Ok((pts, duration))
+    }
+}
+
 pub struct H264Encoder {
     #[cfg(target_os = "macos")]
     inner: macos::Encoder,
@@ -255,7 +337,8 @@ impl H264Encoder {
         }
         #[cfg(target_os = "macos")]
         {
-            let inner = macos::Encoder::new(codec, width, height, bitrate_kbps, fps.max(1))?;
+            let inner =
+                macos::Encoder::new(codec, width, height, bitrate_kbps, normalize_fps(fps))?;
             Ok(Self {
                 inner,
                 width,
@@ -290,6 +373,47 @@ impl H264Encoder {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = bitrate_kbps;
+            Err(H264Error::Unavailable)
+        }
+    }
+
+    /// Frame rate the session was created with or last switched to through
+    /// [`Self::set_fps`]. `0` where no VideoToolbox session can exist.
+    pub fn fps(&self) -> u32 {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.fps()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            0
+        }
+    }
+
+    /// Switches the live session to `fps` without recreating the encoder.
+    ///
+    /// Idempotent and cheap: the current rate is a no-op (no VideoToolbox
+    /// call), a real change is two `VTSessionSetProperty` calls: the dynamic
+    /// `ExpectedFrameRate` the rate controller budgets with, and the
+    /// time-based keyframe interval re-asserted so the encoder recomputes its
+    /// frame count for the new rate. Submissions keep one continuous, strictly
+    /// increasing PTS timeline; only the per-frame duration changes to
+    /// `1 / fps` (which is what VideoToolbox derives the real frame rate from).
+    /// The adaptive range 6..=120 fps is covered exactly; rates above 240 fps
+    /// are clamped to 240.
+    ///
+    /// `Rejected("invalid_fps")` for 0 and `Unavailable` without VideoToolbox.
+    /// An encoder that refuses the live change returns `Rejected` and keeps its
+    /// previous rate, exactly like [`Self::set_bitrate`]; the caller keeps its
+    /// previous pacing in that case.
+    pub fn set_fps(&mut self, fps: u32) -> Result<(), H264Error> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_fps(fps)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = fps;
             Err(H264Error::Unavailable)
         }
     }
@@ -638,7 +762,7 @@ fn copy_rgba_to_bgra(
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{EncodedH264, H264Error, SubmittedFrame};
+    use super::{EncodedH264, EncoderClock, H264Error, SubmittedFrame, PTS_TICKS_PER_SECOND};
     use image::RgbaImage;
     use objc2_core_foundation::{
         CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -1010,13 +1134,12 @@ mod macos {
         session: VTCompressionSessionRef,
         ctx: Box<CallbackCtx>,
         receiver: Receiver<EncoderEvent>,
-        frame_index: i64,
+        clock: EncoderClock,
         codec: super::VideoCodec,
         pub(super) session_id: u64,
         /// Pixel format of the first buffer seen by this session; VideoToolbox
         /// infers its input format once, so a later mismatch is rejected.
         pixel_format: Option<u32>,
-        fps: u32,
         /// True only when the session was created with the low-latency rate
         /// control specification (macOS 11.3+ encoder that accepted the key).
         /// Such sessions must not carry `DataRateLimits`: the combination makes
@@ -1112,11 +1235,10 @@ mod macos {
                 session,
                 ctx,
                 receiver,
-                frame_index: 0,
+                clock: EncoderClock::new(fps),
                 codec,
                 session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
                 pixel_format: None,
-                fps,
                 low_latency,
                 ltr_enabled: false,
             };
@@ -1176,7 +1298,7 @@ mod macos {
                     "DataRateLimits",
                 );
             }
-            let fps = CFNumber::new_i32(self.fps.max(1) as i32);
+            let fps = CFNumber::new_i32(self.clock.fps() as i32);
             set(
                 unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
                 CFRetained::as_ptr(&fps).as_ptr() as CFTypeRef,
@@ -1318,6 +1440,61 @@ mod macos {
             Ok(())
         }
 
+        /// Frame rate the session currently runs at (see `H264Encoder::fps`).
+        pub(super) fn fps(&self) -> u32 {
+            self.clock.fps()
+        }
+
+        /// Live frame-rate switch (see `H264Encoder::set_fps`). The clock only
+        /// moves once VideoToolbox accepted the new rate, so the PTS cadence
+        /// and the encoder's own rate control never disagree. The current rate
+        /// returns before any framework call.
+        pub(super) fn set_fps(&mut self, fps: u32) -> Result<(), H264Error> {
+            if self.session.is_null() {
+                return Err(H264Error::Rejected("session_closed".into()));
+            }
+            let fps = super::validate_fps(fps)?;
+            if fps == self.clock.fps() {
+                return Ok(());
+            }
+            let previous = self.clock.fps();
+            let rate = CFNumber::new_i32(fps as i32);
+            // SAFETY: the live session is exclusively borrowed; the framework
+            // key and the retained CFNumber are valid for the property call.
+            let status = unsafe {
+                VTSessionSetProperty(
+                    self.session,
+                    kVTCompressionPropertyKey_ExpectedFrameRate as CFTypeRef,
+                    CFRetained::as_ptr(&rate).as_ptr() as CFTypeRef,
+                )
+            };
+            if status != 0 {
+                return Err(H264Error::Rejected(format!("set_fps(status={status})")));
+            }
+            // The periodic IDR bound is time-based. Re-asserting it after the
+            // rate change makes the encoder recompute its frame count from the
+            // new ExpectedFrameRate, so 6 and 120 fps wait equally long for an
+            // IDR. Best effort, as at creation.
+            let interval =
+                CFNumber::new_i32(super::super::codec::H264_KEYFRAME_INTERVAL_SECONDS as i32);
+            // SAFETY: same live session; interval outlives this synchronous call.
+            let status = unsafe {
+                VTSessionSetProperty(
+                    self.session,
+                    kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration as CFTypeRef,
+                    CFRetained::as_ptr(&interval).as_ptr() as CFTypeRef,
+                )
+            };
+            if status != 0 {
+                log::warn!(
+                    "desktop_h264_property_fallback properties=MaxKeyFrameIntervalDuration:{status}"
+                );
+            }
+            self.clock.set_fps(fps);
+            log::info!("desktop_encoder_fps_changed from={previous} to={fps}");
+            Ok(())
+        }
+
         pub(super) fn encode(
             &mut self,
             image: &RgbaImage,
@@ -1449,9 +1626,11 @@ mod macos {
                 Some(_) => {}
                 None => self.pixel_format = Some(format),
             }
-            let pts = CMTime::seconds(self.frame_index * 1_000 / i64::from(self.fps.max(1)), 1_000);
-            let duration = CMTime::seconds(1_000 / i64::from(self.fps.max(1)), 1_000);
-            self.frame_index = self.frame_index.wrapping_add(1);
+            // One continuous timeline: the duration follows the current rate,
+            // the PTS picks up where the previous frame ended.
+            let (pts, duration) = self.clock.tick()?;
+            let pts = CMTime::seconds(pts, PTS_TICKS_PER_SECOND as i32);
+            let duration = CMTime::seconds(duration, PTS_TICKS_PER_SECOND as i32);
 
             // An IDR supersedes a pending refresh: both flags on the same frame
             // are ambiguous, and an IDR invalidates every acknowledged LTR.
@@ -2475,14 +2654,7 @@ mod tests {
                 }
             }
             encoder
-                .submit_rgba(
-                    &image,
-                    tick == 0,
-                    false,
-                    &[],
-                    tick * 16_666_667,
-                    100 + tick,
-                )
+                .submit_rgba(&image, tick == 0, false, &[], tick * 16_666_667, 100 + tick)
                 .expect("submit async frame");
         }
         // No CompleteFrames call: poll the channel until every frame has been
@@ -2507,16 +2679,16 @@ mod tests {
             assert_eq!(frame.submission_id, 100 + index as u64, "order preserved");
             assert_eq!(frame.session_id, session_id);
             assert_eq!(frame.display_time_ns, index as u64 * 16_666_667);
-            assert_eq!(
-                (frame.encoded.width, frame.encoded.height),
-                (width, height)
-            );
+            assert_eq!((frame.encoded.width, frame.encoded.height), (width, height));
             assert!(!frame.encoded.sample.is_empty());
             if index > 0 {
                 assert!(!frame.encoded.keyframe, "later frames must be deltas");
             }
         }
-        assert!(!encoder.take_overflow(), "channel must not overflow in test");
+        assert!(
+            !encoder.take_overflow(),
+            "channel must not overflow in test"
+        );
     }
 
     /// Mixing BGRA and NV12 in one VideoToolbox session is rejected so the
@@ -2775,6 +2947,107 @@ mod tests {
             "a 8x bitrate drop must shrink the output: high={high} low={low}"
         );
     }
+
+    /// Live frame-rate switch on a real session: VideoToolbox accepts the
+    /// dynamic `ExpectedFrameRate`, the session reports the new rate, the same
+    /// rate again is a no-op, 0 is rejected and leaves the rate untouched, and
+    /// frames keep flowing through the synchronous path and the asynchronous
+    /// path the stream uses (now on a 6 fps duration cadence).
+    #[test]
+    fn live_encoder_accepts_frame_rate_changes_and_keeps_encoding() {
+        let _guard = lock_test_encoder();
+        if !available() {
+            eprintln!("skipping: VideoToolbox unavailable on this host");
+            return;
+        }
+        let (width, height) = (640u32, 360u32);
+        let mut encoder = H264Encoder::new(width, height, 4_000, 30).expect("create encoder");
+        assert_eq!(encoder.fps(), 30);
+        let idr = encoder
+            .encode(&synthetic(width, height, 0), true, false, &[])
+            .expect("encode idr")
+            .expect("idr produced");
+        assert!(idr.keyframe);
+
+        // 30 -> 120: accepted, reported, and the session still encodes.
+        encoder.set_fps(120).expect("live frame-rate update to 120");
+        assert_eq!(encoder.fps(), 120);
+        for tick in 1..=3u32 {
+            let frame = encoder
+                .encode(&synthetic(width, height, tick), false, false, &[])
+                .expect("encode at 120 fps")
+                .expect("frame at 120 fps");
+            assert!(!frame.sample.is_empty());
+        }
+
+        // 120 -> 6, and the same 6 again: both Ok, the rate is still 6.
+        encoder.set_fps(6).expect("live frame-rate update to 6");
+        assert_eq!(encoder.fps(), 6);
+        encoder
+            .set_fps(6)
+            .expect("repeating the current rate is a no-op");
+        assert_eq!(encoder.fps(), 6);
+
+        // 0 is never a frame rate: rejected, previous rate kept.
+        let error = encoder.set_fps(0).expect_err("0 fps must be rejected");
+        assert!(
+            matches!(&error, H264Error::Rejected(reason) if reason == "invalid_fps"),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(encoder.fps(), 6);
+
+        // Asynchronous path (the stream's) after the switches: every submitted
+        // frame comes back in order with its metadata.
+        let base = synthetic(width, height, 0);
+        for tick in 0..4u64 {
+            let mut image = base.clone();
+            let top = tick as u32 * 8;
+            for y in top..top + 16 {
+                for x in 0..16 {
+                    image.put_pixel(x, y, Rgba([220, 40, 40, 255]));
+                }
+            }
+            encoder
+                .submit_rgba(
+                    &image,
+                    tick == 0,
+                    false,
+                    &[],
+                    tick * 1_000_000_000 / 6,
+                    7_000 + tick,
+                )
+                .expect("submit after frame-rate changes");
+        }
+        encoder.flush().expect("flush");
+        let drained = encoder.drain_encoded();
+        assert_eq!(drained.len(), 4, "every submitted frame comes back");
+        for (index, event) in drained.into_iter().enumerate() {
+            let frame = event.expect("async encode after frame-rate changes");
+            assert_eq!(frame.submission_id, 7_000 + index as u64, "order preserved");
+            assert_eq!(frame.display_time_ns, index as u64 * 1_000_000_000 / 6);
+            assert!(!frame.encoded.sample.is_empty());
+            assert_eq!(
+                frame.encoded.keyframe,
+                index == 0,
+                "only the forced frame is an IDR"
+            );
+        }
+        assert!(
+            !encoder.take_overflow(),
+            "channel must not overflow in test"
+        );
+
+        // Back to the creation rate for a final synchronous frame.
+        encoder
+            .set_fps(30)
+            .expect("live frame-rate update back to 30");
+        let last = encoder
+            .encode(&synthetic(width, height, 99), false, false, &[])
+            .expect("encode at 30 fps")
+            .expect("frame at 30 fps");
+        assert!(!last.sample.is_empty());
+        assert_eq!(encoder.fps(), 30);
+    }
 }
 
 #[cfg(test)]
@@ -2788,5 +3061,119 @@ mod pure_tests {
         assert!((data_rate_limit_bytes(1) - 156.25).abs() < f64::EPSILON);
         // Zero is treated as the minimum 1 kbps, never a zero-byte budget.
         assert!((data_rate_limit_bytes(0) - 156.25).abs() < f64::EPSILON);
+    }
+}
+
+/// The submission clock is the one piece of `set_fps` every platform shares,
+/// so its contract (continuous PTS, matching duration, bounded state) is
+/// tested here on the exact code path `submit_buffer` uses.
+#[cfg(test)]
+mod encoder_clock_tests {
+    use super::*;
+
+    /// `(pts, duration)` pairs of `frames` submissions at the current rate.
+    fn run(clock: &mut EncoderClock, frames: usize) -> Vec<(i64, i64)> {
+        (0..frames).map(|_| clock.tick().expect("tick")).collect()
+    }
+
+    #[test]
+    fn one_frame_is_a_whole_number_of_ticks_across_the_adaptive_ladder() {
+        for fps in [6u32, 10, 15, 24, 25, 30, 45, 60, 90, 120] {
+            assert_eq!(
+                frame_duration_ticks(fps) * i64::from(fps),
+                PTS_TICKS_PER_SECOND,
+                "{fps} fps must divide the clock exactly"
+            );
+        }
+        // Rates that do not divide the clock are rounded, never truncated.
+        assert_eq!(frame_duration_ticks(7), 12_857);
+        // `new` keeps its lenient contract: 0 is 1 fps, absurd rates are bounded.
+        assert_eq!(frame_duration_ticks(0), PTS_TICKS_PER_SECOND);
+        assert_eq!(frame_duration_ticks(u32::MAX), 375, "clamped to 240 fps");
+    }
+
+    #[test]
+    fn pts_stays_continuous_and_monotonic_across_rate_changes() {
+        let mut clock = EncoderClock::new(30);
+        let mut timeline = run(&mut clock, 100);
+        clock.set_fps(120);
+        timeline.extend(run(&mut clock, 100));
+        clock.set_fps(6);
+        timeline.extend(run(&mut clock, 100));
+        clock.set_fps(6); // repeating the rate inserts no gap
+        timeline.extend(run(&mut clock, 50));
+
+        // Strictly increasing PTS with no gap or overlap: every frame starts
+        // exactly where the previous one ended, whatever the rate was.
+        for pair in timeline.windows(2) {
+            let (pts, duration) = pair[0];
+            assert_eq!(pair[1].0, pts + duration, "frames must tile the timeline");
+        }
+        // The old `frame_index / fps` clock moved frame 100 from 3.33 s back to
+        // 0.83 s on a 30 -> 120 switch; this one is past 3.33 s and has the
+        // 120 fps duration from the very first frame after the switch.
+        assert_eq!(
+            timeline[99],
+            (297_000, 3_000),
+            "still 30 fps before the switch"
+        );
+        assert_eq!(
+            timeline[100],
+            (300_000, 750),
+            "120 fps right after, no jump"
+        );
+        assert_eq!(
+            timeline[200],
+            (375_000, 15_000),
+            "6 fps right after, no jump"
+        );
+        assert_eq!(clock.next_pts, 2_625_000, "advanced by every duration");
+    }
+
+    #[test]
+    fn duration_follows_the_rate_and_matches_the_tick_spacing() {
+        let mut clock = EncoderClock::new(60);
+        assert_eq!(clock.tick().unwrap(), (0, 1_500));
+        clock.set_fps(6);
+        assert_eq!(clock.tick().unwrap(), (1_500, 15_000));
+        clock.set_fps(120);
+        assert_eq!(clock.tick().unwrap(), (16_500, 750));
+        assert_eq!(clock.fps(), 120);
+    }
+
+    #[test]
+    fn zero_rate_is_rejected_and_absurd_rates_are_bounded() {
+        assert!(matches!(
+            validate_fps(0),
+            Err(H264Error::Rejected(reason)) if reason == "invalid_fps"
+        ));
+        assert_eq!(validate_fps(6).unwrap(), 6);
+        assert_eq!(validate_fps(120).unwrap(), 120);
+        assert_eq!(validate_fps(MAX_ENCODER_FPS).unwrap(), MAX_ENCODER_FPS);
+        assert_eq!(validate_fps(u32::MAX).unwrap(), MAX_ENCODER_FPS);
+        assert_eq!(EncoderClock::new(0).fps(), 1);
+    }
+
+    #[test]
+    fn a_long_session_never_overflows_and_an_exhausted_one_is_rejected() {
+        // 24 hours at 120 fps is ~10.4 million frames: the tick counter stays
+        // far inside i64 and the timeline keeps its cadence throughout.
+        let frames = 24 * 60 * 60 * 120u64;
+        let mut clock = EncoderClock::new(120);
+        let mut last = (0i64, 0i64);
+        for _ in 0..frames {
+            last = clock.tick().expect("tick");
+        }
+        assert_eq!(last.0, (frames as i64 - 1) * 750);
+        assert_eq!(clock.next_pts, frames as i64 * 750);
+        // Saturating would freeze the timeline; the clock refuses instead and
+        // does not advance.
+        let mut exhausted = EncoderClock::new(120);
+        exhausted.next_pts = i64::MAX;
+        assert!(matches!(
+            exhausted.tick(),
+            Err(H264Error::Rejected(reason)) if reason == "pts_overflow"
+        ));
+        assert_eq!(exhausted.next_pts, i64::MAX);
     }
 }

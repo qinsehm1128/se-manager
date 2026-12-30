@@ -1,4 +1,5 @@
 import AVFoundation
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -65,6 +66,7 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
     private let frameLayer = CALayer()
     /// Zero-copy video surface; mirrors `frameLayer`'s frame and gravity.
     private let displayLayer = AVSampleBufferDisplayLayer()
+    private let detail = DesktopZoomDetailOverlay()
     private let cursorLayer = CAShapeLayer()
     /// T6 loupe: magnifies the real remote pointer; hidden unless enabled and fresh.
     private let loupeLayer = CALayer()
@@ -157,6 +159,7 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
         displayLayer.videoGravity = .resize
         displayLayer.backgroundColor = UIColor.clear.cgColor
         displayLayer.isHidden = true
+        layer.addSublayer(detail.layer)
         cursorLayer.fillColor = UIColor.white.withAlphaComponent(0.25).cgColor
         cursorLayer.strokeColor = UIColor.white.cgColor
         cursorLayer.lineWidth = 2
@@ -190,6 +193,9 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
 
         // A backgrounded app flushes its video layer and requests a keyframe on
         // return; iOS otherwise shows the stale last frame or a failed layer.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(suspendDetail),
+            name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleForegroundReturn),
             name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -253,10 +259,12 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
             imageSize = size
             setNeedsLayout()
         }
+        updateDetail(newFrame: true)
     }
 
     /// JPEG tiles (3–5 fps) still go through CALayer.contents, directly.
     func enqueueDirectImage(_ image: CGImage) {
+        let changed = (frameLayer.contents as AnyObject?) !== image
         flushVideoLayer()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -268,10 +276,12 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
             imageSize = size
             setNeedsLayout()
         }
+        if changed { updateDetail(newFrame: true) }
     }
 
     /// Empties both surfaces (display switch, disconnect, revoke).
     func clearDirectFrame() {
+        detail.update(nil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         flushVideoLayer()
@@ -296,7 +306,8 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
         zoom: CGFloat? = nil,
         contentMode: DesktopCanvasContentMode = .fit,
         dragLocked: Bool = false,
-        inertialScrolling: Bool = true
+        inertialScrolling: Bool = true,
+        detailProvider: ((String, CGRect) async throws -> Data)? = nil
     ) {
         let displayChanged = self.displayID != displayID
         if displayChanged || self.mode != mode || (self.acceptsInput && !acceptsInput) {
@@ -311,6 +322,7 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
             cursorSampledAt = nil
             appliedZoom = nil
         }
+        detail.provider = detailProvider
         self.displayID = displayID
         self.cursorHidden = cursorHidden
         self.displays = displays
@@ -344,6 +356,7 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
         }
         // The socket retains the last frame on reconnect and supplies only the
         // selected display's preview (or nil) when switching displays.
+        let previousImage = frameLayer.contents as AnyObject?
         render(frame)
         // While video is on screen the live frame owns the surface size, not
         // the socket's observable frame: that one is frozen at the first frame
@@ -351,6 +364,7 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
         if !videoDisplayed {
             imageSize = frameSize
         }
+        updateDetail(newFrame: previousImage !== (frameLayer.contents as AnyObject?))
         // Feed the shared pointer controller so a relative move from the inset
         // trackpad scales exactly like one on the feed.
         if displayID != nil, bounds.width > 0, bounds.height > 0 {
@@ -487,12 +501,37 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
     }
 
     @objc private func handleForegroundReturn() {
+        detail.update(nil)
         // iOS freezes the video layer while backgrounded; a flush plus a fresh
         // keyframe avoids a stale or failed layer on return.
         if videoDisplayed {
             flushVideoLayer()
             onNeedsKeyframe?()
         }
+        updateDetail()
+    }
+
+    @objc private func suspendDetail() { detail.update(nil) }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateDetail()
+    }
+
+    override func detach() {
+        detail.provider = nil
+        detail.update(nil)
+        super.detach()
+    }
+
+    private func updateDetail(newFrame: Bool = false) {
+        guard detail.provider != nil, allowsNavigation, viewport.zoom > 1.001,
+              window != nil, UIApplication.shared.applicationState == .active, !directFrameIsEmpty else {
+            detail.update(nil)
+            return
+        }
+        detail.update(DesktopZoomDetail(display: displayID, viewport: viewport, bounds: bounds, imageSize: imageSize),
+                      newFrame: newFrame)
     }
 
     override func layoutSubviews() {
@@ -508,6 +547,7 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
         CATransaction.setDisableActions(true)
         frameLayer.frame = rect
         displayLayer.frame = rect
+        updateDetail()
         cursorLayer.position = CGPoint(x: rect.minX + pointer.x * rect.width, y: rect.minY + pointer.y * rect.height)
         updateCursor(in: rect)
         updateOverlays()
@@ -813,5 +853,118 @@ final class DesktopCanvasUIView: DesktopTouchSurface {
         appliedZoom = state.zoom
         renderTransform()
         onZoomChanged?(state.zoom)
+    }
+}
+
+/// The image and destination use the same top-left canvas coordinates as input.
+/// In portrait even at 2× the whole height may be visible, unlike the width.
+struct DesktopZoomDetail: Equatable {
+    let display: String
+    let region: CGRect
+    let destination: CGRect
+
+    init?(display: String?, viewport: DesktopLocalViewport, bounds: CGRect, imageSize: CGSize) {
+        guard let display, !display.isEmpty, viewport.zoom > 1.001 else { return nil }
+        let image = viewport.imageRect(in: bounds, imageSize: imageSize)
+        let visible = image.intersection(bounds)
+        guard !visible.isEmpty,
+              let start = viewport.clampedNormalized(visible.origin, in: bounds, imageSize: imageSize),
+              let end = viewport.clampedNormalized(CGPoint(x: visible.maxX, y: visible.maxY),
+                                                   in: bounds, imageSize: imageSize),
+              end.x > start.x, end.y > start.y else { return nil }
+        self.display = display
+        destination = visible
+        region = CGRect(x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y)
+    }
+
+    /// Never let a bad or old host hand the render server an unbounded/lazy image.
+    @concurrent
+    nonisolated static func decode(_ data: Data, fitting size: CGSize) async -> CGImage? {
+        guard !Task.isCancelled, data.count <= 4 * 1024 * 1024,
+              data.starts(with: [0xff, 0xd8]), data.suffix(2) == Data([0xff, 0xd9]),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.jpeg",
+              CGImageSourceGetCount(source) == 1, CGImageSourceGetStatus(source) == .statusComplete,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...2048).contains(width),
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...2048).contains(height),
+              // Allow pixel rounding of both the stream and the original crop.
+              abs(CGFloat(width) * size.height / (CGFloat(height) * size.width) - 1) < 0.02,
+              !Task.isCancelled else { return nil }
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              image.width == width, image.height == height else { return nil }
+        return image
+    }
+}
+
+/// A still detail is valid only until the next *accepted* frame or viewport
+/// change. Cursor-only SwiftUI passes must neither hide it nor restart the timer.
+@MainActor
+final class DesktopZoomDetailOverlay {
+    let layer = CALayer()
+    var provider: ((String, CGRect) async throws -> Data)?
+    private var target: DesktopZoomDetail?
+    private var task: Task<Void, Never>?
+    private var waitingUntil: ContinuousClock.Instant?
+    private var nextRequest = ContinuousClock.now
+    private var quietPeriod: Duration = .milliseconds(600)
+
+    isolated deinit { task?.cancel() }
+
+    func update(_ next: DesktopZoomDetail?, newFrame: Bool = false) {
+        guard target != next || newFrame else { return }
+        // A terminal caret may blink too slowly for the first debounce. Once
+        // it interrupts detail, wait through a full blink before sharpening again.
+        if next != target {
+            quietPeriod = .milliseconds(600)
+        } else if newFrame, waitingUntil == nil {
+            quietPeriod = .milliseconds(1250)
+        }
+        target = next
+        if layer.contents != nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.contents = nil
+            CATransaction.commit()
+        }
+        if next == nil || waitingUntil == nil {
+            task?.cancel()
+            task = nil
+            waitingUntil = nil
+        }
+        guard next != nil, provider != nil else { return }
+        // Keep one sleeper even at 120 fps. Motion only pushes out its deadline.
+        waitingUntil = max(nextRequest, .now.advanced(by: quietPeriod))
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            while let deadline = self?.waitingUntil, deadline > .now {
+                do { try await Task.sleep(until: deadline, clock: .continuous) }
+                catch { return }
+            }
+            guard !Task.isCancelled, let target = self?.target, let provider = self?.provider else { return }
+            self?.waitingUntil = nil
+            let started = ContinuousClock.now
+            self?.nextRequest = started.advanced(by: .seconds(2))
+            HostLog.ui.debug("operation=desktop_zoom_detail stage=request")
+            let data = try? await provider(target.display, target.region)
+            guard !Task.isCancelled else { return }
+            let image = await DesktopZoomDetail.decode(data ?? Data(), fitting: target.destination.size)
+            // Cancellation also covers A → B → A, including providers that ignore cancellation.
+            guard !Task.isCancelled, let self, self.target == target else { return }
+            self.task = nil
+            guard let image, started.duration(to: .now) < .seconds(4) else {
+                // Unsupported hosts and slow links keep the live surface. Do not poll.
+                self.nextRequest = .now.advanced(by: .seconds(30))
+                HostLog.ui.info("operation=desktop_zoom_detail stage=video_fallback")
+                return
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.layer.frame = target.destination
+            self.layer.contents = image
+            CATransaction.commit()
+        }
     }
 }

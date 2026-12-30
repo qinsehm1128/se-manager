@@ -24,6 +24,7 @@ struct RemoteControlSettingsScreen: View {
     @State private var securityNotice: String?
     /// Local mirror of the last policy we sent for this host (the socket owns
     /// the wire; this only reflects what the user chose on this iPhone).
+    @AppStorage(DesktopQualityPreset.storageKey) private var qualityRaw = DesktopQualityPreset.balanced.rawValue
     @AppStorage("se.desktop.disconnectLock") private var disconnectLockEnabled = false
 
     private var capabilities: DesktopCapabilities.Model? { session?.desktopSocket.capabilities }
@@ -75,7 +76,11 @@ struct RemoteControlSettingsScreen: View {
     // MARK: Display
 
     private var displayGroup: some View {
-        group(String(localized: "Display")) {
+        let live = session?.desktopSocket.supportsClarityV1 == true
+        let show120 = live && UIScreen.main.maximumFramesPerSecond >= 120
+        let selected = DesktopLiveQualityPreset.stored(qualityRaw)
+        let visibleSelection = selected == .original120 && !show120 ? .original : selected
+        return group(String(localized: "Display")) {
             SeRowItem(title: String(localized: "Canvas")) {
                 picker(
                     RemoteControlPreferences.CanvasFill.allCases.map { SeSegment($0.rawValue, $0.title) },
@@ -86,10 +91,13 @@ struct RemoteControlSettingsScreen: View {
             }
             SeRowItem(title: String(localized: "Quality")) {
                 picker(
-                    DesktopQualityPreset.allCases.map { SeSegment($0.rawValue, $0.title) },
-                    selection: preferences.quality.rawValue
+                    (live
+                        ? DesktopLiveQualityPreset.allCases.filter { $0 != .original120 || show120 }
+                            .map { SeSegment($0.rawValue, $0.title) }
+                        : DesktopQualityPreset.allCases.map { SeSegment($0.rawValue, $0.title) }),
+                    selection: visibleSelection.rawValue
                 ) { raw in
-                    preferences.quality = DesktopQualityPreset.stored(raw)
+                    qualityRaw = raw
                 }
             }
         }

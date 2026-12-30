@@ -1,5 +1,6 @@
 import {
   Activity,
+  Copy,
   ExternalLink,
   Globe,
   Network,
@@ -15,9 +16,12 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { useDeferredBusy } from '@/hooks/use-deferred-busy'
 import { openerApi } from '@/lib/api'
 import { openTerminalUrlInDedicatedBrowser } from '@/lib/browser/terminal-url-navigation'
+import { copyText } from '@/lib/copy-text'
 import { requestConfirm } from '@/lib/in-app-confirm'
+import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { type ListeningPort, type PortProbeResult, worktreeOpsApi } from '@/lib/worktree-ops-api'
+import { isBrowserOpenablePortUrl, resolvePortBrowserAccess } from '@/lib/worktree-port-preview'
 import { useProjectStore } from '@/stores/project-store'
 
 export const OPEN_PORTS_PANEL_EVENT = 'se:open-ports-panel'
@@ -105,6 +109,8 @@ export function WorktreePortsPanel({
 
   const handleOpenBuiltIn = useCallback(
     async (url: string) => {
+      // Defence in depth: the row already hides this action for non-web ports.
+      if (!isBrowserOpenablePortUrl(url)) return
       try {
         await openTerminalUrlInDedicatedBrowser(url)
         onOpenChange(false)
@@ -117,10 +123,30 @@ export function WorktreePortsPanel({
 
   const handleOpenSystem = useCallback(
     async (url: string) => {
+      // Defence in depth: the row already hides this action for non-web ports.
+      if (!isBrowserOpenablePortUrl(url)) return
       const result = await openerApi.openUrlWithSystemBrowser(url)
       if (!result.success) {
         toast.error(result.error ?? t('ports.errors.openSystemFailed'))
       }
+    },
+    [t]
+  )
+
+  const handleCopyHostAddress = useCallback(
+    async (hostAddress: string) => {
+      const ok = await copyText(hostAddress)
+      if (ok) {
+        toast.success(t('ports.copiedAddressToast', { address: hostAddress }))
+        return
+      }
+      // Diagnostics only: never log the address itself.
+      void logFrontendError({
+        level: 'warn',
+        source: 'WorktreePortsPanel',
+        message: 'Failed to copy host address'
+      })
+      toast.error(t('ports.errors.copyAddressFailed'))
     },
     [t]
   )
@@ -244,6 +270,16 @@ export function WorktreePortsPanel({
             <ul className="divide-y divide-border/60 rounded-lg border border-border/70 bg-card">
               {ports.map((entry) => {
                 const probe = probesByPort[entry.port]
+                // Metadata only, never probed: resolved once per row and reused below.
+                const access = resolvePortBrowserAccess(entry)
+                const isWeb = access.kind === 'web'
+                // Non-web rows show the effective address/protocol, not the host's
+                // stale http guess for the URL.
+                const displayUrl = isWeb ? entry.url : access.hostAddress
+                const protocolText = isWeb ? entry.protocol : access.protocol
+                const copyLabel = isWeb
+                  ? ''
+                  : t('ports.copyAddressAria', { address: access.hostAddress })
                 const rowKey = `${entry.pid}:${entry.port}`
                 const isProbing = probingPort === entry.port
                 const isKilling = killingKey === rowKey
@@ -294,7 +330,7 @@ export function WorktreePortsPanel({
                         </span>
                       ) : (
                         <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
-                          {entry.protocol}
+                          {protocolText}
                         </span>
                       )}
                     </div>
@@ -305,21 +341,35 @@ export function WorktreePortsPanel({
                           {worktreeLabel}
                         </span>
                         <span className="truncate font-mono text-muted-foreground">
-                          {entry.url}
+                          {displayUrl}
                         </span>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="sm"
-                          onClick={() => void handleOpenBuiltIn(entry.url)}
-                          aria-label={t('ports.openInBuiltInAria', { port: entry.port })}
-                        >
-                          <Globe className="size-3.5" aria-hidden="true" />
-                          {t('ports.open')}
-                        </Button>
+                        {isWeb ? (
+                          <Button
+                            type="button"
+                            variant="default"
+                            size="sm"
+                            onClick={() => void handleOpenBuiltIn(access.url)}
+                            aria-label={t('ports.openInBuiltInAria', { port: entry.port })}
+                          >
+                            <Globe className="size-3.5" aria-hidden="true" />
+                            {t('ports.open')}
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => void handleCopyHostAddress(access.hostAddress)}
+                            title={access.hostAddress}
+                            aria-label={copyLabel}
+                            data-testid={`port-copy-address-${entry.port}`}
+                          >
+                            <Copy className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="ghost"
@@ -331,16 +381,18 @@ export function WorktreePortsPanel({
                         >
                           <Activity className="size-3.5" aria-hidden="true" />
                         </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          onClick={() => void handleOpenSystem(entry.url)}
-                          title={t('ports.openInSystemAria', { port: entry.port })}
-                          aria-label={t('ports.openInSystemAria', { port: entry.port })}
-                        >
-                          <ExternalLink className="size-3.5" aria-hidden="true" />
-                        </Button>
+                        {isWeb && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => void handleOpenSystem(access.url)}
+                            title={t('ports.openInSystemAria', { port: entry.port })}
+                            aria-label={t('ports.openInSystemAria', { port: entry.port })}
+                          >
+                            <ExternalLink className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="ghost"

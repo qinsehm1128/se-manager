@@ -414,16 +414,19 @@
     "openInBuiltInAria": "Open port {{port}} in built-in browser",
     "probeAria": "Probe port {{port}}",
     "openInSystemAria": "Open port {{port}} in system browser",
+    "copyAddressAria": "Copy {{address}}",
     "killAria": "Kill port {{port}}",
     "killConfirmTitle": "Kill process on port {{port}}?",
     "killConfirmMessage": "This sends a terminate signal to {{processName}} (PID {{pid}}) listening on localhost:{{port}}.",
     "killConfirmLabel": "Kill process",
     "cancel": "Cancel",
     "terminatedToast": "Terminated {{processName}} (port {{port}})",
+    "copiedAddressToast": "Copied {{address}} to clipboard",
     "errors": {
       "scanFailed": "Failed to scan listening ports",
       "openBuiltInFailed": "Failed to open built-in browser",
       "openSystemFailed": "Failed to open URL in system browser",
+      "copyAddressFailed": "Failed to copy host address",
       "probeFailed": "Failed to probe port {{port}}",
       "killFailed": "Could not terminate PID {{pid}}"
     }

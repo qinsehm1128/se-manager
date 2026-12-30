@@ -107,6 +107,41 @@ pub struct EncodedImage {
     pub mime: &'static str,
 }
 
+/// Long edge cap for on-demand regional screenshots.
+pub const DETAIL_MAX_LONG_EDGE: u32 = 2048;
+/// JPEG quality for on-demand regional screenshots.
+pub const DETAIL_JPEG_QUALITY: u8 = 94;
+/// Hard byte cap for one on-demand regional screenshot (4 MiB).
+pub const DETAIL_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Normalized top-left region (0..=1) of a display requested for zoom detail.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DetailRegion {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl DetailRegion {
+    /// Validates a normalized region; rejects non-finite, non-positive and
+    /// out-of-bounds values.
+    pub fn new(x: f64, y: f64, w: f64, h: f64) -> Option<Self> {
+        if ![x, y, w, h].iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        if x < 0.0 || y < 0.0 || w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        // Clients round endpoints to 6 decimals; allow float representation
+        // noise at the 1.0 boundary and clamp during pixel conversion.
+        if x + w > 1.0 + 1e-9 || y + h > 1.0 + 1e-9 {
+            return None;
+        }
+        Some(Self { x, y, w, h })
+    }
+}
+
 /// No native capture dependencies are linked on Linux, including se-server.
 /// A missing GUI session (headless/locked macOS) is not supported.
 pub fn supported() -> bool {
@@ -454,6 +489,30 @@ fn validate_options(opts: CaptureOptions) -> Result<(), ScreenError> {
     Ok(())
 }
 
+/// Captures the requested monitor at its native pixel resolution.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn capture_native(display_id: &str) -> Result<RgbaImage, ScreenError> {
+    #[cfg(target_os = "macos")]
+    {
+        if !crate::macos_permissions::desktop_session_active() {
+            return Err(ScreenError::Unsupported);
+        }
+        if !crate::macos_permissions::ensure_desktop_capture_access() {
+            return Err(ScreenError::ScreenPermissionRequired);
+        }
+    }
+    let monitors = xcap::Monitor::all().map_err(capture_error)?;
+    if monitors.is_empty() {
+        return Err(ScreenError::Unsupported);
+    }
+    for monitor in monitors {
+        if display_info(&monitor)?.id == display_id {
+            return monitor.capture_image().map_err(capture_error);
+        }
+    }
+    Err(ScreenError::DisplayNotFound)
+}
+
 /// Internal raw-frame path shared with the streaming worker; no async runtime
 /// thread is blocked. Every call re-enumerates the requested native monitor.
 pub(super) fn capture_raw(display_id: &str, max_width: u32) -> Result<RgbaImage, ScreenError> {
@@ -462,26 +521,8 @@ pub(super) fn capture_raw(display_id: &str, max_width: u32) -> Result<RgbaImage,
         if !(1..=8192).contains(&max_width) {
             return Err(ScreenError::CaptureFailed("invalid max_width".into()));
         }
-        #[cfg(target_os = "macos")]
-        {
-            if !crate::macos_permissions::desktop_session_active() {
-                return Err(ScreenError::Unsupported);
-            }
-            if !crate::macos_permissions::ensure_desktop_capture_access() {
-                return Err(ScreenError::ScreenPermissionRequired);
-            }
-        }
-        let monitors = xcap::Monitor::all().map_err(capture_error)?;
-        if monitors.is_empty() {
-            return Err(ScreenError::Unsupported);
-        }
-        for monitor in monitors {
-            if display_info(&monitor)?.id == display_id {
-                let frame = monitor.capture_image().map_err(capture_error)?;
-                return downscale(frame, max_width);
-            }
-        }
-        Err(ScreenError::DisplayNotFound)
+        let frame = capture_native(display_id)?;
+        downscale(frame, max_width)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -507,6 +548,157 @@ fn downscale(frame: RgbaImage, max_width: u32) -> Result<RgbaImage, ScreenError>
         height,
         image::imageops::FilterType::Triangle,
     ))
+}
+
+fn crop_region(frame: &RgbaImage, region: DetailRegion) -> Result<RgbaImage, ScreenError> {
+    if DetailRegion::new(region.x, region.y, region.w, region.h).is_none() {
+        return Err(ScreenError::CaptureFailed("invalid detail region".into()));
+    }
+    let (width, height) = frame.dimensions();
+    if width == 0 || height == 0 {
+        return Err(ScreenError::CaptureFailed("empty image".into()));
+    }
+    let frame_width = f64::from(width);
+    let frame_height = f64::from(height);
+    let left = (region.x * frame_width)
+        .floor()
+        .clamp(0.0, frame_width - 1.0) as u32;
+    let top = (region.y * frame_height)
+        .floor()
+        .clamp(0.0, frame_height - 1.0) as u32;
+    let right = ((region.x + region.w) * frame_width)
+        .ceil()
+        .clamp(0.0, frame_width) as u32;
+    let bottom = ((region.y + region.h) * frame_height)
+        .ceil()
+        .clamp(0.0, frame_height) as u32;
+    let right = right.max(left + 1).min(width);
+    let bottom = bottom.max(top + 1).min(height);
+    Ok(image::imageops::crop_imm(frame, left, top, right - left, bottom - top).to_image())
+}
+
+fn downscale_long_edge(frame: RgbaImage, max_edge: u32) -> Result<RgbaImage, ScreenError> {
+    let (width, height) = frame.dimensions();
+    if width == 0 || height == 0 || max_edge == 0 {
+        return Err(ScreenError::CaptureFailed(
+            "empty image or invalid edge".into(),
+        ));
+    }
+    let long_edge = width.max(height);
+    if long_edge <= max_edge {
+        return Ok(frame);
+    }
+    let (target_width, target_height) = if width >= height {
+        (
+            max_edge,
+            ((u64::from(height) * u64::from(max_edge)) / u64::from(width)).max(1) as u32,
+        )
+    } else {
+        (
+            ((u64::from(width) * u64::from(max_edge)) / u64::from(height)).max(1) as u32,
+            max_edge,
+        )
+    };
+    Ok(image::imageops::resize(
+        &frame,
+        target_width,
+        target_height,
+        image::imageops::FilterType::Triangle,
+    ))
+}
+
+fn encode_detail_within(
+    mut frame: RgbaImage,
+    max_bytes: usize,
+) -> Result<EncodedImage, ScreenError> {
+    for _ in 0..32 {
+        let encoded = encode_image(
+            &frame,
+            ImageFormat::Jpeg {
+                quality: DETAIL_JPEG_QUALITY,
+            },
+        )?;
+        if encoded.bytes.len() <= max_bytes {
+            return Ok(encoded);
+        }
+        let (width, height) = frame.dimensions();
+        let next_width = if width > 1 {
+            (width * 4 / 5).max(1)
+        } else {
+            width
+        };
+        let next_height = if height > 1 {
+            (height * 4 / 5).max(1)
+        } else {
+            height
+        };
+        if next_width == width && next_height == height {
+            break;
+        }
+        frame = image::imageops::resize(
+            &frame,
+            next_width,
+            next_height,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    Err(ScreenError::CaptureFailed(
+        "detail image exceeds byte budget".into(),
+    ))
+}
+
+fn detail_from_native(
+    frame: &RgbaImage,
+    region: DetailRegion,
+) -> Result<EncodedImage, ScreenError> {
+    let cropped = crop_region(frame, region)?;
+    let bounded = downscale_long_edge(cropped, DETAIL_MAX_LONG_EDGE)?;
+    encode_detail_within(bounded, DETAIL_MAX_BYTES)
+}
+
+fn capture_detail_inner(
+    display_id: &str,
+    region: DetailRegion,
+) -> Result<EncodedImage, ScreenError> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        if DetailRegion::new(region.x, region.y, region.w, region.h).is_none() {
+            return Err(ScreenError::CaptureFailed("invalid detail region".into()));
+        }
+        let frame = capture_native(display_id)?;
+        detail_from_native(&frame, region)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (display_id, region);
+        Err(ScreenError::Unsupported)
+    }
+}
+
+/// On-demand native-resolution region screenshot for client zoom: crops the
+/// requested normalized region from the original frame, bounds the long edge
+/// to 2048 pixels and returns JPEG Q94 within 4 MiB. Blocking; call through
+/// `spawn_blocking` from async hosts.
+pub fn capture_detail(display_id: &str, region: DetailRegion) -> Result<EncodedImage, ScreenError> {
+    let started = Instant::now();
+    let result = capture_detail_inner(display_id, region);
+    log::info!(
+        "operation=desktop_detail stable_code={} duration_ms={}",
+        result
+            .as_ref()
+            .map_or_else(|error: &ScreenError| error.code(), |_| "OK"),
+        started.elapsed().as_millis()
+    );
+    result
+}
+
+pub async fn capture_detail_async(
+    display_id: String,
+    region: DetailRegion,
+) -> Result<EncodedImage, ScreenError> {
+    tokio::task::spawn_blocking(move || capture_detail(&display_id, region))
+        .await
+        .map_err(|e| ScreenError::CaptureFailed(format!("detail worker: {e}")))?
 }
 
 fn encode_image(frame: &RgbaImage, format: ImageFormat) -> Result<EncodedImage, ScreenError> {
@@ -734,5 +926,125 @@ mod tests {
                 error.code()
             ),
         }
+    }
+
+    #[test]
+    fn detail_region_rejects_non_finite_zero_and_out_of_bounds() {
+        assert!(DetailRegion::new(0.0, 0.0, 1.0, 1.0).is_some());
+        assert!(DetailRegion::new(0.5, 0.5, 0.5, 0.5).is_some());
+        assert!(DetailRegion::new(0.333333, 0.666667, 0.666667, 0.333333).is_some());
+        for (x, y, w, h) in [
+            (f64::NAN, 0.0, 1.0, 1.0),
+            (0.0, f64::INFINITY, 1.0, 1.0),
+            (-0.001, 0.0, 0.5, 0.5),
+            (0.0, -0.001, 0.5, 0.5),
+            (0.0, 0.0, 0.0, 0.5),
+            (0.0, 0.0, 0.5, 0.0),
+            (0.6, 0.0, 0.5, 0.5),
+            (0.0, 0.6, 0.5, 0.5),
+            (1.0, 0.0, 0.1, 0.1),
+        ] {
+            assert!(
+                DetailRegion::new(x, y, w, h).is_none(),
+                "invalid region {x},{y},{w},{h}"
+            );
+        }
+    }
+
+    #[test]
+    fn detail_crop_uses_native_frame_pixels() {
+        let mut frame = RgbaImage::from_pixel(2400, 800, image::Rgba([250, 10, 10, 255]));
+        for y in 0..800 {
+            for x in 1200..2400 {
+                frame.put_pixel(x, y, image::Rgba([10, 10, 250, 255]));
+            }
+        }
+        // 0.25..0.75 of 2400 native px = 1200 px, not a 1920-downscaled crop.
+        let cropped = crop_region(&frame, DetailRegion::new(0.25, 0.0, 0.5, 1.0).unwrap()).unwrap();
+        assert_eq!(cropped.dimensions(), (1200, 800));
+        assert_eq!(cropped.get_pixel(0, 0), &image::Rgba([250, 10, 10, 255]));
+        assert_eq!(
+            cropped.get_pixel(1199, 799),
+            &image::Rgba([10, 10, 250, 255])
+        );
+        let right = crop_region(&frame, DetailRegion::new(0.5, 0.5, 0.5, 0.5).unwrap()).unwrap();
+        assert_eq!(right.dimensions(), (1200, 400));
+        assert!(right
+            .pixels()
+            .all(|pixel| *pixel == image::Rgba([10, 10, 250, 255])));
+        let full = crop_region(&frame, DetailRegion::new(0.0, 0.0, 1.0, 1.0).unwrap()).unwrap();
+        assert_eq!(full.dimensions(), (2400, 800));
+        let invalid = DetailRegion {
+            x: f64::NAN,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        };
+        assert!(crop_region(&frame, invalid).is_err());
+    }
+
+    #[test]
+    fn detail_downscales_only_when_long_edge_exceeds_2048() {
+        let wide = RgbaImage::from_pixel(4096, 512, image::Rgba([1, 2, 3, 255]));
+        assert_eq!(
+            downscale_long_edge(wide, DETAIL_MAX_LONG_EDGE)
+                .unwrap()
+                .dimensions(),
+            (2048, 256)
+        );
+        let tall = RgbaImage::from_pixel(512, 4096, image::Rgba([1, 2, 3, 255]));
+        assert_eq!(
+            downscale_long_edge(tall, DETAIL_MAX_LONG_EDGE)
+                .unwrap()
+                .dimensions(),
+            (256, 2048)
+        );
+        let small = RgbaImage::from_pixel(640, 480, image::Rgba([1, 2, 3, 255]));
+        assert_eq!(
+            downscale_long_edge(small, DETAIL_MAX_LONG_EDGE)
+                .unwrap()
+                .dimensions(),
+            (640, 480)
+        );
+        assert!(downscale_long_edge(RgbaImage::new(0, 0), DETAIL_MAX_LONG_EDGE).is_err());
+    }
+
+    #[test]
+    fn detail_from_native_crops_then_encodes_jpeg_q94() {
+        let mut frame = RgbaImage::from_pixel(2400, 800, image::Rgba([250, 10, 10, 255]));
+        for y in 0..800 {
+            for x in 1200..2400 {
+                frame.put_pixel(x, y, image::Rgba([10, 10, 250, 255]));
+            }
+        }
+        let encoded =
+            detail_from_native(&frame, DetailRegion::new(0.25, 0.0, 0.5, 1.0).unwrap()).unwrap();
+        assert_eq!(encoded.mime, "image/jpeg");
+        assert_eq!((encoded.width, encoded.height), (1200, 800));
+        assert!(encoded.bytes.len() <= DETAIL_MAX_BYTES);
+        let decoded = image::load_from_memory(&encoded.bytes).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (1200, 800));
+        let left = decoded.get_pixel(0, 0);
+        let right = decoded.get_pixel(1199, 799);
+        assert!(left[0] > 180 && left[2] < 80, "left stays red");
+        assert!(right[2] > 180 && right[0] < 80, "right stays blue");
+    }
+
+    #[test]
+    fn detail_encoding_shrinks_to_stay_within_byte_budget() {
+        let mut frame = RgbaImage::new(128, 96);
+        let mut state = 0x1234_5678u32;
+        for pixel in frame.pixels_mut() {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *pixel = image::Rgba([state as u8, (state >> 8) as u8, (state >> 16) as u8, 255]);
+        }
+        let encoded = encode_detail_within(frame, 4 * 1024).unwrap();
+        assert!(encoded.bytes.len() <= 4 * 1024);
+        assert_eq!(encoded.mime, "image/jpeg");
+        assert!(encoded.width < 128 || encoded.height < 96);
+        let small = RgbaImage::from_pixel(64, 48, image::Rgba([10, 20, 30, 255]));
+        let encoded = encode_detail_within(small, DETAIL_MAX_BYTES).unwrap();
+        assert_eq!((encoded.width, encoded.height), (64, 48));
+        assert_eq!(encoded.mime, "image/jpeg");
     }
 }

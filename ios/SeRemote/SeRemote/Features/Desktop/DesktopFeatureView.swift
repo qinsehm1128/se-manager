@@ -168,6 +168,7 @@ struct DesktopFeatureView: View {
                     session: session,
                     hostTitle: hostTitle,
                     qualityPreset: qualityPreset,
+                    liveQualityPreset: DesktopLiveQualityPreset.stored(qualityPresetRaw),
                     controlSwitchModel: controlSwitchModel,
                     updatesFreshness: updatesFreshness,
                     onBack: leave,
@@ -336,7 +337,11 @@ struct DesktopFeatureView: View {
             if !open { evaluateFullscreenAutomation(isLandscape: isLandscape) }
         }
         .onChange(of: qualityPresetRaw) { _, raw in
-            socket.reconfigure(preset: DesktopQualityPreset.stored(raw))
+            if socket.info?.streamFeatures?.contains("clarityV1") == true {
+                socket.reconfigure(livePreset: DesktopLiveQualityPreset.stored(raw))
+            } else {
+                socket.reconfigure(preset: DesktopQualityPreset.stored(raw))
+            }
         }
         .onChange(of: socket.clipboardNotice) { _, notice in
             guard notice != nil else { return }
@@ -1401,6 +1406,7 @@ private struct DesktopSessionChromeView: View {
     let session: WorkspaceSession
     let hostTitle: String
     let qualityPreset: DesktopQualityPreset
+    let liveQualityPreset: DesktopLiveQualityPreset
     let controlSwitchModel: DesktopControlSwitch.Model
     let updatesFreshness: Bool
     let onBack: () -> Void
@@ -1506,9 +1512,23 @@ private struct DesktopSessionChromeView: View {
             : "0 kbps"
         return VStack(alignment: .leading, spacing: 8) {
             desktopStatRow(String(localized: "链路"), [pathLabel, socket.carrier.title].compactMap { $0 }.joined(separator: " · "))
-            desktopStatRow(String(localized: "编码"), "\(codecName) · \(resolution)")
-            desktopStatRow(String(localized: "帧率"), "\(session.telemetry.desktopFPS) fps")
-            desktopStatRow(String(localized: "码率"), bitrateText)
+            desktopStatRow(String(localized: "编码"), socket.activeCodec.displayName)
+            let targetWidth = socket.info?.streamFeatures?.contains("clarityV1") == true
+                ? liveQualityPreset.maxWidth : qualityPreset.maxWidth
+            let targetBitrate = socket.info?.streamFeatures?.contains("clarityV1") == true
+                ? liveQualityPreset.bitrateKbps : qualityPreset.bitrateKbps
+            let targetFPS = socket.info?.streamFeatures?.contains("clarityV1") == true
+                ? liveQualityPreset.target(
+                    highFrameRateSupported: UIScreen.main.maximumFramesPerSecond >= 120,
+                    requestedFPS: liveQualityPreset == .original120 ? 120 : 60).fps
+                : qualityPreset.fps
+            desktopStatRow(String(localized: "目标"), "\(targetWidth)w · \(targetBitrate)k · \(targetFPS)fps")
+            if let negotiated = socket.qualityConfirmation {
+                desktopStatRow(String(localized: "协商"), "\(negotiated.maxWidth)w · \(negotiated.bitrateKbps)k · \(negotiated.fps)fps")
+            }
+            desktopStatRow(String(localized: "实测帧尺寸"), resolution)
+            desktopStatRow(String(localized: "实测帧率"), "\(session.telemetry.desktopFPS) fps")
+            desktopStatRow(String(localized: "实测吞吐"), bitrateText)
             desktopStatRow(String(localized: "延迟"), rttMs.map { "\($0) ms · 抖动 \(Int(stats.jitterMs.rounded())) ms" } ?? "—")
             if let queueMs = stats.queueMs {
                 desktopStatRow(String(localized: "队列延迟"), "\(queueMs) ms")
@@ -1594,7 +1614,18 @@ private struct DesktopCanvasStageView: View {
                     requestedZoom = nil
                 },
                 onAutoSwitchDisplay: onAutoSwitchDisplay,
-                onNeedsKeyframe: { if socket.isVisible { socket.requestKeyframe() } }
+                onNeedsKeyframe: { if socket.isVisible { socket.requestKeyframe() } },
+                detailProvider: { display, region in
+                    guard socket.info?.streamFeatures?.contains("clarityV1") == true,
+                          allowsView, socket.isVisible, socket.state == .streaming,
+                          socket.hostState?.blocksFrames != true,
+                          socket.selectedDisplay == display else { throw CancellationError() }
+                    let data = try await session.http.desktopDetail(display: display, region: region)
+                    guard allowsView, socket.isVisible, socket.state == .streaming,
+                          socket.hostState?.blocksFrames != true,
+                          socket.selectedDisplay == display else { throw CancellationError() }
+                    return data
+                }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

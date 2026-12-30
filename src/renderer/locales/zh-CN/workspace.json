@@ -414,16 +414,19 @@
     "openInBuiltInAria": "在内置浏览器中打开端口 {{port}}",
     "probeAria": "探测端口 {{port}}",
     "openInSystemAria": "在系统浏览器中打开端口 {{port}}",
+    "copyAddressAria": "复制 {{address}}",
     "killAria": "终止端口 {{port}}",
     "killConfirmTitle": "终止占用端口 {{port}} 的进程？",
     "killConfirmMessage": "将向监听 localhost:{{port}} 的 {{processName}}（PID {{pid}}）发送终止信号。",
     "killConfirmLabel": "终止进程",
     "cancel": "取消",
     "terminatedToast": "已终止 {{processName}}（端口 {{port}}）",
+    "copiedAddressToast": "已复制 {{address}} 到剪贴板",
     "errors": {
       "scanFailed": "扫描监听端口失败",
       "openBuiltInFailed": "打开内置浏览器失败",
       "openSystemFailed": "在系统浏览器中打开链接失败",
+      "copyAddressFailed": "复制主机地址失败",
       "probeFailed": "探测端口 {{port}} 失败",
       "killFailed": "无法终止进程 PID {{pid}}"
     }

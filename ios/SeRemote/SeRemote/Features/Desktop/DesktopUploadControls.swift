@@ -77,12 +77,6 @@ private struct DesktopUploadPicker: ViewModifier {
 }
 
 extension DesktopUploadQueue {
-    func add(files urls: [URL]) {
-        for url in urls {
-            do { add(try DesktopUploadSource(url: url)) } catch { addUnreadable(name: url.lastPathComponent) }
-        }
-    }
-
     func add(media: [PhotosPickerItem]) {
         for item in media {
             prepare(name: String(localized: "Photo", table: "DesktopControl")) {
@@ -113,7 +107,8 @@ extension DesktopUploadQueue {
     }
 }
 
-/// Compact progress over the canvas. Tapping it lists the files.
+/// Compact progress over the canvas. Tapping it lists the files; a finished
+/// batch opens the same list once with receipts to copy.
 struct DesktopUploadStatus: View {
     let queue: DesktopUploadQueue
 
@@ -122,7 +117,6 @@ struct DesktopUploadStatus: View {
     @State private var listVisible = false
 
     private var busy: Bool { queue.isActive || queue.preparing > 0 }
-    private var settled: Bool { !busy && !queue.hasFailure && !listVisible && !queue.items.isEmpty }
 
     var body: some View {
         ZStack {
@@ -152,11 +146,13 @@ struct DesktopUploadStatus: View {
             }
         }
         .sheet(isPresented: $listVisible) { DesktopUploadList(queue: queue) }
-        .task(id: settled) {
-            guard settled else { return }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            queue.clearFinished()
-        }
+        .onChange(of: queue.completion) { _, _ in presentIfNeeded() }
+        .onAppear { presentIfNeeded() }
+    }
+
+    private func presentIfNeeded() {
+        guard queue.takeCompletion() else { return }
+        listVisible = true
     }
 
     @ViewBuilder private var indicator: some View {
@@ -192,17 +188,45 @@ private struct DesktopUploadList: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sePalette) private var palette
     @Environment(\.seThemeMode) private var theme
+    @State private var copiedID: UUID?
+    @State private var feedback: String?
+    @State private var feedbackToken = 0
+
+    private var done: Int { queue.items.count { $0.state == .done } }
+    private var failed: Int {
+        queue.items.count { if case .failed = $0.state { true } else { false } }
+    }
+    private var busy: Bool { queue.isActive || queue.preparing > 0 }
+    private var total: Int { queue.items.count + queue.preparing }
+
+    private var summary: String {
+        if busy {
+            if queue.items.isEmpty {
+                return String(localized: "Preparing…", table: "DesktopControl")
+            }
+            return String(localized: "Uploading \(done) of \(total)", table: "DesktopControl")
+        }
+        if failed == 0 {
+            return String(localized: "\(done) uploaded", table: "DesktopControl")
+        }
+        if done == 0 {
+            return String(localized: "\(failed) failed", table: "DesktopControl")
+        }
+        return String(localized: "\(done) uploaded · \(failed) failed", table: "DesktopControl")
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    header
                     ForEach(queue.items) { row($0) }
                     if queue.preparing > 0 { ProgressView().frame(minHeight: 52) }
                 }
                 .padding(.horizontal, 20)
             }
             .background(theme.sheetSurface)
+            .overlay(alignment: .bottom) { feedbackToast }
             .navigationTitle(Text(String(localized: "Uploads", table: "DesktopControl")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -216,23 +240,82 @@ private struct DesktopUploadList: View {
         .onChange(of: queue.items.isEmpty && queue.preparing == 0) { _, empty in
             if empty { dismiss() }
         }
+        .task(id: feedbackToken) {
+            guard feedback != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
+            feedback = nil
+            copiedID = nil
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(verbatim: summary)
+                .font(SeNocturneType.font(13, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .accessibilityIdentifier("desktop.upload.summary")
+            Spacer(minLength: 8)
+            if !queue.successPaths.isEmpty {
+                Button { copyAll() } label: {
+                    Label(String(localized: "Copy All", table: "DesktopControl"), systemImage: "doc.on.doc")
+                        .font(SeNocturneType.font(12, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 36)
+                        .background(palette.accent.opacity(0.12), in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("desktop.upload.copyAll")
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder private var feedbackToast: some View {
+        if let feedback {
+            Text(verbatim: feedback)
+                .font(SeNocturneType.font(12, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(theme.sheetSurface.opacity(0.96), in: Capsule())
+                .overlay(Capsule().strokeBorder(theme.insetStroke, lineWidth: 1))
+                .padding(.bottom, 14)
+                .transition(.opacity)
+                .accessibilityIdentifier("desktop.upload.copyFeedback")
+        }
     }
 
     private func row(_ item: DesktopUploadQueue.Item) -> some View {
         HStack(spacing: 4) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: item.name)
-                    .font(SeNocturneType.font(13))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    stateIcon(item.state)
+                    Text(verbatim: item.receipt?.fileName ?? item.name)
+                        .font(SeNocturneType.font(13))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 switch item.state {
                 case .waiting, .sending:
                     ProgressView(value: item.fraction).tint(palette.accent)
                 case .done:
-                    Text(item.size, format: .byteCount(style: .file))
-                        .font(SeNocturneType.font(11, mono: true))
-                        .foregroundStyle(palette.inkTertiary)
+                    HStack(spacing: 8) {
+                        Text(verbatim: item.path ?? "")
+                            .font(SeNocturneType.font(11, mono: true))
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("desktop.upload.path")
+                        Text(item.size, format: .byteCount(style: .file))
+                            .font(SeNocturneType.font(11, mono: true))
+                            .foregroundStyle(palette.inkTertiary)
+                            .fixedSize()
+                    }
                 case .failed(let error):
                     Text(verbatim: error.message)
                         .font(SeNocturneType.font(11))
@@ -242,7 +325,7 @@ private struct DesktopUploadList: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if item.state == .done {
-                Image(systemName: "checkmark").foregroundStyle(palette.live).frame(width: 44, height: 44)
+                copyButton(item)
             } else {
                 if queue.canRetry(item) {
                     iconButton("arrow.clockwise", label: String(localized: "Retry")) { queue.retry(item.id) }
@@ -254,6 +337,52 @@ private struct DesktopUploadList: View {
         }
         .frame(minHeight: 60)
         .overlay(alignment: .bottom) { Rectangle().fill(theme.hairline).frame(height: 0.5) }
+    }
+
+    @ViewBuilder private func stateIcon(_ state: DesktopUploadQueue.State) -> some View {
+        switch state {
+        case .done:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.live)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(palette.warning)
+        case .waiting, .sending:
+            EmptyView()
+        }
+    }
+
+    private func copyButton(_ item: DesktopUploadQueue.Item) -> some View {
+        let copied = copiedID == item.id
+        return Button { copy(item) } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .foregroundStyle(copied ? palette.live : palette.inkSecondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(String(localized: "Copy Path", table: "DesktopControl")))
+        .accessibilityIdentifier("desktop.upload.copy")
+    }
+
+    private func copy(_ item: DesktopUploadQueue.Item) {
+        guard let path = item.path else { return }
+        UIPasteboard.general.string = path
+        copiedID = item.id
+        announce(String(localized: "Copied", table: "DesktopControl"))
+    }
+
+    private func copyAll() {
+        let paths = queue.successPaths
+        guard !paths.isEmpty else { return }
+        UIPasteboard.general.string = queue.successPathsText
+        copiedID = nil
+        announce(paths.count == 1
+            ? String(localized: "Copied", table: "DesktopControl")
+            : String(localized: "Copied \(paths.count) paths", table: "DesktopControl"))
+    }
+
+    private func announce(_ text: String) {
+        feedback = text
+        feedbackToken += 1
     }
 
     private func iconButton(_ image: String, label: String, action: @escaping () -> Void) -> some View {
